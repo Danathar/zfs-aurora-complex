@@ -35,7 +35,11 @@ override sections 1-5 below when they conflict:
 - **ZFS changes carry data-loss risk.** Anything touching the ZFS version, the kernel it
   is built against, or pool-facing behavior must consider rollback: an image that
   activates newer pool features can make the previous image unable to import those pools.
-  Surface that risk; never quietly bump a ZFS line.
+  Surface that risk. The build moves to a newer OpenZFS line on its own only when the
+  line `:latest` runs cannot build for the newest upstream kernel and a newer line can,
+  then only to its x.y.1 or later, never back, and with an informational issue. Any
+  other line change is a deliberate owner merge (AGENTS.md section 9); a red
+  scheduled run is not a reason to bump the line by hand.
 - **Do not push, promote, tag, or delete published artifacts on your own initiative.**
   Registry tags and git history here are outward-facing. Propose; let the maintainer decide.
 - **When unsure whether something is risky, stop and ask.** An interrupted task is cheap

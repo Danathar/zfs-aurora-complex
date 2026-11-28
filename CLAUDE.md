@@ -54,8 +54,12 @@ So the bar for changes here is higher than "tests pass."
 5. **Data-loss awareness for ZFS changes.** Anything touching the ZFS version,
    the kernel it is built against, or pool-facing behavior must consider
    rollback: an image that activates newer pool features can make the previous
-   image unable to import those pools. Surface that risk explicitly; never
-   quietly bump a ZFS line.
+   image unable to import those pools. Surface that risk explicitly. The build
+   moves to a newer OpenZFS line on its own only when the line `:latest` runs
+   cannot build for the newest upstream kernel and a newer line can, then only
+   to that line's x.y.1 or later, never back, and with an informational issue.
+   Any other line change is a deliberate owner merge (AGENTS.md section 9); a red
+   scheduled run is not a reason to bump the line by hand.
 
 6. **Do not push, promote, tag, or delete published artifacts on your own
    initiative.** Registry tags and git history here are outward-facing. Propose;

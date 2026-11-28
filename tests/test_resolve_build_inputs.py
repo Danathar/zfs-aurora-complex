@@ -9,6 +9,7 @@ Goal: Keep input resolution predictable and explainable.
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import os
@@ -16,6 +17,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import patch
 
 from ci_tools.common import (
@@ -33,6 +35,7 @@ from ci_tools.resolve_build_inputs import (
     detect_base_image_kernel_releases,
     extract_source_tag,
     main,
+    read_latest_zfs_version_label,
     resolve_build_inputs,
     resolve_configured_inputs,
 )
@@ -672,7 +675,16 @@ class ResolveBuildInputsRegistryGuardTests(unittest.TestCase):
     def _build_inspect(self) -> dict:
         return {"Name": "ghcr.io/example/build", "Digest": "sha256:cafef00d"}
 
-    def _resolve(self, *, base_inspect: dict, build_inspect: dict, digest_lookup=None, env=None):
+    def _resolve(
+        self,
+        *,
+        base_inspect: dict,
+        build_inspect: dict,
+        digest_lookup=None,
+        env=None,
+        latest_label: str = "2.4.0",
+        selected: str = "2.4.1",
+    ):
         def inspect_json(ref: str) -> dict:
             if "aurora" in ref:
                 return base_inspect
@@ -696,8 +708,12 @@ class ResolveBuildInputsRegistryGuardTests(unittest.TestCase):
                 return_value="6.16.4-200.fc43.x86_64\n6.16.10-200.fc43.x86_64\n",
             ),
             patch(
-                "ci_tools.resolve_build_inputs.resolve_latest_zfs_version",
-                return_value="2.4.1",
+                "ci_tools.resolve_build_inputs.read_latest_zfs_version_label",
+                return_value=latest_label,
+            ),
+            patch(
+                "ci_tools.resolve_build_inputs.select_zfs_version",
+                return_value=selected,
             ) as latest_zfs,
         ):
             return resolve_build_inputs(), latest_zfs
@@ -721,8 +737,37 @@ class ResolveBuildInputsRegistryGuardTests(unittest.TestCase):
         )
         self.assertEqual(inputs.version, "43")
         self.assertEqual(inputs.zfs_version, "2.4.1")
-        latest_zfs.assert_called_once_with("2.4")
+        self.assertEqual(inputs.zfs_minor_version, "2.4")
+        self.assertEqual(inputs.latest_zfs_minor_version, "2.4")
+        # The selection reads the base image's own kernel label and the floor
+        # `:latest` sets.
+        latest_zfs.assert_called_once_with(
+            configured_line="2.4",
+            latest_zfs_version="2.4.0",
+            kernel_release="6.16.10-200.fc43.x86_64",
+        )
         self.assertEqual(resolution.label_kernel_release, "6.16.10-200.fc43.x86_64")
+
+    def test_a_move_to_a_newer_line_is_what_the_outputs_name(self) -> None:
+        resolution, _latest_zfs = self._resolve(
+            base_inspect=self._base_inspect(),
+            build_inspect=self._build_inspect(),
+            selected="2.5.1",
+        )
+        self.assertEqual(resolution.inputs.zfs_version, "2.5.1")
+        self.assertEqual(resolution.inputs.zfs_minor_version, "2.5")
+        self.assertEqual(resolution.inputs.latest_zfs_minor_version, "2.4")
+
+    def test_an_unknown_latest_line_is_recorded_as_empty(self) -> None:
+        for label in ("", "garbage"):
+            with self.subTest(label=label):
+                resolution, latest_zfs = self._resolve(
+                    base_inspect=self._base_inspect(),
+                    build_inspect=self._build_inspect(),
+                    latest_label=label,
+                )
+                self.assertEqual(resolution.inputs.latest_zfs_minor_version, "")
+                self.assertEqual(latest_zfs.call_args.kwargs["latest_zfs_version"], label)
 
     def test_a_candidate_tag_the_registry_cannot_resolve_is_skipped(self) -> None:
         # lookup_digest turns a failed skopeo lookup into "no match" so the
@@ -829,7 +874,63 @@ class ResolveBuildInputsRegistryGuardTests(unittest.TestCase):
 
         self.assertTrue(resolution.inputs.use_input_lock)
         self.assertEqual(resolution.inputs.zfs_version, "2.4.0")
+        self.assertEqual(resolution.inputs.zfs_minor_version, "2.4")
         latest_zfs.assert_not_called()
+
+    def test_a_lock_replay_derives_the_line_from_the_locked_zfs_version(self) -> None:
+        # A lock whose two fields disagree must not mislabel the build: the line
+        # is the one the locked version belongs to.
+        lock_payload = {
+            "version": 1,
+            "base_image": self.BASE_REF,
+            "build_container": self.BUILD_REF,
+            "zfs_minor_version": "2.4",
+            "zfs_version": "2.5.1",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            lock_path = Path(temp_dir) / "inputs.lock.json"
+            lock_path.write_text(json.dumps(lock_payload), encoding="utf-8")
+            resolution, _latest_zfs = self._resolve(
+                base_inspect=self._base_inspect(),
+                build_inspect=self._build_inspect(),
+                env={"USE_INPUT_LOCK": "true", "LOCK_FILE": str(lock_path)},
+            )
+
+        self.assertEqual(resolution.inputs.zfs_version, "2.5.1")
+        self.assertEqual(resolution.inputs.zfs_minor_version, "2.5")
+
+
+class ReadLatestZfsVersionLabelTests(unittest.TestCase):
+    ENV: ClassVar[dict[str, str]] = {
+        "GITHUB_REPOSITORY_OWNER": "Danathar",
+        "IMAGE_NAME": "zfs-aurora-complex",
+        "REGISTRY_ACTOR": "actor",
+        "REGISTRY_TOKEN": "token",
+    }
+
+    def test_reads_the_label_of_latest_with_the_registry_login(self) -> None:
+        with patch.dict(os.environ, self.ENV, clear=False), patch(
+            "ci_tools.resolve_build_inputs.skopeo_inspect_json_optional",
+            return_value={"Labels": {"org.zfs-aurora-complex.zfs-version": "2.5.1"}},
+        ) as inspect:
+            self.assertEqual(read_latest_zfs_version_label(), "2.5.1")
+        inspect.assert_called_once_with(
+            "docker://ghcr.io/danathar/zfs-aurora-complex:latest", creds="actor:token"
+        )
+
+    def test_no_latest_or_no_label_is_empty(self) -> None:
+        for result in (None, {"Labels": {}}, {}):
+            with self.subTest(result=result), patch.dict(os.environ, self.ENV, clear=False), patch(
+                "ci_tools.resolve_build_inputs.skopeo_inspect_json_optional", return_value=result
+            ):
+                self.assertEqual(read_latest_zfs_version_label(), "")
+
+    def test_a_registry_error_is_not_read_as_no_floor(self) -> None:
+        with patch.dict(os.environ, self.ENV, clear=False), patch(
+            "ci_tools.resolve_build_inputs.skopeo_inspect_json_optional",
+            side_effect=CiToolError("unauthorized: authentication required"),
+        ), self.assertRaisesRegex(CiToolError, "unauthorized"):
+            read_latest_zfs_version_label()
 
 
 class AkmodsRepoUrlRequiredTests(unittest.TestCase):
@@ -1007,6 +1108,23 @@ class ResolveBuildInputsMainTests(unittest.TestCase):
         stdout, _exported = self._run_main(self._resolution())
 
         self.assertNotIn("mismatch", stdout)
+
+    def test_the_line_of_latest_before_this_build_is_logged_or_called_unknown(self) -> None:
+        # The notice for a line move compares this value with the selected line, so a reader of
+        # the log needs to see it, and to see "unknown" rather than an empty value when
+        # `:latest` carried no readable label.
+        for known, shown in (("2.3", "2.3"), ("", "unknown")):
+            with self.subTest(known=known):
+                resolution = self._resolution()
+                resolution = BuildInputResolution(
+                    inputs=dataclasses.replace(resolution.inputs, latest_zfs_minor_version=known),
+                    label_kernel_release=resolution.label_kernel_release,
+                    candidate_tags=resolution.candidate_tags,
+                )
+                stdout, _exported = self._run_main(resolution)
+                self.assertIn(
+                    f"ZFS minor version of :latest before this build: {shown}\n", stdout
+                )
 
     def test_the_candidate_tags_that_were_checked_are_listed(self) -> None:
         stdout, _exported = self._run_main(self._resolution())

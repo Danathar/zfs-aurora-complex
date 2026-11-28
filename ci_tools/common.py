@@ -466,9 +466,14 @@ def registry_auth_dir(creds: str | None, *image_refs: str) -> Iterator[str]:
         yield auth_dir
 
 
-def skopeo_inspect_json(image_ref: str, *, creds: str | None = None) -> dict:
+def skopeo_inspect_json(
+    image_ref: str, *, creds: str | None = None, timeout: float = REGISTRY_METADATA_TIMEOUT
+) -> dict:
     """
     Return JSON metadata for one image reference.
+
+    `timeout` lets a caller with a deadline of its own give one inspect less
+    than the usual `REGISTRY_METADATA_TIMEOUT`.
 
     `skopeo` reads image metadata directly from the registry without pulling and
     running a container image.
@@ -486,7 +491,7 @@ def skopeo_inspect_json(image_ref: str, *, creds: str | None = None) -> dict:
         if auth_dir:
             command.extend(["--authfile", registry_auth_file(auth_dir)])
         command.append(image_ref)
-        return run_json_cmd(command, timeout=REGISTRY_METADATA_TIMEOUT)
+        return run_json_cmd(command, timeout=timeout)
 
 
 def skopeo_inspect_digest(image_ref: str, *, creds: str | None = None) -> str:

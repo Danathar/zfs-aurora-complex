@@ -200,7 +200,12 @@ Requires a human decision first — these mirror `AGENTS.md` section 0:
 - **Anything that weakens a fail-closed check.** Never, in fact, not "with
   approval": rule 1 is absolute. Bring the underlying cause instead.
 - **Changing the ZFS line, the kernel it builds against, or anything
-  pool-facing.** See the rollback note above.
+  pool-facing.** See the rollback note above. The build moves to a newer
+  OpenZFS line on its own only when the newest upstream kernel needs it, only
+  to that line's x.y.1 or later, never back, and with an informational issue
+  (`ci_tools/zfs_release.py`). Changing that rule, or the configured line
+  (`DEFAULT_ZFS_MINOR_VERSION`), is still a human decision; the one exception
+  is in `AGENTS.md` section 9.
 - **Changing what gets signed, how tags propagate, or the promotion path**:
   `build.yml`, `publish-native-image`, `sign_image.py`, `promote_stable.py`,
   `check_akmods_cache.py`, `install_zfs_from_akmods_cache.py`,

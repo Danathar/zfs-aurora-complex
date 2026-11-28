@@ -281,6 +281,28 @@ def build_install_plan(
     )
 
 
+def refuse_base_zfs_packages(*, run_cmd=_run_cmd) -> None:
+    """
+    Fail the build if the base image already has `zfs` or `libzfs*` packages.
+
+    The Aurora base stopped shipping ZFS on 2026-09-25 (ublue-os/aurora
+    499ae9c). Before that, its `libzfs7`/`libzpool7` obsoleted an older line's
+    libraries and dnf5 refused the install, which is what kept this image on
+    the base's line. ci_tools/zfs_release.py now chooses the line, so ZFS
+    packages coming back in the base would be a conflict to resolve on
+    purpose, not something to install over.
+    """
+    installed = run_cmd(["rpm", "-qa", "--queryformat", "%{NAME}\n"]).split()
+    found = sorted({name for name in installed if name == "zfs" or name.startswith("libzfs")})
+    if found:
+        raise RuntimeError(
+            "The base image already ships ZFS packages: "
+            + " ".join(found)
+            + ". This image installs ZFS only from its own akmods cache; resolve the "
+            "conflict with the base before building."
+        )
+
+
 def dnf5_install(rpms: list[Path]) -> None:
     """Install shared RPMs plus the supported primary kernel module through dnf5."""
 
@@ -333,6 +355,7 @@ def main() -> None:
 
     image_ref = resolve_akmods_image()
     image_kernels = image_kernels_from_modules_root()
+    refuse_base_zfs_packages()
     if len(image_kernels) > 1:
         print(
             "Detected multiple kernels in the base image: "

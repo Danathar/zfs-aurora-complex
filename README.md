@@ -29,7 +29,11 @@ OpenZFS is not hand-pinned to a patch version. Each build resolves the newest st
 a configured minor line (`ZFS_MINOR_VERSION`, `2.4` by default — see
 [`ci/defaults.json`](./ci/defaults.json)) from
 [OpenZFS's own GitHub releases](https://github.com/openzfs/zfs/releases) at build time, and that
-is the version it attempts to build and install.
+is the version it attempts to build and install. It never picks an older line than the published
+`:latest` runs. When that line cannot build for the newest upstream kernel and a newer line can,
+the build moves to the newer line on its own, from its x.y.1 release on, never back, and opens
+an informational issue; otherwise it waits for OpenZFS
+([`docs/safety-model.md`](./docs/safety-model.md#how-the-zfs-line-is-chosen)).
 
 > [!IMPORTANT]
 > **Changing this repository is a production change, not a demonstration.** A bad build can

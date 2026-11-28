@@ -214,6 +214,21 @@ class StableSignalGateReasonTableTests(unittest.TestCase):
                 self.assertIn(reason, rows)
 
 
+class AuditTagWalkDeadlineTests(unittest.TestCase):
+    """The doc's "180-second" deadline is the gate's constant, not a number typed twice."""
+
+    def test_the_documented_deadline_is_the_constant(self) -> None:
+        match = re.search(
+            r"^AUDIT_TAG_WALK_DEADLINE = ([0-9.]+)$",
+            read("ci_tools/check_stable_signal.py"),
+            re.MULTILINE,
+        )
+        self.assertIsNotNone(match, "AUDIT_TAG_WALK_DEADLINE is gone from the gate")
+        seconds = float(match.group(1))
+        self.assertEqual(seconds, int(seconds))
+        self.assertIn(f"the lookup ran past its {int(seconds)}-second deadline", doc())
+
+
 class CrunKrunPinTests(unittest.TestCase):
     """Run build-image.sh's own crun-krun lines with rpm and dnf5 stubbed."""
 

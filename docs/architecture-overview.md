@@ -95,7 +95,9 @@ That tradeoff is the point: this image exists to carry ZFS, and a ZFS module
 built against a kernel OpenZFS declines to support is a worse outcome than
 running a slightly older base. If a future OpenZFS release supports the newer
 kernel line, revisiting `:latest` is reasonable — but only once ZFS builds
-against it without disabling the gate.
+against it without disabling the gate. When `:stable` itself moves to a kernel
+the current OpenZFS line does not support, the build moves to a newer line on
+its own if one supports it, and otherwise waits; see the gate below.
 
 This repo's own `:latest` image only carries provenance: every
 build writes three OCI labels onto the candidate (and promotion carries them
@@ -106,19 +108,33 @@ onto `:latest`):
 - `org.zfs-aurora-complex.zfs-version`: the exact OpenZFS patch version this build resolved and installed
 
 The gate compares the current upstream digest against the base-image signal
-labels, AND independently compares the newest release on the configured ZFS
-minor line (see [`ci_tools/zfs_release.py`](../ci_tools/zfs_release.py)) against
-the `zfs-version` label, so a scheduled run builds when *either* one has moved.
+labels, AND independently compares the OpenZFS release `select_zfs_version`
+picks (see [`ci_tools/zfs_release.py`](../ci_tools/zfs_release.py)) against the
+`zfs-version` label, so a scheduled run builds when *either* one has moved.
 Without the second check, a new OpenZFS patch release -- including a security
 fix -- could sit unbuilt indefinitely as long as the Aurora base image itself
 did not change, because the base-image digest is all the gate used to compare.
+
+The selection is the same one input resolution makes. Its floor is the newer
+of `DEFAULT_ZFS_MINOR_VERSION` and the line in `:latest`'s `zfs-version` label,
+so it never picks an older line than `:latest` runs. It reads the kernel from
+the upstream stable-signal image's `ostree.linux` label, never `:latest`'s own.
+If the newest release on the floor line does not support that kernel
+(`Linux-Minimum` and `Linux-Maximum` in the release's `META`), it tries newer
+lines, oldest first, each with its newest release whose patch number is at
+least 1, and takes the first that does. If none does, the floor line's release
+stays, the build fails at the akmods `configure` step, and nightly runs retry
+(they already build every night while upstream moves, on
+`stable-signal-advanced`). After a move, `:latest`'s label equals the selection,
+so nothing rebuilds. A `META` that cannot be read fails the gate. The full rule
+is in [`safety-model.md`](./safety-model.md#how-the-zfs-line-is-chosen).
 It returns one of:
 
 | Reason | Meaning | Builds? |
 |---|---|---|
 | `stable-signal-unchanged` | current `:latest` already reflects this exact upstream digest AND ZFS version | no |
 | `stable-signal-advanced` | upstream digest moved since the last promoted image | yes |
-| `zfs-version-advanced` | a newer OpenZFS release exists on the configured minor line | yes |
+| `zfs-version-advanced` | the OpenZFS release selected for the upstream kernel differs from `:latest`'s `zfs-version` label: a new patch on the floor line, or a newer line that alone supports the kernel | yes |
 | `stable-signal-image-changed` | `STABLE_SIGNAL_IMAGE` itself was reconfigured since the last promotion | yes |
 | `current-latest-missing` | no `:latest` has ever been published | yes |
 | `current-latest-missing-stable-signal-labels` | `:latest` exists but predates this gate, or was built by a non-schedule event before provenance was recorded | yes |
@@ -645,7 +661,7 @@ model and the cosign v3 compatibility flags.
    - publishes and signs nothing
    - no branch push publishes anything
 3. `test.yml`: Python unit tests for repository-owned CI helpers and image-build helpers
-4. `akmods-failure-triage.yml`: `workflow_run` visibility workflow that opens, updates, and closes sticky akmods failure issues, and re-runs the pull request builds a cleared failure stopped
+4. `akmods-failure-triage.yml`: `workflow_run` visibility workflow that opens, updates, and closes sticky akmods failure issues, opens the informational "OpenZFS moved from X to Y" issue when a promoted build moved to a newer OpenZFS line (`zfs-line-notice`), and re-runs the pull request builds a cleared failure stopped
    - failed shared-akmods builds upload `akmods-failure.json` before the job exits
    - `upstream-compat` marks known ZFS/kernel compatibility failures; the build
      still fails and `latest` is not promoted

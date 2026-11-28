@@ -123,6 +123,10 @@ class CommonTests(unittest.TestCase):
         self.assertTrue(is_missing_image_error("404 Not Found"))
         self.assertFalse(is_missing_image_error("unauthorized: authentication required"))
 
+    def test_skopeo_inspect_json_takes_its_credential_and_timeout_by_name(self) -> None:
+        with self.assertRaises(TypeError):
+            skopeo_inspect_json("docker://example/image:tag", "actor:token")
+
     def test_skopeo_inspect_json_optional_returns_none_for_missing_image(self) -> None:
         with patch(
             "ci_tools.common.skopeo_inspect_json",

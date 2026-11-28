@@ -84,7 +84,27 @@ jobs:
             // artifact yet still reports the run conclusion as "success". The
             // auto-close step below gates on this so a skipped run cannot close
             // sticky issues that track a still-unfixed failure.
-            core.setOutput('build_ran', artifacts.some(a => a.name.startsWith('build-inputs-')) ? 'true' : 'false');
+            const inputsArtifact = artifacts.find(a => a.name.startsWith('build-inputs-'));
+            core.setOutput('build_ran', inputsArtifact ? 'true' : 'false');
+
+            // The manifest records the OpenZFS line this run selected and the
+            // line `:latest` ran before it; the OpenZFS line notice below reads
+            // both. Failing to fetch it must not stop the failure payload below
+            // from being fetched: without the file the notice step sends nothing.
+            if (inputsArtifact) {
+              try {
+                const inputsZip = await github.rest.actions.downloadArtifact({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  artifact_id: inputsArtifact.id,
+                  archive_format: 'zip',
+                });
+                fs.mkdirSync('artifacts/build-inputs', { recursive: true });
+                fs.writeFileSync('artifacts/build-inputs/build-inputs.zip', Buffer.from(inputsZip.data));
+              } catch (error) {
+                core.warning(`Could not download ${inputsArtifact.name}: ${error.message}`);
+              }
+            }
 
             const prefix = 'akmods-failure-';
             const artifact = artifacts.find(a => a.name.startsWith(prefix));
@@ -329,6 +349,92 @@ jobs:
             git commit -q -m "Update status badges"
             git push origin HEAD:status
           fi
+
+      # The OpenZFS line notice is informational, so it runs last: a failed
+      # unzip, jobs-API call, Python step or issue call here must never skip the
+      # sticky-issue update, the close on the first green build, or the badges
+      # above. continue-on-error also keeps this job green, so the
+      # rerun-pr-builds job below still runs after a cleared stop.
+      - name: Unzip build inputs manifest
+        if: ${{ !cancelled() && steps.download.outputs.build_ran == 'true' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [ ! -f artifacts/build-inputs/build-inputs.zip ]; then
+            echo "No build inputs manifest was downloaded; no OpenZFS line notice is sent."
+            exit 0
+          fi
+          cd artifacts/build-inputs
+          unzip -o build-inputs.zip
+          ls -la
+
+      # A build-inputs artifact also exists for a run that built but did not
+      # promote, so the OpenZFS line notice needs the promote job's own result.
+      - name: Check whether this run promoted
+        id: promoted
+        if: ${{ !cancelled() && steps.download.outputs.build_ran == 'true' }}
+        continue-on-error: true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: context.payload.workflow_run.id,
+              per_page: 100,
+            });
+            const promote = jobs.find(j => j.name === 'Promote Candidate To Stable');
+            core.setOutput('promoted', promote && promote.conclusion === 'success' ? 'true' : 'false');
+
+      # ci_tools/zfs_release.py moves to a newer OpenZFS line on its own when
+      # only that line supports the newest kernel. When a promoted build did
+      # that, say so in one informational issue and in this run's summary.
+      - name: Decide on the OpenZFS line notice
+        id: zfs_line
+        if: ${{ !cancelled() && steps.download.outputs.build_ran == 'true' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          BUILD_INPUTS_PATH: artifacts/build-inputs/build-inputs.json
+          PROMOTED: ${{ steps.promoted.outputs.promoted }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          python3 -m ci_tools.cli zfs-line-notice
+
+      - name: Open or update the OpenZFS line notice
+        if: ${{ !cancelled() && steps.zfs_line.outputs.notify == 'true' }}
+        continue-on-error: true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          NOTICE_TITLE: ${{ steps.zfs_line.outputs.title }}
+          NOTICE_BODY: ${{ steps.zfs_line.outputs.body }}
+        with:
+          script: |
+            const title = process.env.NOTICE_TITLE;
+            const body = process.env.NOTICE_BODY;
+            const open = (await github.paginate(github.rest.issues.listForRepo, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              per_page: 100,
+            })).filter(i => !i.pull_request && i.title === title && i.user.login === 'github-actions[bot]');
+            if (open.length > 0) {
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: open[0].number,
+                body: body,
+              });
+              core.info(`Updated OpenZFS line notice #${open[0].number}`);
+            } else {
+              const created = await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title: title,
+                body: body,
+              });
+              core.info(`Opened OpenZFS line notice #${created.data.number}`);
+            }
 
   # A pull request's image build checks the shared akmods image that the main
   # build publishes, so while an akmods build stop is open every pull request

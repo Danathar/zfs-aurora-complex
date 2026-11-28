@@ -599,8 +599,10 @@
 [docs/safety-model.md]
 ## Purpose
   prose: narrative: what the page covers
-## The ZFS Line Is Set By The Base Image, Not By This Repo
-  prose: unchecked: states where the ZFS line comes from
+## How The ZFS Line Is Chosen
+  joined: tests/test_zfs_release.py
+### History: when the base dictated the line
+  prose: narrative: dated record of the base image constraint before 2026-09-25
 ## Live Pool State: Do Not Run `zpool upgrade`
   prose: narrative: operator guidance for live pools
 ### Upgrades are applied by a human, not a timer

@@ -152,6 +152,18 @@ class SiblingDeltaTests(unittest.TestCase):
         for expected in ("__init__.py", "common.py", "promote_stable.py"):
             self.assertIn(expected, self.rows)
 
+    def test_the_zfs_release_row_says_the_meta_readers_are_ported(self) -> None:
+        # The META readers came from the sister (#368). The row used to say the
+        # sister's `Linux-Maximum` read was not here; a row that still said so
+        # would record the opposite of the tree.
+        line = next(
+            line
+            for line in LEDGER.read_text(encoding="utf-8").splitlines()
+            if line.startswith("| `zfs_release.py` |")
+        )
+        self.assertIn("`fetch_openzfs_meta` and `resolve_linux_maximum` are ported", line)
+        self.assertNotIn("already ships ZFS", LEDGER.read_text(encoding="utf-8"))
+
     def test_every_module_has_a_row_and_every_row_a_module(self) -> None:
         modules = {path.name for path in CI_TOOLS.glob("*.py")}
         self.assertEqual(

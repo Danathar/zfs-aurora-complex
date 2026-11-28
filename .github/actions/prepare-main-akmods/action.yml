@@ -72,10 +72,10 @@ outputs:
     description: Build container digest used for this run.
     value: ${{ steps.resolve.outputs.build_container_digest }}
   zfs_minor_version:
-    description: OpenZFS minor line used for this run.
+    description: OpenZFS minor line of the release selected for this run.
     value: ${{ steps.resolve.outputs.zfs_minor_version }}
   zfs_version:
-    description: Exact OpenZFS patch version resolved on that line for this run.
+    description: Exact OpenZFS release selected for this run.
     value: ${{ steps.resolve.outputs.zfs_version }}
   akmods_upstream_ref:
     description: Resolved akmods source commit used for this run.
@@ -134,6 +134,12 @@ runs:
         # runners share IPs, so without this the ZFS version resolution can
         # fail for reasons unrelated to this repository.
         GITHUB_TOKEN: ${{ inputs.registry_token }}
+        # Reads the zfs-version label of this repository's `:latest`. The
+        # OpenZFS selection never picks an older line than that label names,
+        # and a fork's package is private by default, so the read is not left
+        # anonymous.
+        REGISTRY_ACTOR: ${{ inputs.registry_actor }}
+        REGISTRY_TOKEN: ${{ inputs.registry_token }}
       run: |
         python3 -m ci_tools.cli resolve-build-inputs
 
@@ -158,6 +164,7 @@ runs:
         BUILD_CONTAINER_DIGEST: ${{ steps.resolve.outputs.build_container_digest }}
         ZFS_MINOR_VERSION: ${{ steps.resolve.outputs.zfs_minor_version }}
         ZFS_VERSION: ${{ steps.resolve.outputs.zfs_version }}
+        LATEST_ZFS_MINOR_VERSION: ${{ steps.resolve.outputs.latest_zfs_minor_version }}
         AKMODS_UPSTREAM_REF: ${{ steps.resolve.outputs.akmods_upstream_ref }}
       run: |
         python3 -m ci_tools.cli write-build-inputs-manifest
@@ -360,7 +367,7 @@ runs:
     # this run resolved, instead of assuming it.
     #
     # This repo and the akmods fork resolve the OpenZFS patch version
-    # independently: this repo picks the highest patch on the configured line,
+    # independently: this repo picks the release ci_tools/zfs_release.py selects,
     # while the fork's build-kmod-zfs.sh takes the most recently published
     # release whose tag starts with that line. Those normally agree, but a
     # release published between the two lookups makes them disagree -- and

@@ -8,10 +8,12 @@ Goal: Keep the recorded input fields stable as the workflows evolve.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -43,6 +45,7 @@ def _env() -> dict[str, str]:
         "BUILD_CONTAINER_DIGEST": "sha256:build",
         "ZFS_MINOR_VERSION": "2.4",
         "ZFS_VERSION": "2.4.3",
+        "LATEST_ZFS_MINOR_VERSION": "2.4",
         "AKMODS_UPSTREAM_REF": "abcdef1234567890abcdef1234567890abcdef12",
     }
 
@@ -95,6 +98,7 @@ class WriteBuildInputsManifestTests(unittest.TestCase):
                 "build_container_digest",
                 "zfs_minor_version",
                 "zfs_version",
+                "latest_zfs_minor_version",
                 "akmods_upstream_ref",
             },
         )
@@ -106,10 +110,28 @@ class WriteBuildInputsManifestTests(unittest.TestCase):
         self.assertEqual(document["inputs"]["base_image_digest"], "sha256:base")
         self.assertEqual(document["inputs"]["zfs_minor_version"], "2.4")
         self.assertEqual(document["inputs"]["zfs_version"], "2.4.3")
+        self.assertEqual(document["inputs"]["latest_zfs_minor_version"], "2.4")
         self.assertEqual(
             document["inputs"]["akmods_upstream_ref"],
             "abcdef1234567890abcdef1234567890abcdef12",
         )
+
+    def test_an_unknown_latest_line_is_recorded_as_empty(self) -> None:
+        env = _env()
+        del env["LATEST_ZFS_MINOR_VERSION"]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            artifact_dir = Path(temp_dir) / "artifacts"
+            artifact_path = artifact_dir / "build-inputs.json"
+            with (
+                patch.object(script, "ARTIFACT_DIR", artifact_dir),
+                patch.object(script, "ARTIFACT_PATH", artifact_path),
+                patch.dict(os.environ, env, clear=True),
+                redirect_stdout(io.StringIO()),
+            ):
+                script.main()
+            document = json.loads(artifact_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(document["inputs"]["latest_zfs_minor_version"], "")
 
 
 if __name__ == "__main__":

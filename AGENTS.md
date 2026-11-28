@@ -51,7 +51,12 @@ guidance in sections 1–7 below when they conflict:
 5. **Data-loss awareness for ZFS changes.** Anything touching the ZFS version, the kernel
    it is built against, or pool-facing behavior must consider rollback: an image that
    activates newer pool features can make the previous image unable to import those
-   pools. Surface that risk explicitly. Never quietly bump a ZFS line.
+   pools. Surface that risk explicitly. The build moves to a newer OpenZFS line on its
+   own only when it must: the line `:latest` runs cannot build for the newest upstream
+   kernel and a newer line can. It then uses that line's x.y.1 or later release, never
+   an x.y.0, never moves back to an older line, and opens an informational issue saying
+   so (`ci_tools/zfs_release.py`, `select_zfs_version`). Any other line change is a
+   deliberate owner merge (section 9). Nothing here runs `zpool upgrade`.
 6. **Do not push, promote, tag, or delete published artifacts on your own initiative.**
    Registry tags and git history here are outward-facing. Propose; let the maintainer
    decide.
@@ -238,8 +243,24 @@ still apply to the pull request; this section only removes the question.
   the cause is in this repository (a script, a test, a pin, a timeout), fix
   it. File for the owner only when the fix needs something in the list below.
 
+**OpenZFS line bumps are the exception.** This overrides every case above,
+"Routine updates", "Repeating an earlier decision" and "Fixing a red scheduled
+run" included. A red nightly is never a reason to hand-write a line bump:
+
+- An OpenZFS line bump (`DEFAULT_ZFS_MINOR_VERSION`, for example `2.4` to
+  `2.5`) is never a routine update, and another repository's choice never
+  counts as approval here.
+- The hive may merge a Renovate OpenZFS line-bump pull request only when this
+  repository's own `:latest` already runs exactly that line (its
+  `org.zfs-aurora-complex.zfs-version` label), and the diff changes only
+  `DEFAULT_ZFS_MINOR_VERSION` to that line. That records a move the build
+  already made on its own; it changes nothing that ships.
+- Otherwise it waits for the owner.
+
 Always ask the owner first for:
 
+- the configured OpenZFS line (`DEFAULT_ZFS_MINOR_VERSION`) and the
+  line-selection rule in `ci_tools/zfs_release.py`;
 - signing keys, and anything that reads, moves or rotates a secret;
 - a new permission, token scope, secret or repository setting;
 - turning a check off, loosening it, or adding an exception or allow-list

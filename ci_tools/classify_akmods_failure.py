@@ -43,6 +43,13 @@ ZFS_META_VERSION_RE = re.compile(rf"ZFS_META_VERSION='({ZFS_META_VALUE})'")
 ZFS_META_KVER_MAX_RE = re.compile(rf"ZFS_META_KVER_MAX='({ZFS_META_VALUE})'")
 KERNEL_MAJOR_MINOR_RE = re.compile(r"^(\d+)\.(\d+)")
 ZFS_MAX_KERNEL_MISMATCH_PATTERN = "OpenZFS max supported kernel is below resolved kernel"
+# The akmods fork's build-kmod-zfs.sh prints these when an OpenZFS release does
+# not verify against its pinned OpenZFS signing keys. gpg names the key that
+# made the signature on its own line; only a hex key ID is captured.
+OPENZFS_SIGNATURE_FAILED_RE = re.compile(
+    r"(?:tarball|Checksum) signature verification FAILED", re.IGNORECASE
+)
+GPG_SIGNING_KEY_RE = re.compile(r"using [A-Za-z0-9]+ key ([0-9A-Fa-f]{16,40})\b")
 
 
 UPSTREAM_COMPAT_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -130,6 +137,15 @@ def build_failure_summary(*, failure_kind: str, kernel_release: str, log_text: s
             "`build.yml` or wait for the next scheduled run; if it fails the same way again, "
             "read the log, because a mirror that failed over can leave these lines behind a "
             "different error. Image promotion was skipped."
+        )
+    if OPENZFS_SIGNATURE_FAILED_RE.search(log_text):
+        key_match = GPG_SIGNING_KEY_RE.search(log_text)
+        key = f"key `{key_match.group(1).upper()}`" if key_match else "no key id"
+        return (
+            "The OpenZFS signature did not verify with a pinned OpenZFS signing key. "
+            f"gpg reported {key}. Possible reasons: a corrupt or incomplete download, or a "
+            "release signed with a new key. A new key needs the owner, and nothing in this "
+            "pipeline adds one. The build fails closed and image promotion was skipped."
         )
     return "The akmods build failed, but no known compatibility pattern matched the log."
 

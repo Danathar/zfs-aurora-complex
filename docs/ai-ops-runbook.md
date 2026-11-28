@@ -304,8 +304,15 @@ Every file in `.github/workflows/` has an entry here.
   Do not edit the test; the two literals must name the same digest.
 - **An OpenZFS line bump** (`2.4` to `2.5`) is not like the others. A new line can
   activate on-disk pool features that the previous image cannot import, which
-  breaks rollback. Do not merge it casually
-  ([`review-rubric.md`](./review-rubric.md) section 3).
+  breaks rollback. It is never a routine update. The Hive may merge one only
+  when this repository's `:latest` already runs exactly that line and the diff
+  changes only `DEFAULT_ZFS_MINOR_VERSION` (`AGENTS.md` section 9); otherwise it
+  waits for the owner ([`review-rubric.md`](./review-rubric.md) section 3).
+- **An "OpenZFS moved from X to Y" issue** means a promoted build moved to a newer
+  line on its own, because only that line supports the newest upstream kernel
+  (`ci_tools/zfs_release.py`). It asks for nothing; do not close it with a
+  change. Never run or suggest `zpool upgrade` in response: that ends rollback,
+  and it is the owner's call.
 - **Conflicts with `main`:** `renovate.json` sets `rebaseWhen` to `conflicted`, so
   Renovate regenerates a conflicting branch on its next run and leaves a branch that
   is only behind `main` alone. If it still conflicts after that run, tick the

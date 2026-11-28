@@ -178,7 +178,9 @@ Three settings set it up:
   own wait for green checks.
 
 What still waits for the owner: major updates, an OpenZFS minor-line bump
-(new on-disk pool features can break rollback to the previous image), and a
+(new on-disk pool features can break rollback to the previous image; the Hive
+may merge one only when `:latest` already runs exactly that line, per
+`AGENTS.md` section 9), and a
 cosign bump (`docs/architecture-overview.md` makes version-specific claims
 about it). `renovate.json` keeps `automerge` off for each of those, and
 `tests/test_renovate_config.py` checks that. A new GitHub Actions release also waits three days

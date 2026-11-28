@@ -136,20 +136,27 @@ authentication. An anonymous fallback is exactly what let this hide.
 **Believed:** if the akmods build compiles a different OpenZFS line cleanly
 against the current kernel, setting `DEFAULT_ZFS_MINOR_VERSION` to it is safe.
 
-**True:** the Aurora DX base already ships ZFS userspace, and `libzfs7`/`libzpool7`
-from the 2.4 line obsolete the 2.3-era `libzfs6`/`libzpool6`. The attempt to
-move to 2.3 (PR #54, closed unmerged) compiled 2.3.8 against kernel
-7.0.12-201.fc44 and then failed at image build, when dnf5 refused the
-transaction. The base image, not `ci/defaults.json`, constrains the ZFS line.
+**True:** until 2026-09-25 the Aurora DX base shipped ZFS userspace, and
+`libzfs7`/`libzpool7` from the 2.4 line obsoleted the 2.3-era
+`libzfs6`/`libzpool6`. The attempt to move to 2.3 (PR #54, closed unmerged)
+compiled 2.3.8 against kernel 7.0.12-201.fc44 and then failed at image build,
+when dnf5 refused the transaction.
+
+Now the base ships no ZFS (ublue-os/aurora 499ae9c, #2918). In run
+45296866007 (2026-11-24) dnf5 installed `libzfs7` and the rest from
+`@commandline` and removed nothing. Nothing in the image pins the line:
+`ci_tools/zfs_release.py` (`select_zfs_version`) chooses it, the floor there and
+`refuse_older_zfs_line` at promotion are what stop an older line, and the image
+build refuses a base that ships `zfs` or `libzfs*` again.
 
 **Established by:** PR #54, recorded in
 [`docs/safety-model.md`](../../docs/safety-model.md) and the commit message of
-#55.
+#55; the base change by issue #368.
 
 **Avoid by:** never citing a green akmods job as evidence for a ZFS line
-change. The constraint appears at image-build time, well after the module
-compiles — and a line change is also a rollback question (AGENTS.md section 0
-rule 5).
+change. A line change is a rollback question (AGENTS.md section 0 rule 5), and
+outside the automatic move `select_zfs_version` makes, it is the owner's
+decision (AGENTS.md section 9).
 
 ---
 
@@ -190,7 +197,7 @@ stands: any other handler can grow a default like it.
 manifest a run recorded.
 
 **True:** the artifact is `build-inputs-${{ github.run_id }}`
-(`.github/actions/prepare-main-akmods/action.yml:170`). The file inside is
+(`.github/actions/prepare-main-akmods/action.yml:177`). The file inside is
 `build-inputs.json`; the artifact is not.
 
 **Established by:** reading the `upload-artifact` step rather than inferring the

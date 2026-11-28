@@ -33,7 +33,7 @@ from.
 
 #54 was closed unmerged with its reasoning in the closing comment, and the
 constraint was written into
-[`safety-model.md`](../safety-model.md#the-zfs-line-is-set-by-the-base-image-not-by-this-repo)
+[`safety-model.md`](../safety-model.md#history-when-the-base-dictated-the-line)
 so it would not be re-derived. `:latest` was never touched. The branch run had rebuilt and signed
 the shared akmods cache at 2.3.8 before failing, and the closing comment expected
 the next `main` run to reject that cache and rebuild at 2.4.3, at the cost of one

@@ -41,6 +41,7 @@ def command_map() -> dict[str, Callable[[], None]]:
     from ci_tools.write_akmods_badge import main as write_akmods_badge
     from ci_tools.write_build_inputs_manifest import main as write_build_inputs_manifest
     from ci_tools.write_last_good_build_badge import main as write_last_good_build_badge
+    from ci_tools.zfs_line_notice import main as zfs_line_notice
 
     return {
         "resolve-build-inputs": resolve_build_inputs,
@@ -60,6 +61,7 @@ def command_map() -> dict[str, Callable[[], None]]:
         "write-akmods-badge": write_akmods_badge,
         "write-last-good-build-badge": write_last_good_build_badge,
         "boot-test": boot_test,
+        "zfs-line-notice": zfs_line_notice,
     }
 
 

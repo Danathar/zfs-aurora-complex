@@ -21,17 +21,20 @@ from ci_tools.common import (
     extract_fedora_version,
     git_ls_remote_resolve,
     load_repo_defaults,
+    normalize_owner,
     optional_env,
+    registry_creds_from_env,
     require_env,
     require_env_or_default,
     run_cmd,
     run_cmd_with_retries,
     skopeo_inspect_digest,
     skopeo_inspect_json,
+    skopeo_inspect_json_optional,
     sort_kernel_releases,
     write_github_outputs,
 )
-from ci_tools.zfs_release import resolve_latest_zfs_version
+from ci_tools.zfs_release import ZFS_VERSION_LABEL, select_zfs_version, zfs_line
 
 TAG_FROM_REF_RE = re.compile(r"^[^@]+:([^/:@]+)$")
 GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -54,11 +57,15 @@ class ResolvedBuildInputs:
     Important policy note:
     - `detected_kernel_releases` records every detected kernel directory in the base image
     - `kernel_release` is the supported primary kernel this repo builds and validates against
-    - `zfs_minor_version` is the configured line (for example `2.4`); `zfs_version` is the
-      exact patch resolved on that line right now (for example `2.4.3`). The cache-reuse
-      check and the scheduled-build gate compare on `zfs_version`, not the line, so a new
-      OpenZFS patch on an unchanged line still forces a rebuild instead of being masked by
-      a cache that only matches the line.
+    - `zfs_version` is the exact release `select_zfs_version` picked (for example `2.4.3`),
+      and `zfs_minor_version` is that release's line (for example `2.4`). That is the
+      configured line unless `:latest` already runs a newer one or only a newer line
+      supports the base image's kernel. The cache-reuse check and the scheduled-build gate
+      compare on `zfs_version`, not the line, so a new OpenZFS patch on an unchanged line
+      still forces a rebuild instead of being masked by a cache that only matches the line.
+    - `latest_zfs_minor_version` is the line `:latest` ran before this build, or "" when
+      there is no `:latest` or its label is unusable. The failure-triage workflow compares
+      it with `zfs_minor_version` to say when a promoted build moved to a newer line.
     """
 
     version: str
@@ -77,6 +84,7 @@ class ResolvedBuildInputs:
     akmods_upstream_ref: str
     use_input_lock: bool
     lock_file_path: str
+    latest_zfs_minor_version: str = ""
 
 
 @dataclass(frozen=True)
@@ -290,6 +298,7 @@ def write_resolved_build_outputs(inputs: ResolvedBuildInputs) -> None:
             "akmods_upstream_ref": inputs.akmods_upstream_ref,
             "use_input_lock": "true" if inputs.use_input_lock else "false",
             "lock_file_path": inputs.lock_file_path,
+            "latest_zfs_minor_version": inputs.latest_zfs_minor_version,
         }
     )
 
@@ -387,6 +396,22 @@ def resolve_configured_inputs() -> ConfiguredBuildInputs:
     )
 
 
+def read_latest_zfs_version_label() -> str:
+    """
+    Return the `zfs-version` label of this repository's `:latest`, or "".
+
+    "" means there is no `:latest` yet, or it carries no label. Any other
+    registry failure raises: an unknown floor must not be read as "no floor".
+    """
+    image_org = normalize_owner(require_env("GITHUB_REPOSITORY_OWNER"))
+    image_name = require_env_or_default("IMAGE_NAME")
+    latest_ref = f"docker://ghcr.io/{image_org}/{image_name}:latest"
+    inspect_json = skopeo_inspect_json_optional(latest_ref, creds=registry_creds_from_env())
+    if inspect_json is None:
+        return ""
+    return str((inspect_json.get("Labels") or {}).get(ZFS_VERSION_LABEL) or "")
+
+
 def resolve_build_inputs() -> BuildInputResolution:
     """
     Resolve one complete set of build inputs from env and registry state.
@@ -402,11 +427,6 @@ def resolve_build_inputs() -> BuildInputResolution:
     build_container_ref = configured.build_container_ref
     base_image_ref = configured.base_image_ref
     zfs_minor_version = configured.zfs_minor_version
-    # A lock file replay must reuse the exact patch version the locked run
-    # built. Re-resolving it live would make replay non-reproducible: the cache
-    # check requires an exact match, so a replay of an older run would reject
-    # the cache, rebuild, and ship a newer ZFS than the run being reproduced.
-    zfs_version = configured.locked_zfs_version or resolve_latest_zfs_version(zfs_minor_version)
     akmods_upstream_ref = configured.akmods_upstream_ref
 
     # Read base image metadata from registry.
@@ -422,6 +442,27 @@ def resolve_build_inputs() -> BuildInputResolution:
         raise CiToolError(f"Failed to resolve base image digest for {base_image_ref}")
     if not label_kernel_release:
         raise CiToolError(f"Failed to read ostree.linux label from {base_image_ref}")
+
+    latest_zfs_version = read_latest_zfs_version_label()
+    latest_line = zfs_line(latest_zfs_version)
+    latest_zfs_minor_version = f"{latest_line[0]}.{latest_line[1]}" if latest_line else ""
+    # A lock file replay must reuse the exact patch version the locked run
+    # built. Re-resolving it live would make replay non-reproducible: the cache
+    # check requires an exact match, so a replay of an older run would reject
+    # the cache, rebuild, and ship a newer ZFS than the run being reproduced.
+    # Promotion still refuses a replay whose line is older than `:latest`'s.
+    zfs_version = configured.locked_zfs_version
+    if not zfs_version:
+        zfs_version = select_zfs_version(
+            configured_line=zfs_minor_version,
+            latest_zfs_version=latest_zfs_version,
+            kernel_release=label_kernel_release,
+        )
+    selected_line = zfs_line(zfs_version)
+    if selected_line is not None:
+        # The line follows the version actually built, for a replay as well as a
+        # fresh selection, so a lock whose two fields disagree cannot mislabel it.
+        zfs_minor_version = f"{selected_line[0]}.{selected_line[1]}"
 
     base_image_pinned = f"{base_image_name}@{base_image_digest}"
     detected_kernel_releases = detect_base_image_kernel_releases(base_image_pinned)
@@ -474,6 +515,7 @@ def resolve_build_inputs() -> BuildInputResolution:
             akmods_upstream_ref=akmods_upstream_ref,
             use_input_lock=use_input_lock,
             lock_file_path=lock_file_path,
+            latest_zfs_minor_version=latest_zfs_minor_version,
         ),
         label_kernel_release=label_kernel_release,
         candidate_tags=tuple(candidate_tags),
@@ -502,6 +544,10 @@ def main() -> None:
     )
     print(f"Fedora version: {inputs.version}")
     print(f"ZFS minor version: {inputs.zfs_minor_version}")
+    print(
+        "ZFS minor version of :latest before this build: "
+        f"{inputs.latest_zfs_minor_version or 'unknown'}"
+    )
     print(f"Resolved ZFS version: {inputs.zfs_version}")
 
     # Helpful for debugging: shows exactly which tags were considered.

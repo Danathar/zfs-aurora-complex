@@ -31,6 +31,7 @@ If a term is unfamiliar, check the shared glossary first:
 | Build the OpenZFS/kernel compatibility badge payload                       | `write-akmods-badge`          | `ci_tools.write_akmods_badge`          |
 | Build the last-good-build badge payload                                    | `write-last-good-build-badge` | `ci_tools.write_last_good_build_badge` |
 | Boot the published image in a VM and check ZFS over SSH                    | `boot-test`                   | `ci_tools.boot_test`                   |
+| Decide whether a promoted build moved to a newer OpenZFS line              | `zfs-line-notice`             | `ci_tools.zfs_line_notice`             |
 
 Signing is not a CLI command. `sign-candidate-image` and `sign-akmods-cache` in `build.yml` run
 `python3 -I ci_tools/sign_image.py` directly, so no repository code beyond that standard-library

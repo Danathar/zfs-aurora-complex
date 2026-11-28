@@ -28,7 +28,7 @@
     },
     {
       "customType": "regex",
-      "description": "Track the OpenZFS minor release line so a new line (for example 2.4 -> 2.5) surfaces as a reviewable PR instead of having to be noticed by hand. Patch releases inside the configured line are already picked up automatically at build time by the akmods resolver, so only the line itself needs tracking here. This deliberately does not resolve the newest release across all lines: OpenZFS ships maintenance releases for several lines in one batch, and a resolver that took the most recently published tag could move the image backwards onto an older line. Renovate compares versions semantically, so it can only ever propose moving forward.",
+      "description": "Track the OpenZFS minor release line so a new line (for example 2.4 -> 2.5) surfaces as a reviewable PR instead of having to be noticed by hand. Patch releases are already picked up automatically at build time by ci_tools/zfs_release.py, and so is a newer line, but only when the line :latest runs cannot build for the newest upstream kernel, only from that line's x.y.1 release on, and never back to an older line. So only the configured line itself needs tracking here, and a PR for it is never routine: AGENTS.md section 9 lets the Hive merge one only when :latest already runs exactly that line. This deliberately does not resolve the newest release across all lines: OpenZFS ships maintenance releases for several lines in one batch, and a resolver that took the most recently published tag could move the image backwards onto an older line. Renovate compares versions semantically, so it can only ever propose moving forward.",
       "managerFilePatterns": [
         "/^ci/defaults\\.json$/"
       ],
@@ -102,7 +102,7 @@
       "matchManagers": ["dockerfile"]
     },
     {
-      "description": "Never automerge an OpenZFS minor-line bump. A new minor line can introduce new on-disk pool feature flags, and once those are activated on a pool the previous image can no longer import it -- which would break this repo's rollback-to-previous-image recovery path. Adopting a new line must stay a deliberate decision.",
+      "description": "Never automerge an OpenZFS minor-line bump. A new minor line can introduce new on-disk pool feature flags, and once those are activated on a pool the previous image can no longer import it -- which would break this repo's rollback-to-previous-image recovery path. Changing the configured line must stay a deliberate decision; the build moves to a newer line on its own only when the newest upstream kernel needs it (x.y.1 or later, never back, with an informational issue).",
       "automerge": false,
       "matchPackageNames": ["openzfs/zfs"]
     },

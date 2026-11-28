@@ -134,6 +134,7 @@ RESOLVE_OUTPUTS = {
     "akmods_upstream_ref": "d" * 40,
     "use_input_lock": "false",
     "lock_file_path": "ci/build-inputs.lock.json",
+    "latest_zfs_minor_version": "2.4",
 }
 
 STEP_OUTPUTS = {
@@ -927,6 +928,16 @@ class StepWiringTests(unittest.TestCase):
 
         env = _run_step("Resolve build inputs for this run").only_call.env
         self.assertEqual(env["GITHUB_TOKEN"], INPUTS["registry_token"])
+
+    def test_the_resolve_step_can_read_latest_with_the_registry_login(self) -> None:
+        """
+        Resolution reads the `zfs-version` label of `:latest` to set the OpenZFS floor. A fork's
+        package is private by default, so an anonymous read would fail there.
+        """
+
+        env = _run_step("Resolve build inputs for this run").only_call.env
+        self.assertEqual(env["REGISTRY_ACTOR"], INPUTS["registry_actor"])
+        self.assertEqual(env["REGISTRY_TOKEN"], INPUTS["registry_token"])
 
 
 # The one input the build-inputs record names differently from the `resolve` step's output.
