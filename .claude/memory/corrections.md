@@ -197,7 +197,7 @@ stands: any other handler can grow a default like it.
 manifest a run recorded.
 
 **True:** the artifact is `build-inputs-${{ github.run_id }}`
-(`.github/actions/prepare-main-akmods/action.yml:177`). The file inside is
+(`.github/actions/prepare-main-akmods/action.yml:209`). The file inside is
 `build-inputs.json`; the artifact is not.
 
 **Established by:** reading the `upload-artifact` step rather than inferring the
