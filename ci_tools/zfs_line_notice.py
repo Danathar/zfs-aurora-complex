@@ -59,6 +59,7 @@ def notice_body(
     zfs_version: str,
     kernel_release: str,
     replayed_lock: bool,
+    locked_zfs_version: bool = False,
     run_url: str,
 ) -> str:
     """Word the notice from what the manifest records, not from a guessed cause."""
@@ -66,10 +67,15 @@ def notice_body(
         f"`:latest` now runs OpenZFS `{zfs_version}`, on the {selected} line. The image "
         f"before it ran the {previous} line."
     )
-    if replayed_lock:
+    if replayed_lock and locked_zfs_version:
         cause = (
             "This build replayed a lock file, so the OpenZFS version came from the lock, "
             "not from a new choice."
+        )
+    elif replayed_lock:
+        cause = (
+            "This build replayed a lock file that names no OpenZFS version, so the version "
+            f"was chosen as usual for kernel `{kernel_release}`, not taken from the lock."
         )
     else:
         cause = (
@@ -126,6 +132,7 @@ def main() -> None:
         zfs_version=str(inputs.get("zfs_version") or ""),
         kernel_release=str(inputs.get("kernel_release") or "unknown"),
         replayed_lock=inputs.get("use_input_lock") is True,
+        locked_zfs_version=inputs.get("zfs_version_locked") is True,
         run_url=run_url,
     )
     write_github_outputs({"notify": "true", "title": title, "body": body})

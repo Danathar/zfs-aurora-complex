@@ -899,6 +899,34 @@ class ResolveBuildInputsRegistryGuardTests(unittest.TestCase):
         self.assertEqual(resolution.inputs.zfs_version, "2.5.1")
         self.assertEqual(resolution.inputs.zfs_minor_version, "2.5")
 
+    def test_zfs_version_locked_is_true_only_when_a_lock_pinned_the_version(self) -> None:
+        fresh, _latest_zfs = self._resolve(
+            base_inspect=self._base_inspect(), build_inspect=self._build_inspect()
+        )
+        self.assertFalse(fresh.inputs.zfs_version_locked)
+
+        for pinned, expected in (("2.4.0", True), ("", False)):
+            with self.subTest(locked_zfs_version=pinned):
+                lock_payload = {
+                    "version": 1,
+                    "base_image": self.BASE_REF,
+                    "build_container": self.BUILD_REF,
+                    "zfs_minor_version": "2.4",
+                    "zfs_version": pinned,
+                }
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    lock_path = Path(temp_dir) / "inputs.lock.json"
+                    lock_path.write_text(json.dumps(lock_payload), encoding="utf-8")
+                    resolution, latest_zfs = self._resolve(
+                        base_inspect=self._base_inspect(),
+                        build_inspect=self._build_inspect(),
+                        env={"USE_INPUT_LOCK": "true", "LOCK_FILE": str(lock_path)},
+                    )
+                self.assertTrue(resolution.inputs.use_input_lock)
+                self.assertIs(resolution.inputs.zfs_version_locked, expected)
+                # An empty lock version is selected live, as for a fresh run.
+                self.assertEqual(latest_zfs.called, not expected)
+
 
 class ReadLatestZfsVersionLabelTests(unittest.TestCase):
     ENV: ClassVar[dict[str, str]] = {

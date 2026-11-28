@@ -66,6 +66,9 @@ class ResolvedBuildInputs:
     - `latest_zfs_minor_version` is the line `:latest` ran before this build, or "" when
       there is no `:latest` or its label is unusable. The failure-triage workflow compares
       it with `zfs_minor_version` to say when a promoted build moved to a newer line.
+    - `zfs_version_locked` is true only when a lock file replay pinned `zfs_version`, so
+      the version came from the lock and not from `select_zfs_version`. A replay whose
+      lock names no version selects it live, and this stays false.
     """
 
     version: str
@@ -85,6 +88,7 @@ class ResolvedBuildInputs:
     use_input_lock: bool
     lock_file_path: str
     latest_zfs_minor_version: str = ""
+    zfs_version_locked: bool = False
 
 
 @dataclass(frozen=True)
@@ -299,6 +303,7 @@ def write_resolved_build_outputs(inputs: ResolvedBuildInputs) -> None:
             "use_input_lock": "true" if inputs.use_input_lock else "false",
             "lock_file_path": inputs.lock_file_path,
             "latest_zfs_minor_version": inputs.latest_zfs_minor_version,
+            "zfs_version_locked": "true" if inputs.zfs_version_locked else "false",
         }
     )
 
@@ -516,6 +521,7 @@ def resolve_build_inputs() -> BuildInputResolution:
             use_input_lock=use_input_lock,
             lock_file_path=lock_file_path,
             latest_zfs_minor_version=latest_zfs_minor_version,
+            zfs_version_locked=bool(configured.locked_zfs_version),
         ),
         label_kernel_release=label_kernel_release,
         candidate_tags=tuple(candidate_tags),

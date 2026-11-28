@@ -1,6 +1,6 @@
 """
 Script: ci_tools/classify_akmods_failure.py
-What: Classifies an akmods/build failure log into a small set of known failure kinds (`upstream-compat`, `transient-network`, `unknown`).
+What: Classifies an akmods/build failure log into a small set of known failure kinds (`upstream-compat`, `zfs-metadata`, `transient-network`, `unknown`).
 Doing: Reads a log file, scans a tight allowlist of patterns, writes classification to GitHub outputs and a sticky-issue payload.
 Why: Lets the sticky-issue workflow open one issue per distinct upstream-compat outage and auto-close on green without hiding red builds.
 Goal: Make persistent upstream failures informative without suppressing anything.
@@ -19,6 +19,12 @@ from ci_tools.common import optional_env, write_github_outputs
 FAILURE_KIND_UPSTREAM_COMPAT = "upstream-compat"
 FAILURE_KIND_TRANSIENT_NETWORK = "transient-network"
 FAILURE_KIND_UNKNOWN = "unknown"
+# `select_zfs_version` could not fetch or parse an OpenZFS release's `META` file, so it
+# could not tell whether the kernel is supported. The preflight gate and the resolve
+# step fail on this before any akmods build runs; it is its own kind so the sticky
+# issue says what happened, and so the fetch error's own transport words (a DNS
+# failure, for one) are not read as a mirror outage.
+FAILURE_KIND_ZFS_METADATA = "zfs-metadata"
 
 
 # Both values are read out of a build log this repository does not author: the
@@ -50,6 +56,18 @@ OPENZFS_SIGNATURE_FAILED_RE = re.compile(
     r"(?:tarball|Checksum) signature verification FAILED", re.IGNORECASE
 )
 GPG_SIGNING_KEY_RE = re.compile(r"using [A-Za-z0-9]+ key ([0-9A-Fa-f]{16,40})\b")
+
+
+# The two messages `ci_tools/zfs_release.py` raises for a `META` file it cannot read:
+# `Failed to fetch OpenZFS META from <url>: <reason>` and
+# `OpenZFS <version> META has no <field> line`. Whole lines, so the error text can be
+# quoted. `releases` fetch errors are deliberately not here: they are not about `META`.
+ZFS_META_ERROR_RE = re.compile(
+    r"^.*(?:Failed to fetch OpenZFS META from\b|OpenZFS \S+ META has no \S+ line).*$",
+    re.MULTILINE,
+)
+ZFS_META_ERROR_MAX_CHARS = 300
+ZFS_METADATA_PATTERNS: tuple[re.Pattern[str], ...] = (ZFS_META_ERROR_RE,)
 
 
 UPSTREAM_COMPAT_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -100,6 +118,20 @@ def zfs_metadata_from_log(log_text: str) -> tuple[str, str]:
     return (version_match.group(1) if version_match else "", max_match.group(1) if max_match else "")
 
 
+def zfs_meta_error_from_log(log_text: str) -> str:
+    """
+    Return the first `META` error line in the log, safe to show in a code span.
+
+    The line is bounded and has its backticks removed, because the log is built from a
+    network error whose text this repository does not author.
+    """
+    match = ZFS_META_ERROR_RE.search(log_text)
+    if not match:
+        return ""
+    line = " ".join(match.group().replace("`", "'").split())
+    return line[:ZFS_META_ERROR_MAX_CHARS]
+
+
 def zfs_max_kernel_is_below_resolved_kernel(log_text: str, kernel_release: str) -> bool:
     """Return true when OpenZFS metadata says the resolved kernel is too new."""
     _, max_kernel = zfs_metadata_from_log(log_text)
@@ -123,6 +155,14 @@ def build_failure_summary(*, failure_kind: str, kernel_release: str, log_text: s
             f"OpenZFS {version} supports Linux kernels up to {max_kernel}, "
             f"but the resolved base image uses {kernel_release}. "
             "The build is intentionally failing closed and image promotion was skipped."
+        )
+    if failure_kind == FAILURE_KIND_ZFS_METADATA:
+        error = zfs_meta_error_from_log(log_text)
+        return (
+            "Choosing the OpenZFS release failed because an OpenZFS `META` file could not "
+            f"be fetched or read: `{error}`. Without it the run cannot tell whether the "
+            "kernel is supported, and it does not guess either way. The build fails closed "
+            "and image promotion was skipped. The next run tries again."
         )
     if failure_kind == FAILURE_KIND_UPSTREAM_COMPAT:
         return (
@@ -175,6 +215,14 @@ def classify_log_text(log_text: str, *, kernel_release: str = "") -> tuple[str, 
     if matched:
         return FAILURE_KIND_UPSTREAM_COMPAT, matched
 
+    # Before the network patterns: a failed `META` fetch carries the transport's own
+    # words, such as "Temporary failure in name resolution".
+    metadata_matched = [
+        pattern.pattern for pattern in ZFS_METADATA_PATTERNS if pattern.search(log_text)
+    ]
+    if metadata_matched:
+        return FAILURE_KIND_ZFS_METADATA, metadata_matched
+
     network_matched = [
         pattern.pattern for pattern in TRANSIENT_NETWORK_PATTERNS if pattern.search(log_text)
     ]
@@ -216,6 +264,9 @@ def build_sticky_issue_payload(
         key = f"{failure_kind}:{kernel_release or 'unknown-kernel'}:zfs-{zfs_version}"
     if failure_kind == FAILURE_KIND_UPSTREAM_COMPAT:
         title = f"Upstream ZFS/kernel incompatibility: {kernel_release} + akmods@{safe_ref}"
+    elif failure_kind == FAILURE_KIND_ZFS_METADATA:
+        # No kernel or akmods ref exists yet where this fails, so neither is in the title.
+        title = "OpenZFS release metadata could not be read"
     elif failure_kind == FAILURE_KIND_TRANSIENT_NETWORK:
         title = f"Transient network failure in akmods build: {kernel_release} + akmods@{safe_ref}"
     else:
@@ -223,12 +274,21 @@ def build_sticky_issue_payload(
 
     matched_list = "\n".join(f"- `{pat}`" for pat in matched_patterns) or "- (none)"
     summary_section = f"**Summary:** {summary}\n\n" if summary else ""
+    # The run stopped before it resolved a kernel, an akmods ref or a Fedora version,
+    # so there is nothing to show for them.
+    inputs_section = (
+        ""
+        if failure_kind == FAILURE_KIND_ZFS_METADATA
+        else (
+            f"**Primary kernel:** `{kernel_release}`\n"
+            f"**Akmods upstream ref:** `{akmods_upstream_ref}`\n"
+            f"**Fedora version:** `{fedora_version}`\n\n"
+        )
+    )
     body = (
         f"**Failure kind:** `{failure_kind}`\n\n"
         f"{summary_section}"
-        f"**Primary kernel:** `{kernel_release}`\n"
-        f"**Akmods upstream ref:** `{akmods_upstream_ref}`\n"
-        f"**Fedora version:** `{fedora_version}`\n\n"
+        f"{inputs_section}"
         f"**Matched patterns:**\n{matched_list}\n\n"
         f"**Failing run:** [{run_id}]({run_url})\n\n"
         "This issue was opened automatically by the visibility workflow. "
@@ -253,14 +313,22 @@ def build_sticky_issue_payload(
 
 def build_step_summary_markdown(payload: dict) -> str:
     """Render a short GitHub Actions step summary for the failed akmods build."""
-    lines = [
-        "## Akmods build failure",
-        "",
-        f"- Failure kind: `{payload['failure_kind']}`",
-        f"- Primary kernel: `{payload['kernel_release']}`",
-        f"- Fedora version: `{payload['fedora_version']}`",
-        f"- Akmods upstream ref: `{payload['akmods_upstream_ref']}`",
-    ]
+    if payload["failure_kind"] == FAILURE_KIND_ZFS_METADATA:
+        # The run stopped before it resolved a kernel, a Fedora version or an akmods ref.
+        lines = [
+            "## OpenZFS release selection failure",
+            "",
+            f"- Failure kind: `{payload['failure_kind']}`",
+        ]
+    else:
+        lines = [
+            "## Akmods build failure",
+            "",
+            f"- Failure kind: `{payload['failure_kind']}`",
+            f"- Primary kernel: `{payload['kernel_release']}`",
+            f"- Fedora version: `{payload['fedora_version']}`",
+            f"- Akmods upstream ref: `{payload['akmods_upstream_ref']}`",
+        ]
     if payload.get("summary"):
         lines.extend(["", payload["summary"]])
     if payload.get("run_url"):
@@ -293,6 +361,15 @@ def main() -> None:
         log_text = Path(log_path).read_text(encoding="utf-8", errors="replace")
 
     failure_kind, matched_patterns = classify_log_text(log_text, kernel_release=kernel_release)
+
+    # A caller that reads a log which is not an akmods build log names the one kind it
+    # reports. Any other failure there already fails the run loudly and has never had a
+    # sticky issue, so it gets none here either.
+    only_kind = optional_env("AKMODS_FAILURE_ONLY_KIND")
+    if only_kind and failure_kind != only_kind:
+        print(f"Failure is {failure_kind}, not {only_kind}; no failure payload written.")
+        return
+
     summary = build_failure_summary(
         failure_kind=failure_kind,
         kernel_release=kernel_release,

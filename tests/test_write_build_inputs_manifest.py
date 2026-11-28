@@ -46,6 +46,7 @@ def _env() -> dict[str, str]:
         "ZFS_MINOR_VERSION": "2.4",
         "ZFS_VERSION": "2.4.3",
         "LATEST_ZFS_MINOR_VERSION": "2.4",
+        "ZFS_VERSION_LOCKED": "false",
         "AKMODS_UPSTREAM_REF": "abcdef1234567890abcdef1234567890abcdef12",
     }
 
@@ -99,6 +100,7 @@ class WriteBuildInputsManifestTests(unittest.TestCase):
                 "zfs_minor_version",
                 "zfs_version",
                 "latest_zfs_minor_version",
+                "zfs_version_locked",
                 "akmods_upstream_ref",
             },
         )
@@ -132,6 +134,23 @@ class WriteBuildInputsManifestTests(unittest.TestCase):
             document = json.loads(artifact_path.read_text(encoding="utf-8"))
 
         self.assertEqual(document["inputs"]["latest_zfs_minor_version"], "")
+
+    def test_zfs_version_locked_is_true_only_for_a_lock_that_pinned_a_version(self) -> None:
+        for value, expected in (("true", True), ("false", False), ("", False)):
+            with self.subTest(value=value):
+                env = {**_env(), "ZFS_VERSION_LOCKED": value}
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    artifact_dir = Path(temp_dir) / "artifacts"
+                    artifact_path = artifact_dir / "build-inputs.json"
+                    with (
+                        patch.object(script, "ARTIFACT_DIR", artifact_dir),
+                        patch.object(script, "ARTIFACT_PATH", artifact_path),
+                        patch.dict(os.environ, env, clear=True),
+                        redirect_stdout(io.StringIO()),
+                    ):
+                        script.main()
+                    document = json.loads(artifact_path.read_text(encoding="utf-8"))
+                self.assertIs(document["inputs"]["zfs_version_locked"], expected)
 
 
 if __name__ == "__main__":

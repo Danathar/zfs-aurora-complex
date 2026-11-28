@@ -216,6 +216,9 @@ class TriageGuardTests(unittest.TestCase):
             self.condition("Open or update sticky issue on failed run"),
             [
                 ({"conclusion": "failure", "has_payload": "true"}, True),
+                # The gate or the resolve step failed on an OpenZFS `META` error: no build ran,
+                # so no build-inputs artifact exists, but the payload still reaches the issue.
+                ({"conclusion": "failure", "has_payload": "true", "build_ran": "false"}, True),
                 ({"conclusion": "failure", "has_payload": "false"}, False),
                 ({"conclusion": "cancelled", "has_payload": "true"}, False),
                 ({"conclusion": "success", "has_payload": "true"}, False),

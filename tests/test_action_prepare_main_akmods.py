@@ -85,6 +85,7 @@ STEP_COMMANDS = {
     "Configure shared ZFS target in self-hosted namespace": "akmods-configure-zfs-target",
     BUILD_STEP: "akmods-build-and-publish",
     CLASSIFY_STEP: "classify-akmods-failure",
+    "Classify OpenZFS release selection failure": "classify-akmods-failure",
     "Resolve shared akmods cache digest": "pin-akmods-cache",
     VERIFY_STEP: "check-akmods-cache",
 }
@@ -135,6 +136,7 @@ RESOLVE_OUTPUTS = {
     "use_input_lock": "false",
     "lock_file_path": "ci/build-inputs.lock.json",
     "latest_zfs_minor_version": "2.4",
+    "zfs_version_locked": "false",
 }
 
 STEP_OUTPUTS = {
@@ -967,6 +969,7 @@ def _distinct_resolve_outputs() -> dict[str, str]:
 
     distinct = {name: f"{name}-value" for name in RESOLVE_OUTPUTS}
     distinct["use_input_lock"] = "true"
+    distinct["zfs_version_locked"] = "true"
     distinct["detected_kernel_releases"] = "detected-kernel-a detected-kernel-b"
     return distinct
 
@@ -1035,7 +1038,7 @@ class ResolvedInputRecordTests(unittest.TestCase):
         for name, value in recorded.items():
             output = MANIFEST_ALIASES.get(name, name)
             expected: object = distinct[output]
-            if output == "use_input_lock":
+            if output in ("use_input_lock", "zfs_version_locked"):
                 expected = expected == "true"
             elif output == "detected_kernel_releases":
                 expected = str(expected).split()

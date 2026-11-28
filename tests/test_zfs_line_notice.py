@@ -101,10 +101,25 @@ class ZfsLineNoticeMainTests(unittest.TestCase):
         self.assertIn("## OpenZFS moved from 2.4 to 2.5", summary)
 
         replay_outputs, _summary = self.run_main(
-            inputs={**moved, "use_input_lock": True}, promoted="true"
+            inputs={**moved, "use_input_lock": True, "zfs_version_locked": True},
+            promoted="true",
         )
-        self.assertIn("replayed a lock file", replay_outputs["body"])
+        self.assertIn("the OpenZFS version came from the lock", replay_outputs["body"])
         self.assertNotIn("moved on its own", replay_outputs["body"])
+
+        # A replay whose lock named no OpenZFS version selected it live, so the notice must
+        # not say the version came from the lock.
+        for locked in (False, None):
+            with self.subTest(zfs_version_locked=locked):
+                inputs = {**moved, "use_input_lock": True}
+                if locked is not None:
+                    inputs["zfs_version_locked"] = locked
+                empty_outputs, _summary = self.run_main(inputs=inputs, promoted="true")
+                body = empty_outputs["body"]
+                self.assertIn("replayed a lock file that names no OpenZFS version", body)
+                self.assertIn("not taken from the lock", body)
+                self.assertNotIn("came from the lock", body)
+                self.assertNotIn("not from a new choice", body)
 
         unchanged = {"latest_zfs_minor_version": "2.4", "zfs_minor_version": "2.4", "zfs_version": "2.4.5"}
         for inputs, promoted in ((unchanged, "true"), (moved, "false"), (None, "true")):

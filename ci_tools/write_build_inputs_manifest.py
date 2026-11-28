@@ -53,6 +53,9 @@ def main() -> None:
             # The line `:latest` ran before this build; "" when unknown. The
             # failure-triage workflow compares it with `zfs_minor_version`.
             "latest_zfs_minor_version": optional_env("LATEST_ZFS_MINOR_VERSION"),
+            # True only when a lock file replay pinned `zfs_version`; the OpenZFS
+            # line notice words a replay's cause from it.
+            "zfs_version_locked": optional_env("ZFS_VERSION_LOCKED") == "true",
             "akmods_upstream_ref": require_env("AKMODS_UPSTREAM_REF"),
         },
     }

@@ -308,9 +308,12 @@ Every file in `.github/workflows/` has an entry here.
   when this repository's `:latest` already runs exactly that line and the diff
   changes only `DEFAULT_ZFS_MINOR_VERSION` (`AGENTS.md` section 9); otherwise it
   waits for the owner ([`review-rubric.md`](./review-rubric.md) section 3).
-- **An "OpenZFS moved from X to Y" issue** means a promoted build moved to a newer
-  line on its own, because only that line supports the newest upstream kernel
-  (`ci_tools/zfs_release.py`). It asks for nothing; do not close it with a
+- **An "OpenZFS moved from X to Y" issue** means a promoted build is on a newer
+  line than the `:latest` before it. The notice text (`ci_tools/zfs_line_notice.py`)
+  names the cause it can tell: the build moved on its own, because only that line
+  supports the newest upstream kernel (`ci_tools/zfs_release.py`), or a change to
+  the configured line was merged, or the build replayed a lock file that pinned
+  an OpenZFS version. It asks for nothing; do not close it with a
   change. Never run or suggest `zpool upgrade` in response: that ends rollback,
   and it is the owner's call.
 - **Conflicts with `main`:** `renovate.json` sets `rebaseWhen` to `conflicted`, so
