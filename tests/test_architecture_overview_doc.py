@@ -219,7 +219,9 @@ class AuditTagWalkDeadlineTests(unittest.TestCase):
 
     def test_the_documented_deadline_is_the_constant(self) -> None:
         match = re.search(
-            r"^AUDIT_TAG_WALK_DEADLINE = ([0-9.]+)$", read("ci_tools/check_stable_signal.py"), re.M
+            r"^AUDIT_TAG_WALK_DEADLINE = ([0-9.]+)$",
+            read("ci_tools/check_stable_signal.py"),
+            re.MULTILINE,
         )
         self.assertIsNotNone(match, "AUDIT_TAG_WALK_DEADLINE is gone from the gate")
         seconds = float(match.group(1))

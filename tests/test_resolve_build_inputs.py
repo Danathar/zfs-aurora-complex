@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import patch
 
 from ci_tools.common import (
@@ -877,7 +878,7 @@ class ResolveBuildInputsRegistryGuardTests(unittest.TestCase):
 
 
 class ReadLatestZfsVersionLabelTests(unittest.TestCase):
-    ENV = {
+    ENV: ClassVar[dict[str, str]] = {
         "GITHUB_REPOSITORY_OWNER": "Danathar",
         "IMAGE_NAME": "zfs-aurora-complex",
         "REGISTRY_ACTOR": "actor",

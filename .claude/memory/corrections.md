@@ -136,13 +136,13 @@ authentication. An anonymous fallback is exactly what let this hide.
 **Believed:** if the akmods build compiles a different OpenZFS line cleanly
 against the current kernel, setting `DEFAULT_ZFS_MINOR_VERSION` to it is safe.
 
-**True (until 2026-09-25):** the Aurora DX base shipped ZFS userspace, and
+**True:** until 2026-09-25 the Aurora DX base shipped ZFS userspace, and
 `libzfs7`/`libzpool7` from the 2.4 line obsoleted the 2.3-era
 `libzfs6`/`libzpool6`. The attempt to move to 2.3 (PR #54, closed unmerged)
 compiled 2.3.8 against kernel 7.0.12-201.fc44 and then failed at image build,
 when dnf5 refused the transaction.
 
-**True now:** the base ships no ZFS (ublue-os/aurora 499ae9c, #2918). In run
+Now the base ships no ZFS (ublue-os/aurora 499ae9c, #2918). In run
 45296866007 (2026-11-24) dnf5 installed `libzfs7` and the rest from
 `@commandline` and removed nothing. Nothing in the image pins the line:
 `ci_tools/zfs_release.py` (`select_zfs_version`) chooses it, the floor there and

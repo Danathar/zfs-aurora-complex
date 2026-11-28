@@ -55,19 +55,25 @@ def notice_title(previous: str, selected: str) -> str:
 def notice_body(*, previous: str, selected: str, zfs_version: str, run_url: str) -> str:
     return "\n".join(
         [
-            f"`:latest` now runs OpenZFS `{zfs_version}`, on the {selected} line. The image "
-            f"before it ran the {previous} line. The build moved on its own because only the "
-            f"{selected} line supports the newest upstream kernel. It uses an x.y.1 or later "
-            "release, never an x.y.0, and it never moves back to an older line.",
+            (
+                f"`:latest` now runs OpenZFS `{zfs_version}`, on the {selected} line. The image "
+                f"before it ran the {previous} line. The build moved on its own because only the "
+                f"{selected} line supports the newest upstream kernel. It uses an x.y.1 or later "
+                "release, never an x.y.0, and it never moves back to an older line."
+            ),
             "",
             "This is a notice. Nothing needs to be done.",
             "",
             "- Existing pools are untouched. Importing a pool does not enable new features.",
-            "- Do not run `zpool upgrade` while you want to be able to roll back. It enables "
-            f"the {selected} line's features, and the previous image cannot import a pool "
-            "that has them.",
-            f"- A pool *created* from now on gets the {selected} line's features and will not "
-            "import on the previous image.",
+            (
+                "- Do not run `zpool upgrade` while you want to be able to roll back. It enables "
+                f"the {selected} line's features, and the previous image cannot import a pool "
+                "that has them."
+            ),
+            (
+                f"- A pool *created* from now on gets the {selected} line's features and will not "
+                "import on the previous image."
+            ),
             "",
             f"Promoted by {run_url}.",
         ]
