@@ -207,9 +207,9 @@ class LauncherInvocationTests(unittest.TestCase):
                 bash_launcher, "refuse_unless_stubbed", side_effect=LauncherRefusal("stub")
             ),
             mock.patch.object(bash_launcher.subprocess, "run") as run,
+            self.assertRaises(LauncherRefusal),
         ):
-            with self.assertRaises(LauncherRefusal):
-                run_bash(["-c", "true"])
+            run_bash(["-c", "true"])
         run.assert_not_called()
 
     def test_stdin_cannot_be_overridden_and_path_cannot_be_supplied(self) -> None:

@@ -250,11 +250,12 @@ def run_bash(
         working_directory = Path(cwd) if cwd is not None else home
         refuse_unless_stubbed(stub_directory, environment, working_directory, real=real)
 
-        kwargs = {"capture_output": True, "text": True, "check": False, **run_kwargs}
+        kwargs = {"capture_output": True, "text": True, **run_kwargs}
         if "input" not in kwargs:
             kwargs["stdin"] = subprocess.DEVNULL
         return subprocess.run(
             [BASH, *BASH_FLAGS, *options, *args],
+            check=kwargs.pop("check", False),
             env=environment,
             cwd=working_directory,
             timeout=timeout,

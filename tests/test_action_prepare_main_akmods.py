@@ -52,9 +52,9 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 from tests.bash_launcher import run_bash
-from unittest import mock
 
 try:
     import yaml
