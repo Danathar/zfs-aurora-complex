@@ -6,6 +6,42 @@
       "operator": "bash/FlipFlag_0_1",
       "line": "local prev_opt=0",
       "reason": "prev_opt is read only in the branch for a wrapper other than env and exec, and the wrapper's name sets it to 0 before that branch runs, so its starting value is never read."
+    },
+    {
+      "module": "ci_tools/zfs_release.py",
+      "operator": "core/ReplaceComparisonOperator_Gt_GtE",
+      "line": "elif latest_line > floor:",
+      "reason": "When `latest_line` equals `floor` the branch assigns `floor` the value it already has, so `>=` changes nothing."
+    },
+    {
+      "module": "ci_tools/zfs_release.py",
+      "operator": "core/NumberReplacer",
+      "line": "if line <= floor or patch < 1:",
+      "reason": "Lowering the 1 to 0 lets an x.y.0 reach the next line, which `patch > newer.get(line, 0)` then rejects because 0 is not greater than 0, so an x.y.0 is still never recorded. The 1-to-2 change is killed by the test that picks an x.y.1."
+    },
+    {
+      "module": "ci_tools/zfs_release.py",
+      "operator": "core/ReplaceComparisonOperator_Gt_GtE",
+      "line": "if patch > newer.get(line, 0):",
+      "reason": "The patch is at least 1 here, so it is never equal to the default 0; with `>=` an equal patch would only store the value already stored."
+    },
+    {
+      "module": "ci_tools/zfs_release.py",
+      "operator": "core/NumberReplacer",
+      "line": "if patch > newer.get(line, 0):",
+      "reason": "Changing the default 0 to -1 changes nothing because the patch is at least 1 at this point; the 0-to-1 change is killed by the test that picks an x.y.1."
+    },
+    {
+      "module": "ci_tools/zfs_line_notice.py",
+      "operator": "core/ReplaceComparisonOperator_Eq_NotEq",
+      "line": "if __name__ == \"__main__\":",
+      "reason": "The test run imports the module, so this entry-point line never executes; the code under it is main(), which has its own tests."
+    },
+    {
+      "module": "ci_tools/zfs_line_notice.py",
+      "operator": "core/AddNot",
+      "line": "if __name__ == \"__main__\":",
+      "reason": "The test run imports the module, so this entry-point line never executes; the code under it is main(), which has its own tests."
     }
   ]
 }

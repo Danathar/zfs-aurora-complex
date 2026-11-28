@@ -37,6 +37,12 @@ def _env() -> dict[str, str]:
     }
 
 
+class ZfsVersionLabelSignatureTests(unittest.TestCase):
+    def test_the_credential_can_only_be_passed_by_name(self) -> None:
+        with self.assertRaises(TypeError):
+            zfs_version_label("docker://example/image:latest", "actor:token")
+
+
 class PromoteStableTests(unittest.TestCase):
     def setUp(self) -> None:
         # Run 12 is promoting; the newest published audit tag is from run 11.

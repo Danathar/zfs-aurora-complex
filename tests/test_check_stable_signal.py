@@ -868,6 +868,46 @@ class FindShippedCommitTests(unittest.TestCase):
         # timeout, so it cannot run the walk past its deadline.
         self.assertEqual(timeouts, [REGISTRY_METADATA_TIMEOUT, 80.0])
 
+    def test_the_walk_gives_up_only_when_no_time_is_left(self) -> None:
+        # Exactly no time left ends the walk; half a second left still inspects, with that
+        # half second as the timeout.
+        for used, expect_second_inspect in ((180.0, False), (179.5, True)):
+            with self.subTest(used=used):
+                now = [1000.0]
+                timeouts: list[float] = []
+
+                def inspect(
+                    image_ref: str,
+                    *,
+                    creds: str | None = None,
+                    timeout: float,
+                    now: list[float] = now,
+                    timeouts: list[float] = timeouts,
+                    used: float = used,
+                ) -> dict:
+                    del image_ref, creds
+                    timeouts.append(timeout)
+                    now[0] += used
+                    return {"Digest": "sha256:other"}
+
+                with contextlib.redirect_stdout(io.StringIO()), patch(
+                    "ci_tools.check_stable_signal.list_repository_tags",
+                    return_value=["stable-2-bbbbbbb", "stable-1-aaaaaaa"],
+                ), patch(
+                    "ci_tools.check_stable_signal.skopeo_inspect_json", side_effect=inspect
+                ), patch(
+                    "ci_tools.check_stable_signal.time.monotonic", side_effect=lambda: now[0]
+                ):
+                    find_shipped_commit(
+                        image_org="danathar",
+                        image_name="zfs-aurora-complex",
+                        latest_digest="sha256:latest",
+                        creds="actor:token",
+                    )
+                self.assertEqual(len(timeouts), 2 if expect_second_inspect else 1)
+                if expect_second_inspect:
+                    self.assertEqual(timeouts[1], 0.5)
+
     def test_empty_latest_digest_is_unknown_without_registry_calls(self) -> None:
         with patch("ci_tools.check_stable_signal.list_repository_tags") as list_tags:
             found = find_shipped_commit(

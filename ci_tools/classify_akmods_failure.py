@@ -140,12 +140,12 @@ def build_failure_summary(*, failure_kind: str, kernel_release: str, log_text: s
         )
     if OPENZFS_SIGNATURE_FAILED_RE.search(log_text):
         key_match = GPG_SIGNING_KEY_RE.search(log_text)
-        key = f"key `{key_match.group(1).upper()}`" if key_match else "a key gpg did not name"
+        key = f"key `{key_match.group(1).upper()}`" if key_match else "no key id"
         return (
-            "The OpenZFS release did not verify against the pinned OpenZFS signing keys. "
-            f"It was signed by {key}. The build fails closed and image promotion was "
-            "skipped. Trusting a new OpenZFS signing key is the owner's decision; nothing "
-            "in this pipeline adds one."
+            "The OpenZFS signature did not verify with a pinned OpenZFS signing key. "
+            f"gpg reported {key}. Possible reasons: a corrupt or incomplete download, or a "
+            "release signed with a new key. A new key needs the owner, and nothing in this "
+            "pipeline adds one. The build fails closed and image promotion was skipped."
         )
     return "The akmods build failed, but no known compatibility pattern matched the log."
 

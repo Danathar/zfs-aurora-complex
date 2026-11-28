@@ -40,7 +40,8 @@ So the bar is higher than "tests pass":
   the newest upstream kernel and a newer line can; then it uses that line's
   x.y.1 or later release, never an x.y.0, never moves back to an older line,
   and opens an informational issue. Any other line change waits for the owner
-  (AGENTS.md section 9).
+  (AGENTS.md section 9); a red scheduled run is not a reason to bump the line
+  by hand.
 
 ## Never weaken a fail-closed check
 

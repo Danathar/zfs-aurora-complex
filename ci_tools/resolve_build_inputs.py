@@ -458,7 +458,10 @@ def resolve_build_inputs() -> BuildInputResolution:
             latest_zfs_version=latest_zfs_version,
             kernel_release=label_kernel_release,
         )
-        selected_line = zfs_line(zfs_version)
+    selected_line = zfs_line(zfs_version)
+    if selected_line is not None:
+        # The line follows the version actually built, for a replay as well as a
+        # fresh selection, so a lock whose two fields disagree cannot mislabel it.
         zfs_minor_version = f"{selected_line[0]}.{selected_line[1]}"
 
     base_image_pinned = f"{base_image_name}@{base_image_digest}"

@@ -281,7 +281,9 @@ class FailureSummaryTests(unittest.TestCase):
 
         self.assertEqual(kind, FAILURE_KIND_UNKNOWN)
         self.assertIn("key `0123456789ABCDEF0123456789ABCDEF01234567`", summary)
-        self.assertIn("Trusting a new OpenZFS signing key is the owner's decision", summary)
+        self.assertIn("did not verify with a pinned OpenZFS signing key", summary)
+        self.assertIn("a corrupt or incomplete download", summary)
+        self.assertIn("A new key needs the owner", summary)
         self.assertIn("nothing in this pipeline adds one", summary)
 
     def test_a_signature_failure_without_a_key_line_still_says_so(self) -> None:
@@ -291,8 +293,8 @@ class FailureSummaryTests(unittest.TestCase):
             log_text="Checksum signature verification FAILED! See README.md\n",
         )
 
-        self.assertIn("signed by a key gpg did not name", summary)
-        self.assertIn("owner's decision", summary)
+        self.assertIn("gpg reported no key id", summary)
+        self.assertIn("A new key needs the owner", summary)
 
     def test_an_unrelated_unknown_failure_keeps_the_generic_summary(self) -> None:
         summary = build_failure_summary(

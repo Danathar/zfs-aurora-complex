@@ -58,6 +58,11 @@ def evaluate(expression: str, **scenario: str) -> bool:
     tokens: list[tuple[str, str]] = []
     pos = 0
     text = expression.strip()
+    # `${{ ... }}` is only a wrapper. `!cancelled()` is true for every scenario this file models:
+    # the notice steps' tests below also pin that the call is present.
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2].strip()
+    text = text.replace("!cancelled()", "true")
     while pos < len(text):
         match = TOKEN.match(text, pos)
         if not match or match.end() == pos:
@@ -137,6 +142,11 @@ class EvaluatorTests(unittest.TestCase):
         self.assertTrue(evaluate(expr, has_payload="true"))
         self.assertTrue(evaluate(expr, conclusion="success", build_ran="true"))
         self.assertFalse(evaluate(expr, conclusion="success", build_ran="false"))
+
+    def test_the_expression_wrapper_and_the_cancelled_call_are_understood(self) -> None:
+        expr = "${{ !cancelled() && steps.download.outputs.build_ran == 'true' }}"
+        self.assertTrue(evaluate(expr, build_ran="true"))
+        self.assertFalse(evaluate(expr, build_ran="false"))
 
     def test_an_unmodelled_context_is_an_error(self) -> None:
         with self.assertRaises(KeyError):
@@ -275,6 +285,43 @@ class TriageGuardTests(unittest.TestCase):
                         ({}, False),
                     ],
                 )
+
+    def test_the_openzfs_line_notice_steps_come_after_everything_that_matters(self) -> None:
+        # The notice is informational. A failed unzip, jobs-API call, Python step or issue call
+        # in it must never skip the sticky-issue update, the close on the first green build or
+        # the badges, so those steps all run first, and none of the notice steps can fail the job
+        # (which would also skip the rerun-pr-builds job that needs it).
+        names = [step.get("name") for step in self.job["steps"]]
+        notice = [
+            "Unzip build inputs manifest",
+            "Check whether this run promoted",
+            "Decide on the OpenZFS line notice",
+            "Open or update the OpenZFS line notice",
+        ]
+        first_notice = min(names.index(name) for name in notice)
+        for earlier in (
+            "Open or update sticky issue on failed run",
+            "Close stale sticky issues on successful run",
+            "Build OpenZFS/kernel badge payload",
+            "Build last-good-build badge payload",
+            "Publish badges to status branch",
+        ):
+            with self.subTest(earlier=earlier):
+                self.assertLess(names.index(earlier), first_notice)
+        self.assertEqual(names[first_notice:], notice, "the notice steps are the last four, in order")
+        for name in notice:
+            with self.subTest(step=name):
+                self.assertIn("!cancelled()", self.condition(name))
+                self.assertIs(self.steps[name].get("continue-on-error"), True)
+
+    def test_the_openzfs_line_notice_is_handed_its_inputs(self) -> None:
+        # Dropping or blanking one of these leaves the notice with no run link, title or body.
+        decide = self.steps["Decide on the OpenZFS line notice"]["env"]
+        self.assertEqual(decide["RUN_URL"], "${{ github.event.workflow_run.html_url }}")
+        self.assertEqual(decide["BUILD_INPUTS_PATH"], "artifacts/build-inputs/build-inputs.json")
+        send = self.steps["Open or update the OpenZFS line notice"]["env"]
+        self.assertEqual(send["NOTICE_TITLE"], "${{ steps.zfs_line.outputs.title }}")
+        self.assertEqual(send["NOTICE_BODY"], "${{ steps.zfs_line.outputs.body }}")
 
     def test_the_openzfs_line_notice_is_sent_only_when_the_decision_says_so(self) -> None:
         self.check(

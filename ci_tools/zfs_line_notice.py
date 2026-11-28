@@ -52,15 +52,34 @@ def notice_title(previous: str, selected: str) -> str:
     return f"OpenZFS moved from {previous} to {selected}"
 
 
-def notice_body(*, previous: str, selected: str, zfs_version: str, run_url: str) -> str:
+def notice_body(
+    *,
+    previous: str,
+    selected: str,
+    zfs_version: str,
+    kernel_release: str,
+    replayed_lock: bool,
+    run_url: str,
+) -> str:
+    """Word the notice from what the manifest records, not from a guessed cause."""
+    facts = (
+        f"`:latest` now runs OpenZFS `{zfs_version}`, on the {selected} line. The image "
+        f"before it ran the {previous} line."
+    )
+    if replayed_lock:
+        cause = (
+            "This build replayed a lock file, so the OpenZFS version came from the lock, "
+            "not from a new choice."
+        )
+    else:
+        cause = (
+            f"The build used kernel `{kernel_release}`. Either the build moved on its own "
+            f"because the {previous} line cannot build for that kernel and the {selected} "
+            "line can, or a change to the configured line was merged."
+        )
     return "\n".join(
         [
-            (
-                f"`:latest` now runs OpenZFS `{zfs_version}`, on the {selected} line. The image "
-                f"before it ran the {previous} line. The build moved on its own because only the "
-                f"{selected} line supports the newest upstream kernel. It uses an x.y.1 or later "
-                "release, never an x.y.0, and it never moves back to an older line."
-            ),
+            f"{facts} {cause}".strip(),
             "",
             "This is a notice. Nothing needs to be done.",
             "",
@@ -105,6 +124,8 @@ def main() -> None:
         previous=previous,
         selected=selected,
         zfs_version=str(inputs.get("zfs_version") or ""),
+        kernel_release=str(inputs.get("kernel_release") or "unknown"),
+        replayed_lock=inputs.get("use_input_lock") is True,
         run_url=run_url,
     )
     write_github_outputs({"notify": "true", "title": title, "body": body})

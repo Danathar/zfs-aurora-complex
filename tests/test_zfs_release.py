@@ -261,6 +261,20 @@ class FetchOpenzfsMetaTests(unittest.TestCase):
         self.assertEqual(request.get_header("Authorization"), "Bearer secret-token")
         self.assertIn("Linux-Maximum: 7.2", text)
 
+    def test_a_gh_token_alone_is_sent_and_the_read_is_time_bounded(self) -> None:
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = _meta("4.18", "7.2").encode("utf-8")
+        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_TOKEN", "GH_TOKEN")}
+        env["GH_TOKEN"] = "gh-token"
+        with patch.dict(os.environ, env, clear=True), patch(
+            "ci_tools.zfs_release.urllib.request.urlopen", return_value=response
+        ) as urlopen:
+            fetch_openzfs_meta("2.4.4")
+
+        self.assertEqual(urlopen.call_args.args[0].get_header("Authorization"), "Bearer gh-token")
+        self.assertEqual(urlopen.call_args.kwargs["timeout"], 30)
+
     def test_network_failure_and_dropped_body_are_named_errors(self) -> None:
         dropped = MagicMock()
         dropped.__enter__.return_value = dropped
@@ -481,6 +495,26 @@ class SelectZfsVersionTests(unittest.TestCase):
                 self.assertEqual(selected, "2.4.4")
                 self.assertEqual(read, ["2.4.4"])
 
+    def test_only_a_malformed_latest_label_is_called_out(self) -> None:
+        releases = [_release("zfs-2.4.4")]
+        metas = {"2.4.4": _meta("4.18", "7.3")}
+
+        def output_for(label: str) -> str:
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                select_zfs_version(
+                    configured_line="2.4",
+                    latest_zfs_version=label,
+                    kernel_release=KERNEL_7_3,
+                    releases_fetcher=lambda: releases,
+                    meta_fetcher=lambda version: metas[version],
+                )
+            return stdout.getvalue()
+
+        self.assertIn("Ignoring malformed :latest ZFS version label 'garbage'", output_for("garbage"))
+        self.assertEqual(output_for(""), "")
+        self.assertEqual(output_for("2.4.4"), "")
+
     def test_an_older_latest_line_does_not_lower_the_configured_floor(self) -> None:
         releases = [_release("zfs-2.3.8"), _release("zfs-2.4.4")]
         selected, _read = self.select(
@@ -491,6 +525,18 @@ class SelectZfsVersionTests(unittest.TestCase):
     def test_an_invalid_configured_line_raises(self) -> None:
         with self.assertRaisesRegex(CiToolError, "Invalid ZFS minor version"):
             self.select([], {}, configured_line="2.4.4")
+
+
+class KeywordOnlyFetcherTests(unittest.TestCase):
+    def test_the_meta_fetcher_can_only_be_passed_by_name(self) -> None:
+        # A positional fetcher would sit next to a version string and be easy to swap.
+        for function, args in (
+            (resolve_linux_maximum, ("2.4.4",)),
+            (resolve_linux_minimum, ("2.4.4",)),
+            (kernel_supported, ("2.4.4", KERNEL_7_3)),
+        ):
+            with self.subTest(function=function.__name__), self.assertRaises(TypeError):
+                function(*args, lambda version: _meta("4.18", "7.3"))
 
 
 class SafetyModelDocTests(unittest.TestCase):

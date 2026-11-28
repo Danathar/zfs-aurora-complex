@@ -58,7 +58,8 @@ So the bar for changes here is higher than "tests pass."
    moves to a newer OpenZFS line on its own only when the line `:latest` runs
    cannot build for the newest upstream kernel and a newer line can, then only
    to that line's x.y.1 or later, never back, and with an informational issue.
-   Any other line change is a deliberate owner merge (AGENTS.md section 9).
+   Any other line change is a deliberate owner merge (AGENTS.md section 9); a red
+   scheduled run is not a reason to bump the line by hand.
 
 6. **Do not push, promote, tag, or delete published artifacts on your own
    initiative.** Registry tags and git history here are outward-facing. Propose;

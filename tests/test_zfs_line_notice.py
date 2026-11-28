@@ -50,6 +50,11 @@ class LineMoveTests(unittest.TestCase):
         self.assertEqual(line_move(inputs, promoted=True), ("2.9", "2.10"))
 
 
+    def test_promoted_can_only_be_passed_by_name(self) -> None:
+        with self.assertRaises(TypeError):
+            line_move({"latest_zfs_minor_version": "2.4", "zfs_minor_version": "2.5"}, True)
+
+
 class ZfsLineNoticeMainTests(unittest.TestCase):
     def run_main(self, *, inputs: dict | None, promoted: str) -> tuple[dict, str]:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -73,7 +78,13 @@ class ZfsLineNoticeMainTests(unittest.TestCase):
             return parse_github_file(output), summary.read_text(encoding="utf-8")
 
     def test_the_notice_is_opened_only_when_the_line_changed(self) -> None:
-        moved = {"latest_zfs_minor_version": "2.4", "zfs_minor_version": "2.5", "zfs_version": "2.5.1"}
+        moved = {
+            "latest_zfs_minor_version": "2.4",
+            "zfs_minor_version": "2.5",
+            "zfs_version": "2.5.1",
+            "kernel_release": "7.3.1-100.fc45.x86_64",
+            "use_input_lock": False,
+        }
         outputs, summary = self.run_main(inputs=moved, promoted="true")
         self.assertEqual(outputs["notify"], "true")
         self.assertEqual(outputs["title"], "OpenZFS moved from 2.4 to 2.5")
@@ -83,8 +94,17 @@ class ZfsLineNoticeMainTests(unittest.TestCase):
         self.assertIn("Do not run `zpool upgrade` while you want to be able to roll back", body)
         self.assertIn("A pool *created* from now on gets the 2.5 line's features", body)
         self.assertIn("Nothing needs to be done", body)
+        self.assertIn("kernel `7.3.1-100.fc45.x86_64`", body)
+        self.assertIn("or a change to the configured line was merged", body)
+        self.assertNotIn("replayed a lock file", body)
         self.assertIn("https://github.com/o/r/actions/runs/7", body)
         self.assertIn("## OpenZFS moved from 2.4 to 2.5", summary)
+
+        replay_outputs, _summary = self.run_main(
+            inputs={**moved, "use_input_lock": True}, promoted="true"
+        )
+        self.assertIn("replayed a lock file", replay_outputs["body"])
+        self.assertNotIn("moved on its own", replay_outputs["body"])
 
         unchanged = {"latest_zfs_minor_version": "2.4", "zfs_minor_version": "2.4", "zfs_version": "2.4.5"}
         for inputs, promoted in ((unchanged, "true"), (moved, "false"), (None, "true")):

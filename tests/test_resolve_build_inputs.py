@@ -9,6 +9,7 @@ Goal: Keep input resolution predictable and explainable.
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import os
@@ -876,6 +877,28 @@ class ResolveBuildInputsRegistryGuardTests(unittest.TestCase):
         self.assertEqual(resolution.inputs.zfs_minor_version, "2.4")
         latest_zfs.assert_not_called()
 
+    def test_a_lock_replay_derives_the_line_from_the_locked_zfs_version(self) -> None:
+        # A lock whose two fields disagree must not mislabel the build: the line
+        # is the one the locked version belongs to.
+        lock_payload = {
+            "version": 1,
+            "base_image": self.BASE_REF,
+            "build_container": self.BUILD_REF,
+            "zfs_minor_version": "2.4",
+            "zfs_version": "2.5.1",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            lock_path = Path(temp_dir) / "inputs.lock.json"
+            lock_path.write_text(json.dumps(lock_payload), encoding="utf-8")
+            resolution, _latest_zfs = self._resolve(
+                base_inspect=self._base_inspect(),
+                build_inspect=self._build_inspect(),
+                env={"USE_INPUT_LOCK": "true", "LOCK_FILE": str(lock_path)},
+            )
+
+        self.assertEqual(resolution.inputs.zfs_version, "2.5.1")
+        self.assertEqual(resolution.inputs.zfs_minor_version, "2.5")
+
 
 class ReadLatestZfsVersionLabelTests(unittest.TestCase):
     ENV: ClassVar[dict[str, str]] = {
@@ -1085,6 +1108,23 @@ class ResolveBuildInputsMainTests(unittest.TestCase):
         stdout, _exported = self._run_main(self._resolution())
 
         self.assertNotIn("mismatch", stdout)
+
+    def test_the_line_of_latest_before_this_build_is_logged_or_called_unknown(self) -> None:
+        # The notice for a line move compares this value with the selected line, so a reader of
+        # the log needs to see it, and to see "unknown" rather than an empty value when
+        # `:latest` carried no readable label.
+        for known, shown in (("2.3", "2.3"), ("", "unknown")):
+            with self.subTest(known=known):
+                resolution = self._resolution()
+                resolution = BuildInputResolution(
+                    inputs=dataclasses.replace(resolution.inputs, latest_zfs_minor_version=known),
+                    label_kernel_release=resolution.label_kernel_release,
+                    candidate_tags=resolution.candidate_tags,
+                )
+                stdout, _exported = self._run_main(resolution)
+                self.assertIn(
+                    f"ZFS minor version of :latest before this build: {shown}\n", stdout
+                )
 
     def test_the_candidate_tags_that_were_checked_are_listed(self) -> None:
         stdout, _exported = self._run_main(self._resolution())
