@@ -896,7 +896,7 @@ class FindShippedCommitTests(unittest.TestCase):
                 ), patch(
                     "ci_tools.check_stable_signal.skopeo_inspect_json", side_effect=inspect
                 ), patch(
-                    "ci_tools.check_stable_signal.time.monotonic", side_effect=lambda: now[0]
+                    "ci_tools.check_stable_signal.time.monotonic", side_effect=lambda now=now: now[0]
                 ):
                     find_shipped_commit(
                         image_org="danathar",
