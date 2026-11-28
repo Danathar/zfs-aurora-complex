@@ -263,6 +263,48 @@ class FailureSummaryTests(unittest.TestCase):
         self.assertIn("read the log", summary)
         self.assertIn("Re-run `build.yml`", summary)
 
+    def test_an_unknown_openzfs_signing_key_is_named_and_left_to_the_owner(self) -> None:
+        log = (
+            "Verifying tar.gz signature\n"
+            "gpg: Signature made Mon 01 Feb 2027 00:00:00 UTC\n"
+            "gpg:                using RSA key 0123456789abcdef0123456789ABCDEF01234567\n"
+            "gpg: Can't check signature: No public key\n"
+            "ZFS tarball signature verification FAILED! See README.md for OpenZFS key updates.\n"
+        )
+
+        kind, _matched = classify_log_text(log, kernel_release="7.3.1-100.fc45.x86_64")
+        summary = build_failure_summary(
+            failure_kind=kind,
+            kernel_release="7.3.1-100.fc45.x86_64",
+            log_text=log,
+        )
+
+        self.assertEqual(kind, FAILURE_KIND_UNKNOWN)
+        self.assertIn("key `0123456789ABCDEF0123456789ABCDEF01234567`", summary)
+        self.assertIn("Trusting a new OpenZFS signing key is the owner's decision", summary)
+        self.assertIn("nothing in this pipeline adds one", summary)
+
+    def test_a_signature_failure_without_a_key_line_still_says_so(self) -> None:
+        summary = build_failure_summary(
+            failure_kind=FAILURE_KIND_UNKNOWN,
+            kernel_release="7.3.1-100.fc45.x86_64",
+            log_text="Checksum signature verification FAILED! See README.md\n",
+        )
+
+        self.assertIn("signed by a key gpg did not name", summary)
+        self.assertIn("owner's decision", summary)
+
+    def test_an_unrelated_unknown_failure_keeps_the_generic_summary(self) -> None:
+        summary = build_failure_summary(
+            failure_kind=FAILURE_KIND_UNKNOWN,
+            kernel_release="7.3.1-100.fc45.x86_64",
+            log_text="something else broke\n",
+        )
+
+        self.assertEqual(
+            summary, "The akmods build failed, but no known compatibility pattern matched the log."
+        )
+
 
 class ZfsMetadataFromLogTests(unittest.TestCase):
     """

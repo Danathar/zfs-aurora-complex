@@ -5,8 +5,9 @@ Doing: Compares the current upstream stable-signal digest, and the current
 resolved ZFS patch version, against what is recorded on this repo's latest
 promoted image.
 Why: Scheduled runs should only spend build time when Aurora stable has
-advanced OR a new OpenZFS patch is available on the configured minor line --
-otherwise a patch release (including a security fix) could sit unbuilt
+advanced OR the OpenZFS release `select_zfs_version` picks differs from the one
+`:latest` runs -- otherwise a patch release (including a security fix), or a
+newer line that alone supports the newest kernel, could sit unbuilt
 indefinitely while the base image itself stayed still.
 Separately, a scheduled run builds when this repository's main branch has a
 commit that changes the image and has never shipped. Merging to main starts a
@@ -29,6 +30,7 @@ import urllib.request
 from dataclasses import dataclass
 
 from ci_tools.common import (
+    REGISTRY_METADATA_TIMEOUT,
     CiToolError,
     normalize_owner,
     optional_env,
@@ -40,11 +42,10 @@ from ci_tools.common import (
     write_github_outputs,
 )
 from ci_tools.promote_stable import STABLE_RE, list_repository_tags
-from ci_tools.zfs_release import resolve_latest_zfs_version
+from ci_tools.zfs_release import ZFS_VERSION_LABEL, select_zfs_version
 
 STABLE_SIGNAL_IMAGE_LABEL = "org.zfs-aurora-complex.stable-signal-image"
 STABLE_SIGNAL_DIGEST_LABEL = "org.zfs-aurora-complex.stable-signal-digest"
-ZFS_VERSION_LABEL = "org.zfs-aurora-complex.zfs-version"
 
 # A literal copy of `on.push.paths-ignore` in .github/workflows/build.yml. A
 # push that changes only these paths starts no build, so a commit that changes
@@ -68,13 +69,18 @@ COMPARE_FILES_CAP = 300
 # before it moves `:latest`, so the newest one matches unless a promotion was
 # cancelled between the two copies or `:latest` was moved by hand.
 MAX_AUDIT_TAGS_INSPECTED = 10
-# Seconds the audit-tag walk may spend before it gives up and reports the
-# shipped commit as unknown, which builds. Each registry call is bounded by
-# `REGISTRY_METADATA_TIMEOUT` (120s), so ten slow inspects alone could outlast
-# the preflight job's `timeout-minutes: 10` and fail the run instead. The
-# deadline is checked before each inspect, so the walk ends at most one call
-# past it: 180s plus one 120s inspect plus the 30s compare stays near half the
-# job limit.
+# Seconds the audit-tag walk, tag listing included, may spend before it gives
+# up and reports the shipped commit as unknown, which builds. Each registry
+# call is bounded by `REGISTRY_METADATA_TIMEOUT` (120s), so ten slow inspects
+# alone could outlast the preflight job's `timeout-minutes: 10` and fail the
+# run instead. The deadline is checked before each inspect, and each inspect
+# is given only the time left (at most 120s), so the walk ends by the deadline.
+# The walk is not the whole gate. Before it come the stable-signal and
+# `:latest` inspects (up to 120s each) and the OpenZFS lookups in
+# `select_zfs_version` (the release list, up to five 30s pages, and one 30s
+# `META` read per release it checks); after it comes the 30s compare. A
+# healthy run takes seconds; only a registry and an API that are both slow at
+# every step approach the job limit.
 AUDIT_TAG_WALK_DEADLINE = 180.0
 
 
@@ -83,8 +89,8 @@ class StableSignalDecision:
     """
     Resolved decision and metadata for the scheduled-build gate.
 
-    `zfs_version` is the current newest release the gate resolved on the
-    configured minor line. It is only meaningful for the schedule-event path:
+    `zfs_version` is the release `select_zfs_version` picked for the newest
+    upstream kernel. It is only meaningful for the schedule-event path:
     non-schedule events leave it "" because the actual `zfs-version` image
     label is sourced from the real build's own resolution (see
     `build-zfs-akmods` in `build.yml`), not from this gate, so resolving it
@@ -142,8 +148,10 @@ def _github_glob_regex(pattern: str) -> re.Pattern[str]:
     root `CHANGELOG.md` as well as `docs/a/b.md`. `fnmatch` lets `*` cross
     `/`, which would read `docs/*` as covering every nested file. Only the
     syntax `PUSH_PATHS_IGNORE` uses is translated; anything else is refused
-    rather than guessed at, so adding a pattern with `[`, `!` or `+` to the
-    list fails the tests instead of matching the wrong files.
+    rather than guessed at, so adding a pattern with `?`, `[`, `!` or `+` to
+    the list fails the tests instead of matching the wrong files. `?` is
+    refused because GitHub reads it as "zero or one of the preceding
+    character", not as one wildcard character.
     """
     out: list[str] = []
     index = 0
@@ -157,10 +165,7 @@ def _github_glob_regex(pattern: str) -> re.Pattern[str]:
         elif pattern[index] == "*":
             out.append("[^/]*")
             index += 1
-        elif pattern[index] == "?":
-            out.append("[^/]")
-            index += 1
-        elif pattern[index] in "[]!+":
+        elif pattern[index] in "?[]!+":
             raise CiToolError(f"Unsupported path filter syntax in {pattern!r}")
         else:
             out.append(re.escape(pattern[index]))
@@ -183,9 +188,11 @@ def find_shipped_commit(*, image_org: str, image_name: str, latest_digest: str, 
     from upstream Aurora and names Aurora's commit, not this repository's.
 
     Tags are inspected from the highest run number down, and the first one
-    whose digest is `:latest`'s wins. Any registry error, or running past
-    `AUDIT_TAG_WALK_DEADLINE`, returns "", which the caller turns into a build:
-    not knowing what shipped is never read as "everything shipped".
+    whose digest is `:latest`'s wins. Each inspect gets only the time left
+    before the deadline, never more than `REGISTRY_METADATA_TIMEOUT`. Any
+    registry error, or running past `AUDIT_TAG_WALK_DEADLINE`, returns "",
+    which the caller turns into a build: not knowing what shipped is never read
+    as "everything shipped".
     """
     if not latest_digest:
         return ""
@@ -199,13 +206,18 @@ def find_shipped_commit(*, image_org: str, image_name: str, latest_digest: str, 
             reverse=True,
         )
         for tag in audit_tags[:MAX_AUDIT_TAGS_INSPECTED]:
-            if time.monotonic() >= deadline:
+            time_left = deadline - time.monotonic()
+            if time_left <= 0:
                 print(
                     f"Gave up on the audit tags of {repository_ref} after "
                     f"{AUDIT_TAG_WALK_DEADLINE:.0f}s"
                 )
                 return ""
-            inspect_json = skopeo_inspect_json(f"{repository_ref}:{tag}", creds=creds)
+            inspect_json = skopeo_inspect_json(
+                f"{repository_ref}:{tag}",
+                creds=creds,
+                timeout=min(REGISTRY_METADATA_TIMEOUT, time_left),
+            )
             if str(inspect_json.get("Digest") or "") == latest_digest:
                 return tag.split("-")[2]
     except CiToolError as exc:
@@ -307,15 +319,21 @@ def evaluate_stable_signal_gate(
     head_sha: str,
 ) -> StableSignalDecision:
     """
-    Compare upstream stable-signal state, AND the current resolved ZFS patch
-    version, against the last promoted image's labels.
+    Compare upstream stable-signal state, AND the OpenZFS release selected for
+    the newest upstream kernel, against the last promoted image's labels.
 
     The upstream stable-signal image is authoritative for base-image cadence.
-    Independently, the newest release on the configured ZFS minor line is
-    authoritative for ZFS cadence: a scheduled run must build when either one
-    has moved, not just when the base image has. Without the ZFS check, a new
-    OpenZFS patch (including a security fix) could sit unbuilt indefinitely as
-    long as Aurora stable itself did not move.
+    Independently, `select_zfs_version` is authoritative for ZFS cadence: a
+    scheduled run must build when either one has moved, not just when the base
+    image has. Without the ZFS check, a new OpenZFS patch (including a security
+    fix), or a newer line that alone supports the upstream kernel, could sit
+    unbuilt indefinitely as long as Aurora stable itself did not move.
+
+    The selection reads the upstream stable-signal image's `ostree.linux`
+    label, never `:latest`'s own kernel, which may be an older one. It is made
+    before any comparison, and the comparison is against `:latest`'s
+    `zfs-version` label, so after a move to a newer line the label equals the
+    selection and nothing rebuilds.
 
     The repo's own `:latest` image is only a provenance source for the last
     promoted values of both signals.
@@ -332,10 +350,18 @@ def evaluate_stable_signal_gate(
             f"Missing digest in skopeo inspect output for {_docker_ref(stable_signal_image)}"
         )
 
-    current_zfs_version = resolve_latest_zfs_version(zfs_minor_version)
+    upstream_kernel = str((stable_signal_inspect.get("Labels") or {}).get("ostree.linux") or "")
+    if not upstream_kernel:
+        raise CiToolError(f"Failed to read ostree.linux label from {stable_signal_image}")
 
     current_latest = f"ghcr.io/{image_org}/{image_name}:latest"
     current_latest_inspect = skopeo_inspect_json_optional(_docker_ref(current_latest), creds=creds)
+    latest_labels = (current_latest_inspect or {}).get("Labels") or {}
+    current_zfs_version = select_zfs_version(
+        configured_line=zfs_minor_version,
+        latest_zfs_version=str(latest_labels.get(ZFS_VERSION_LABEL) or ""),
+        kernel_release=upstream_kernel,
+    )
     if current_latest_inspect is None:
         return StableSignalDecision(
             should_build=True,
@@ -345,10 +371,9 @@ def evaluate_stable_signal_gate(
             zfs_version=current_zfs_version,
         )
 
-    labels = current_latest_inspect.get("Labels") or {}
-    previous_signal_image = str(labels.get(STABLE_SIGNAL_IMAGE_LABEL) or "")
-    previous_signal_digest = str(labels.get(STABLE_SIGNAL_DIGEST_LABEL) or "")
-    previous_zfs_version = str(labels.get(ZFS_VERSION_LABEL) or "")
+    previous_signal_image = str(latest_labels.get(STABLE_SIGNAL_IMAGE_LABEL) or "")
+    previous_signal_digest = str(latest_labels.get(STABLE_SIGNAL_DIGEST_LABEL) or "")
+    previous_zfs_version = str(latest_labels.get(ZFS_VERSION_LABEL) or "")
     if not previous_signal_image or not previous_signal_digest:
         return StableSignalDecision(
             should_build=True,

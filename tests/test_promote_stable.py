@@ -9,12 +9,20 @@ Goal: Keep the promotion contract explicit while the workflow evolves.
 
 from __future__ import annotations
 
+import io
 import os
 import unittest
+from contextlib import redirect_stdout
 from unittest.mock import patch
 
 from ci_tools.common import COSIGN_TIMEOUT, CiToolError
-from ci_tools.promote_stable import list_repository_tags, main, refuse_older_than_published
+from ci_tools.promote_stable import (
+    list_repository_tags,
+    main,
+    refuse_older_than_published,
+    refuse_older_zfs_line,
+    zfs_version_label,
+)
 
 
 def _env() -> dict[str, str]:
@@ -38,6 +46,17 @@ class PromoteStableTests(unittest.TestCase):
         )
         self.list_tags = tags.start()
         self.addCleanup(tags.stop)
+        # The candidate and `latest` both run OpenZFS 2.4 unless a test says otherwise.
+        self.zfs_labels = {"latest": "2.4.3", "candidate": "2.4.4"}
+
+        def label(image_ref: str, *, creds: str) -> str | None:
+            self.assertEqual(creds, "actor:token")
+            key = "latest" if image_ref.endswith(":latest") else "candidate"
+            return self.zfs_labels[key]
+
+        labels = patch("ci_tools.promote_stable.zfs_version_label", side_effect=label)
+        self.zfs_version_label = labels.start()
+        self.addCleanup(labels.stop)
 
     def test_promotes_audit_tag_before_latest_with_digest_preserving_flags(self) -> None:
         with patch.dict(os.environ, _env(), clear=True):
@@ -248,6 +267,26 @@ class PromoteStableTests(unittest.TestCase):
         self.assertIn("run 13", str(context.exception))
         skopeo_copy.assert_not_called()
 
+    def test_a_candidate_on_an_older_openzfs_line_never_moves_any_tag(self) -> None:
+        # A lock-file replay of an old 2.4 lock, run after `latest` moved to 2.5.
+        self.zfs_labels = {"latest": "2.5.1", "candidate": "2.4.4"}
+        with (
+            patch.dict(os.environ, _env(), clear=True),
+            patch("ci_tools.promote_stable.skopeo_inspect_digest", return_value="sha256:abc"),
+            patch("ci_tools.promote_stable.skopeo_copy") as skopeo_copy,
+            patch("ci_tools.promote_stable.run_cmd"),
+            self.assertRaisesRegex(CiToolError, "Refusing to promote OpenZFS 2.4.4: latest runs 2.5.1"),
+        ):
+            main()
+
+        skopeo_copy.assert_not_called()
+        self.zfs_version_label.assert_any_call(
+            "docker://ghcr.io/danathar/zfs-aurora-complex@sha256:abc", creds="actor:token"
+        )
+        self.zfs_version_label.assert_any_call(
+            "docker://ghcr.io/danathar/zfs-aurora-complex:latest", creds="actor:token"
+        )
+
     def test_tag_listing_failure_never_moves_any_tag(self) -> None:
         self.list_tags.side_effect = CiToolError("toomanyrequests")
         with (
@@ -305,6 +344,86 @@ class RefuseOlderThanPublishedTests(unittest.TestCase):
         refuse_older_than_published(
             run_number="5", tags=["stable-999", "stable-999-NOTHEX", "br-stable-999-abc", "999"]
         )
+
+
+class RefuseOlderZfsLineTests(unittest.TestCase):
+    def test_no_latest_promotes(self) -> None:
+        refuse_older_zfs_line(
+            candidate_zfs_version="2.3.8", latest_zfs_version=None, configured_line="2.4"
+        )
+
+    def test_same_or_newer_line_promotes(self) -> None:
+        for candidate in ("2.5.1", "2.5.2", "2.6.1", "3.0.1"):
+            with self.subTest(candidate=candidate):
+                refuse_older_zfs_line(
+                    candidate_zfs_version=candidate,
+                    latest_zfs_version="2.5.1",
+                    configured_line="2.4",
+                )
+
+    def test_an_older_line_is_refused(self) -> None:
+        with self.assertRaisesRegex(
+            CiToolError, "Refusing to promote OpenZFS 2.4.9: latest runs 2.5.1"
+        ):
+            refuse_older_zfs_line(
+                candidate_zfs_version="2.4.9", latest_zfs_version="2.5.1", configured_line="2.4"
+            )
+
+    def test_lines_compare_numerically(self) -> None:
+        with self.assertRaisesRegex(CiToolError, "latest runs 2.10.1"):
+            refuse_older_zfs_line(
+                candidate_zfs_version="2.9.4", latest_zfs_version="2.10.1", configured_line="2.4"
+            )
+
+    def test_an_unusable_latest_label_compares_with_the_configured_line(self) -> None:
+        for label in ("", "garbage"):
+            with self.subTest(label=label):
+                stdout = io.StringIO()
+                with redirect_stdout(stdout):
+                    refuse_older_zfs_line(
+                        candidate_zfs_version="2.4.4",
+                        latest_zfs_version=label,
+                        configured_line="2.4",
+                    )
+                self.assertIn("comparing the candidate's OpenZFS 2.4.4 with the configured", stdout.getvalue())
+                with redirect_stdout(io.StringIO()), self.assertRaisesRegex(
+                    CiToolError, "older than the configured line 2.4"
+                ):
+                    refuse_older_zfs_line(
+                        candidate_zfs_version="2.3.8",
+                        latest_zfs_version=label,
+                        configured_line="2.4",
+                    )
+
+    def test_an_invalid_configured_line_is_refused_when_latest_has_no_label(self) -> None:
+        with self.assertRaisesRegex(CiToolError, "Invalid ZFS minor version"):
+            refuse_older_zfs_line(
+                candidate_zfs_version="2.4.4", latest_zfs_version="", configured_line="2.4.4"
+            )
+
+    def test_a_candidate_without_a_usable_label_is_refused(self) -> None:
+        for label in ("", "2.4"):
+            with self.subTest(label=label), self.assertRaisesRegex(
+                CiToolError, "is not an exact OpenZFS release"
+            ):
+                refuse_older_zfs_line(
+                    candidate_zfs_version=label, latest_zfs_version=None, configured_line="2.4"
+                )
+
+
+class ZfsVersionLabelTests(unittest.TestCase):
+    def test_reads_the_label_or_reports_a_missing_image(self) -> None:
+        cases = (
+            ({"Labels": {"org.zfs-aurora-complex.zfs-version": "2.5.1"}}, "2.5.1"),
+            ({"Labels": {}}, ""),
+            (None, None),
+        )
+        for result, expected in cases:
+            with self.subTest(result=result), patch(
+                "ci_tools.promote_stable.skopeo_inspect_json_optional", return_value=result
+            ) as inspect:
+                self.assertEqual(zfs_version_label("docker://x:latest", creds="a:b"), expected)
+            inspect.assert_called_once_with("docker://x:latest", creds="a:b")
 
 
 class ListRepositoryTagsTests(unittest.TestCase):

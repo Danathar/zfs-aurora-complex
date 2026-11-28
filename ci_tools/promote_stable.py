@@ -1,8 +1,8 @@
 """
 Script: ci_tools/promote_stable.py
 What: Promotes the tested candidate tag to stable tags in the same image repository.
-Doing: Refuses when a newer run already promoted, then copies the candidate digest to one
-immutable audit tag, then to `latest`.
+Doing: Refuses when a newer run already promoted, or when the candidate runs an older OpenZFS
+line than `latest`, then copies the candidate digest to one immutable audit tag, then to `latest`.
 Why: Candidate-first promotion keeps broken builds from advancing the normal user-facing tag.
 Goal: Update stable tags without rebuilding the image a second time.
 """
@@ -22,12 +22,15 @@ from ci_tools.common import (
     registry_auth_file,
     registry_creds_from_env,
     require_env,
+    require_env_or_default,
     run_cmd,
     run_json_cmd,
     skopeo_copy,
     skopeo_inspect_digest,
+    skopeo_inspect_json_optional,
 )
 from ci_tools.tagging_context import build_candidate_tag
+from ci_tools.zfs_release import MINOR_VERSION_RE, ZFS_VERSION_LABEL, zfs_line
 
 # The immutable audit tag `main()` writes: `stable-<run_number>-<sha_short>`.
 STABLE_RE = re.compile(r"^stable-\d+-[0-9a-f]+$")
@@ -81,6 +84,65 @@ def refuse_older_than_published(*, run_number: str, tags: list[str]) -> None:
             f"Refusing to promote run {run_number}: run {max(published)} has already "
             "promoted a newer image to latest. Re-running an older build's promotion "
             "would move latest backwards. To roll back on purpose, start a new run."
+        )
+
+
+def zfs_version_label(image_ref: str, *, creds: str) -> str | None:
+    """Return one image's `zfs-version` label, "" when it has none, or None when there is no image."""
+    inspect_json = skopeo_inspect_json_optional(image_ref, creds=creds)
+    if inspect_json is None:
+        return None
+    return str((inspect_json.get("Labels") or {}).get(ZFS_VERSION_LABEL) or "")
+
+
+def refuse_older_zfs_line(
+    *, candidate_zfs_version: str, latest_zfs_version: str | None, configured_line: str
+) -> None:
+    """
+    Refuse to promote a candidate on an older OpenZFS line than `latest` runs.
+
+    The run-number check above does not cover this: a lock-file replay of an
+    old lock is a new run with a higher number, and `promote_to_stable`
+    defaults to true, so without this a replay of a 2.4 lock would move
+    `latest` back from 2.5. A pool created on the newer line may not import on
+    the older one.
+
+    `latest_zfs_version` is None when there is no `latest` yet: then nothing
+    can move back, and this promotes. When `latest` exists but its label is
+    missing or not `X.Y.Z` (no image this pipeline builds lacks it), the
+    candidate is promoted only when its line is not older than
+    `configured_line`, and the run log says so.
+    """
+    candidate_line = zfs_line(candidate_zfs_version)
+    if candidate_line is None:
+        raise CiToolError(
+            f"Refusing to promote: the candidate's {ZFS_VERSION_LABEL} label "
+            f"{candidate_zfs_version!r} is not an exact OpenZFS release."
+        )
+    if latest_zfs_version is None:
+        return
+    latest_line = zfs_line(latest_zfs_version)
+    if latest_line is None:
+        configured_match = MINOR_VERSION_RE.match(configured_line)
+        if not configured_match:
+            raise CiToolError(f"Invalid ZFS minor version: {configured_line!r}")
+        floor = (int(configured_match.group(1)), int(configured_match.group(2)))
+        print(
+            f"latest has no usable {ZFS_VERSION_LABEL} label ({latest_zfs_version!r}); "
+            f"comparing the candidate's OpenZFS {candidate_zfs_version} with the "
+            f"configured line {configured_line} instead"
+        )
+        if candidate_line < floor:
+            raise CiToolError(
+                f"Refusing to promote OpenZFS {candidate_zfs_version}: it is older than "
+                f"the configured line {configured_line}, and latest's own line is unknown."
+            )
+        return
+    if candidate_line < latest_line:
+        raise CiToolError(
+            f"Refusing to promote OpenZFS {candidate_zfs_version}: latest runs "
+            f"{latest_zfs_version}, a newer line. Moving latest back to an older OpenZFS "
+            "line could leave pools created since unable to import."
         )
 
 
@@ -170,6 +232,14 @@ def main() -> None:
     )
 
     stable_ref = f"docker://ghcr.io/{image_org}/{image_name}:latest"
+
+    # Fail closed before any tag moves: never move `latest` to an older
+    # OpenZFS line than it runs now.
+    refuse_older_zfs_line(
+        candidate_zfs_version=zfs_version_label(candidate_ref, creds=creds) or "",
+        latest_zfs_version=zfs_version_label(stable_ref, creds=creds),
+        configured_line=require_env_or_default("DEFAULT_ZFS_MINOR_VERSION"),
+    )
     audit_ref = f"docker://ghcr.io/{image_org}/{image_name}:stable-{run_number}-{sha_short}"
 
     # Publish the immutable audit tag before moving the user-facing `latest`

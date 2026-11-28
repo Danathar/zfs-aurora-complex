@@ -175,4 +175,6 @@ purpose, not by someone reflexively "fixing" the warning.
 - Ordinary version and digest pins Renovate already tracks (Chunkah, the akmods build
   container digest, `ruff`, the OpenZFS minor line) are not watchlist items by
   definition -- see the `customManagers` entries in `renovate.json` for what is already
-  covered.
+  covered. The OpenZFS line also moves on its own when only a newer line supports the
+  newest upstream kernel (`ci_tools/zfs_release.py`); that move opens its own
+  informational issue, so it needs no watchlist entry either.

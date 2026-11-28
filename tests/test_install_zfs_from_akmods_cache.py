@@ -47,6 +47,7 @@ helper = _load_helper_module()
 REAL_REQUIRE_COMMAND = helper._require_command
 REAL_RESOLVE_AKMODS_IMAGE = helper.resolve_akmods_image
 REAL_IMAGE_KERNELS = helper.image_kernels_from_modules_root
+REAL_REFUSE_BASE_ZFS_PACKAGES = helper.refuse_base_zfs_packages
 REAL_DISCOVER_ZFS_RPMS = helper.discover_zfs_rpms
 REAL_BUILD_INSTALL_PLAN = helper.build_install_plan
 REAL_VALIDATE_INSTALLED_MODULES = helper.validate_installed_modules
@@ -67,6 +68,7 @@ EXPECTED_MAIN_STEPS = [
     *(("_require_command", (name,)) for name in REQUIRED_COMMANDS),
     ("resolve_akmods_image", ()),
     ("image_kernels_from_modules_root", ()),
+    ("refuse_base_zfs_packages", ()),
     ("copy_oci_layout_from_registry", (IMAGE_REF,)),
     ("load_layer_files_from_oci_layout", (helper.LAYOUT_DIR,)),
     ("unpack_layer_tarballs", (LAYER_FILES, helper.EXTRACT_ROOT)),
@@ -104,6 +106,7 @@ def _fake_main_steps(
         "_require_command": None,
         "resolve_akmods_image": IMAGE_REF,
         "image_kernels_from_modules_root": list(kernels),
+        "refuse_base_zfs_packages": None,
         "copy_oci_layout_from_registry": None,
         "load_layer_files_from_oci_layout": LAYER_FILES,
         "unpack_layer_tarballs": None,
@@ -687,6 +690,27 @@ class InstallZfsFromAkmodsCacheTests(unittest.TestCase):
         self.assertEqual(len(commands), 1)
         self.assertEqual(commands[0][-1], f"dir:{layout_dir}")
 
+    def test_refuse_base_zfs_packages_names_each_zfs_package_the_base_ships(self) -> None:
+        commands: list[list[str]] = []
+
+        def fake_run_cmd(args, **_kwargs):
+            commands.append(args)
+            return "bash\nlibzfs7\nzfs\nlibzfs7-devel\nzfs-fuse-docs\nlibzpool7\n"
+
+        with self.assertRaises(RuntimeError) as caught:
+            helper.refuse_base_zfs_packages(run_cmd=fake_run_cmd)
+
+        self.assertEqual(commands, [["rpm", "-qa", "--queryformat", "%{NAME}\n"]])
+        self.assertIn(
+            "The base image already ships ZFS packages: libzfs7 libzfs7-devel zfs.",
+            str(caught.exception),
+        )
+
+    def test_refuse_base_zfs_packages_accepts_a_base_without_zfs(self) -> None:
+        helper.refuse_base_zfs_packages(
+            run_cmd=lambda _args, **_kwargs: "bash\nzfs-fuse-docs\nlibzpool7\nzsh\n"
+        )
+
     def test_dnf5_install_passes_each_rpm_path_in_order(self) -> None:
         installs: list[tuple[list[str], dict]] = []
 
@@ -828,6 +852,19 @@ class InstallZfsMainTests(unittest.TestCase):
 
         self.assertEqual(str(error), f"No kernel directories found in {modules_root}")
         self.assertEqual(calls, EXPECTED_MAIN_STEPS[:7])
+
+    def test_main_refuses_a_base_that_ships_zfs_before_copying_cache(self) -> None:
+        calls, _output, error = self._run_main(
+            overrides={
+                "refuse_base_zfs_packages": lambda: REAL_REFUSE_BASE_ZFS_PACKAGES(
+                    run_cmd=lambda _args, **_kwargs: "zfs\nlibzfs7\n"
+                ),
+            },
+        )
+
+        self.assertIn("already ships ZFS packages: libzfs7 zfs.", str(error))
+        self.assertEqual(calls, EXPECTED_MAIN_STEPS[:8])
+        self.assertNotIn("copy_oci_layout_from_registry", self._step_names(calls))
 
     def test_main_refuses_cache_without_zfs_rpms_before_install(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

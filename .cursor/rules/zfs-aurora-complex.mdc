@@ -34,7 +34,8 @@ production workflow, which builds, signs with this repo's key, and promotes.
   and pooled data.
 - Rollback is a data question. An image that activates newer pool features can
   leave the previous image unable to import those pools. Never propose a ZFS
-  line bump without saying that.
+  line bump without saying that. The build moves to a newer OpenZFS line on its
+  own only when the kernel needs it (x.y.1 or later, never back, with a notice).
 
 ## Never weaken a fail-closed check
 

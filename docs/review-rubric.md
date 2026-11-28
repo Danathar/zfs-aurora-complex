@@ -84,11 +84,13 @@ An image that activates newer on-disk pool features can leave the previous image
 unable to import those pools, which breaks the rollback path the whole safety
 model rests on. The author has to say so explicitly. `renovate.json` already
 refuses to automerge an OpenZFS minor-line bump for this reason; a hand-written
-change deserves the same scrutiny. Also check that the claim is about what this
-repository controls: the Aurora DX base image, not this repo, sets the ZFS
-userspace line
-([`safety-model.md`](./safety-model.md#the-zfs-line-is-set-by-the-base-image-not-by-this-repo)), and a
-change that assumes otherwise can build and still not install
+change deserves the same scrutiny. Also check the change against the rule that
+chooses the line: `ci_tools/zfs_release.py` moves to a newer line only when the
+newest upstream kernel needs it, only to its x.y.1 or later, and never back
+([`safety-model.md`](./safety-model.md#how-the-zfs-line-is-chosen)). A change
+that lets it pick an x.y.0, step back to an older line than `:latest`, or move
+when the kernel does not need it is a rollback change, and a green akmods job
+does not show it will install
 ([`docs/reflections/`](./reflections/README.md)).
 
 ## 4. Are the claims verified or inferred? — *Answer required*

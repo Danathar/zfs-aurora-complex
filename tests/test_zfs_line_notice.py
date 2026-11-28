@@ -1,0 +1,98 @@
+"""
+Script: tests/test_zfs_line_notice.py
+What: Tests for the OpenZFS line notice the failure-triage workflow opens.
+Doing: Feeds build-inputs manifests and promote results to `line_move` and `main`, and checks
+the outputs and the step summary.
+Why: The notice must appear exactly when a promoted build moved `:latest` to a newer OpenZFS
+line: a missing notice hides a change to what new pools get, and a false one trains the owner
+to ignore it.
+Goal: Pin the trigger and the three things the notice says.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from ci_tools.zfs_line_notice import line_move, main
+from tests.test_common import parse_github_file
+
+
+class LineMoveTests(unittest.TestCase):
+    def test_a_promoted_move_to_a_newer_line_is_reported(self) -> None:
+        inputs = {"latest_zfs_minor_version": "2.4", "zfs_minor_version": "2.5"}
+        self.assertEqual(line_move(inputs, promoted=True), ("2.4", "2.5"))
+
+    def test_nothing_is_reported_without_a_line_change(self) -> None:
+        for previous, selected in (("2.4", "2.4"), ("2.5", "2.4"), ("2.10", "2.9")):
+            with self.subTest(previous=previous, selected=selected):
+                inputs = {"latest_zfs_minor_version": previous, "zfs_minor_version": selected}
+                self.assertIsNone(line_move(inputs, promoted=True))
+
+    def test_nothing_is_reported_for_a_run_that_did_not_promote(self) -> None:
+        inputs = {"latest_zfs_minor_version": "2.4", "zfs_minor_version": "2.5"}
+        self.assertIsNone(line_move(inputs, promoted=False))
+
+    def test_an_unknown_previous_line_is_no_move(self) -> None:
+        for previous in ("", None, "garbage", "2.4.4"):
+            with self.subTest(previous=previous):
+                inputs = {"latest_zfs_minor_version": previous, "zfs_minor_version": "2.5"}
+                self.assertIsNone(line_move(inputs, promoted=True))
+
+    def test_lines_compare_numerically(self) -> None:
+        inputs = {"latest_zfs_minor_version": "2.9", "zfs_minor_version": "2.10"}
+        self.assertEqual(line_move(inputs, promoted=True), ("2.9", "2.10"))
+
+
+class ZfsLineNoticeMainTests(unittest.TestCase):
+    def run_main(self, *, inputs: dict | None, promoted: str) -> tuple[dict, str]:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            manifest = root / "build-inputs.json"
+            if inputs is not None:
+                manifest.write_text(json.dumps({"inputs": inputs}), encoding="utf-8")
+            output = root / "github-output"
+            output.touch()
+            summary = root / "summary.md"
+            summary.touch()
+            env = {
+                "BUILD_INPUTS_PATH": str(manifest),
+                "PROMOTED": promoted,
+                "RUN_URL": "https://github.com/o/r/actions/runs/7",
+                "GITHUB_OUTPUT": str(output),
+                "GITHUB_STEP_SUMMARY": str(summary),
+            }
+            with patch.dict(os.environ, env, clear=False), redirect_stdout(io.StringIO()):
+                main()
+            return parse_github_file(output), summary.read_text(encoding="utf-8")
+
+    def test_the_notice_is_opened_only_when_the_line_changed(self) -> None:
+        moved = {"latest_zfs_minor_version": "2.4", "zfs_minor_version": "2.5", "zfs_version": "2.5.1"}
+        outputs, summary = self.run_main(inputs=moved, promoted="true")
+        self.assertEqual(outputs["notify"], "true")
+        self.assertEqual(outputs["title"], "OpenZFS moved from 2.4 to 2.5")
+        body = outputs["body"]
+        self.assertIn("`2.5.1`", body)
+        self.assertIn("Existing pools are untouched", body)
+        self.assertIn("Do not run `zpool upgrade` while you want to be able to roll back", body)
+        self.assertIn("A pool *created* from now on gets the 2.5 line's features", body)
+        self.assertIn("Nothing needs to be done", body)
+        self.assertIn("https://github.com/o/r/actions/runs/7", body)
+        self.assertIn("## OpenZFS moved from 2.4 to 2.5", summary)
+
+        unchanged = {"latest_zfs_minor_version": "2.4", "zfs_minor_version": "2.4", "zfs_version": "2.4.5"}
+        for inputs, promoted in ((unchanged, "true"), (moved, "false"), (None, "true")):
+            with self.subTest(inputs=inputs, promoted=promoted):
+                outputs, summary = self.run_main(inputs=inputs, promoted=promoted)
+                self.assertEqual(outputs, {"notify": "false", "title": "", "body": ""})
+                self.assertEqual(summary, "")
+
+
+if __name__ == "__main__":
+    unittest.main()

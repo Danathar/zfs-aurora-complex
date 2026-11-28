@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "Pinned inputs for workflow_dispatch replay mode. Replace the placeholder values below with fields from a build-inputs artifact before enabling use_input_lock=true. The akmods upstream ref is intentionally not stored here; it comes from ci/defaults.json so there is one source of truth. Set zfs_version to the exact patch the run being replayed used (the build-inputs artifact records it); leaving it empty re-resolves the newest release on zfs_minor_version instead, which means the replay will not reproduce the original ZFS version once a newer patch exists.",
+  "description": "Pinned inputs for workflow_dispatch replay mode. Replace the placeholder values below with fields from a build-inputs artifact before enabling use_input_lock=true. The akmods upstream ref is intentionally not stored here; it comes from ci/defaults.json so there is one source of truth. Set zfs_version to the exact patch the run being replayed used (the build-inputs artifact records it); leaving it empty selects the release as a normal run does, with zfs_minor_version as the configured line (never an older line than :latest runs, and a newer line when only that one supports the base image's kernel), which means the replay will not reproduce the original ZFS version once a newer patch exists. Promotion refuses a replay whose OpenZFS line is older than :latest's.",
   "base_image": "REPLACE_ME",
   "build_container": "REPLACE_ME",
   "zfs_minor_version": "2.4",

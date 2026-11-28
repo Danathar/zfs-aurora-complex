@@ -13,18 +13,28 @@ line than the one requested, regardless of publish order.
 
 from __future__ import annotations
 
+import http.client
+import io
 import json
 import os
 import unittest
-from unittest.mock import patch
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 from urllib.request import Request
 
 from ci_tools.common import CiToolError
 from ci_tools.zfs_release import (
     MAX_RELEASE_PAGES,
     RELEASES_PER_PAGE,
+    fetch_openzfs_meta,
     fetch_openzfs_releases,
+    kernel_supported,
     resolve_latest_zfs_version,
+    resolve_linux_maximum,
+    resolve_linux_minimum,
+    select_zfs_version,
+    zfs_line,
 )
 
 # Recreates the real batch observed on 2026-06-12: three minor lines published
@@ -207,6 +217,305 @@ class FetchOpenzfsReleasesTests(unittest.TestCase):
             fetch_openzfs_releases()
 
         self.assertIn("rate limit exceeded", str(context.exception))
+
+
+    def test_a_connection_dropped_mid_body_is_a_named_error(self) -> None:
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.side_effect = http.client.IncompleteRead(b"[", 100)
+        with patch(
+            "ci_tools.zfs_release.urllib.request.urlopen", return_value=response
+        ), self.assertRaisesRegex(CiToolError, "Failed to fetch OpenZFS releases from"):
+            fetch_openzfs_releases()
+
+
+def _meta(minimum: str, maximum: str) -> str:
+    return (
+        "Meta:          1\n"
+        "Name:          zfs\n"
+        f"Linux-Maximum: {maximum}\n"
+        f"Linux-Minimum: {minimum}\n"
+    )
+
+
+def _release(tag: str, *, draft: bool = False, prerelease: bool = False) -> dict:
+    return {"tag_name": tag, "draft": draft, "prerelease": prerelease}
+
+
+KERNEL_7_2 = "7.2.9-200.fc45.x86_64"
+KERNEL_7_3 = "7.3.1-100.fc45.x86_64"
+
+
+class FetchOpenzfsMetaTests(unittest.TestCase):
+    def test_reads_meta_at_the_release_tag_with_the_token(self) -> None:
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = _meta("4.18", "7.2").encode("utf-8")
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "secret-token"}, clear=False), patch(
+            "ci_tools.zfs_release.urllib.request.urlopen", return_value=response
+        ) as urlopen:
+            text = fetch_openzfs_meta("2.4.4")
+
+        request = urlopen.call_args.args[0]
+        self.assertTrue(request.full_url.endswith("/contents/META?ref=zfs-2.4.4"))
+        self.assertEqual(request.get_header("Authorization"), "Bearer secret-token")
+        self.assertIn("Linux-Maximum: 7.2", text)
+
+    def test_network_failure_and_dropped_body_are_named_errors(self) -> None:
+        dropped = MagicMock()
+        dropped.__enter__.return_value = dropped
+        dropped.read.side_effect = http.client.IncompleteRead(b"Meta", 100)
+        for effect in (
+            {"side_effect": OSError("HTTP Error 404: Not Found")},
+            {"return_value": dropped},
+        ):
+            with self.subTest(effect=effect), patch(
+                "ci_tools.zfs_release.urllib.request.urlopen", **effect
+            ), self.assertRaisesRegex(CiToolError, "Failed to fetch OpenZFS META from"):
+                fetch_openzfs_meta("2.4.4")
+
+
+class MetaKernelRangeTests(unittest.TestCase):
+    def test_reads_both_bounds(self) -> None:
+        meta = _meta("4.18", "7.2")
+        self.assertEqual(resolve_linux_maximum("2.4.4", meta_fetcher=lambda _v: meta), "7.2")
+        self.assertEqual(resolve_linux_minimum("2.4.4", meta_fetcher=lambda _v: meta), "4.18")
+
+    def test_missing_or_malformed_bounds_raise(self) -> None:
+        for meta in ("Name: zfs\n", "Linux-Maximum: 7.x\nLinux-Minimum: 4.18\n"):
+            with self.subTest(meta=meta), self.assertRaisesRegex(
+                CiToolError, "META has no Linux-Maximum line"
+            ):
+                resolve_linux_maximum("2.4.4", meta_fetcher=lambda _v, m=meta: m)
+        with self.assertRaisesRegex(CiToolError, "META has no Linux-Minimum line"):
+            resolve_linux_minimum("2.4.4", meta_fetcher=lambda _v: "Linux-Maximum: 7.2\n")
+
+    def test_rejects_a_version_that_is_not_an_exact_release(self) -> None:
+        with self.assertRaisesRegex(CiToolError, "Invalid ZFS version"):
+            resolve_linux_maximum("2.4", meta_fetcher=lambda _v: _meta("4.18", "7.2"))
+
+    def test_kernel_supported_is_inclusive_and_compares_numerically(self) -> None:
+        meta = _meta("4.18", "7.2")
+        fetch = MagicMock(return_value=meta)
+        self.assertTrue(kernel_supported("2.4.4", KERNEL_7_2, meta_fetcher=fetch))
+        # One META read covers both bounds.
+        fetch.assert_called_once_with("2.4.4")
+        self.assertFalse(kernel_supported("2.4.4", KERNEL_7_3, meta_fetcher=lambda _v: meta))
+        self.assertTrue(kernel_supported("2.4.4", "4.18.0-1.x86_64", meta_fetcher=lambda _v: meta))
+        self.assertFalse(kernel_supported("2.4.4", "4.9.0-1.x86_64", meta_fetcher=lambda _v: meta))
+        self.assertTrue(
+            kernel_supported("2.4.4", "6.18.16-200.fc43.x86_64", meta_fetcher=lambda _v: meta)
+        )
+
+    def test_an_unreadable_kernel_raises(self) -> None:
+        with self.assertRaisesRegex(CiToolError, "Cannot read a kernel version"):
+            kernel_supported("2.4.4", "", meta_fetcher=lambda _v: _meta("4.18", "7.2"))
+
+    def test_zfs_line(self) -> None:
+        self.assertEqual(zfs_line("2.5.1"), (2, 5))
+        for value in ("", "2.5", "2.5.1-rc1", "zfs-2.5.1", "x"):
+            with self.subTest(value=value):
+                self.assertIsNone(zfs_line(value))
+
+
+class SelectZfsVersionTests(unittest.TestCase):
+    """The one rule for which OpenZFS release a build uses."""
+
+    def select(
+        self,
+        releases: list[dict],
+        metas: dict[str, str],
+        *,
+        configured_line: str = "2.4",
+        latest_zfs_version: str = "2.4.4",
+        kernel_release: str = KERNEL_7_3,
+    ) -> tuple[str, list[str]]:
+        read: list[str] = []
+
+        def meta_fetcher(version: str) -> str:
+            read.append(version)
+            if version not in metas:
+                raise AssertionError(f"unexpected META read for {version}")
+            return metas[version]
+
+        with redirect_stdout(io.StringIO()):
+            selected = select_zfs_version(
+                configured_line=configured_line,
+                latest_zfs_version=latest_zfs_version,
+                kernel_release=kernel_release,
+                releases_fetcher=lambda: releases,
+                meta_fetcher=meta_fetcher,
+            )
+        return selected, read
+
+    def test_the_floor_line_supporting_the_kernel_is_todays_choice(self) -> None:
+        releases = [_release("zfs-2.4.4"), _release("zfs-2.4.5"), _release("zfs-2.5.1")]
+        selected, read = self.select(releases, {"2.4.5": _meta("4.18", "7.3")})
+        self.assertEqual(selected, "2.4.5")
+        self.assertEqual(read, ["2.4.5"])
+
+    def test_a_newer_lines_x_y_1_is_chosen_when_only_it_supports_the_kernel(self) -> None:
+        releases = [_release("zfs-2.4.4"), _release("zfs-2.5.0"), _release("zfs-2.5.1")]
+        selected, read = self.select(
+            releases, {"2.4.4": _meta("4.18", "7.2"), "2.5.1": _meta("4.18", "7.3")}
+        )
+        self.assertEqual(selected, "2.5.1")
+        self.assertEqual(read, ["2.4.4", "2.5.1"])
+
+    def test_an_x_y_0_alone_never_moves_the_line(self) -> None:
+        releases = [_release("zfs-2.4.4"), _release("zfs-2.5.0")]
+        selected, read = self.select(
+            releases, {"2.4.4": _meta("4.18", "7.2"), "2.5.0": _meta("4.18", "7.3")}
+        )
+        self.assertEqual(selected, "2.4.4")
+        self.assertEqual(read, ["2.4.4"])
+
+    def test_no_newer_line_supporting_the_kernel_keeps_the_floor(self) -> None:
+        releases = [_release("zfs-2.4.4"), _release("zfs-2.5.2"), _release("zfs-2.6.1")]
+        selected, read = self.select(
+            releases,
+            {
+                "2.4.4": _meta("4.18", "7.2"),
+                "2.5.2": _meta("4.18", "7.2"),
+                "2.6.1": _meta("5.10", "7.2"),
+            },
+        )
+        self.assertEqual(selected, "2.4.4")
+        self.assertEqual(read, ["2.4.4", "2.5.2", "2.6.1"])
+
+    def test_newer_lines_are_tried_oldest_first(self) -> None:
+        releases = [_release("zfs-2.6.1"), _release("zfs-2.4.4"), _release("zfs-2.5.1")]
+        selected, read = self.select(
+            releases,
+            {
+                "2.4.4": _meta("4.18", "7.2"),
+                "2.5.1": _meta("4.18", "7.3"),
+                "2.6.1": _meta("4.18", "7.3"),
+            },
+        )
+        self.assertEqual(selected, "2.5.1")
+        self.assertEqual(read, ["2.4.4", "2.5.1"])
+
+    def test_latest_on_a_newer_line_never_goes_back(self) -> None:
+        # :latest runs 2.5 and the config still says 2.4. Even once 2.4.x
+        # supports the kernel, the floor is 2.5.
+        releases = [_release("zfs-2.4.9"), _release("zfs-2.5.1"), _release("zfs-2.5.2")]
+        selected, read = self.select(
+            releases,
+            {"2.4.9": _meta("4.18", "7.3"), "2.5.2": _meta("4.18", "7.3")},
+            latest_zfs_version="2.5.1",
+        )
+        self.assertEqual(selected, "2.5.2")
+        self.assertEqual(read, ["2.5.2"])
+
+    def test_latest_on_a_newer_line_is_kept_even_when_it_does_not_support_the_kernel(
+        self,
+    ) -> None:
+        releases = [_release("zfs-2.4.9"), _release("zfs-2.5.1")]
+        selected, _read = self.select(
+            releases,
+            {"2.4.9": _meta("4.18", "7.3"), "2.5.1": _meta("4.18", "7.2")},
+            latest_zfs_version="2.5.1",
+        )
+        self.assertEqual(selected, "2.5.1")
+
+    def test_prerelease_and_draft_releases_are_ignored(self) -> None:
+        releases = [
+            _release("zfs-2.4.4"),
+            _release("zfs-2.5.2", prerelease=True),
+            _release("zfs-2.5.3", draft=True),
+            _release("zfs-2.5.4-rc1"),
+            _release("zfs-2.5.1"),
+        ]
+        selected, read = self.select(
+            releases, {"2.4.4": _meta("4.18", "7.2"), "2.5.1": _meta("4.18", "7.3")}
+        )
+        self.assertEqual(selected, "2.5.1")
+        self.assertEqual(read, ["2.4.4", "2.5.1"])
+
+    def test_a_newer_line_whose_minimum_is_above_the_kernel_is_skipped(self) -> None:
+        releases = [_release("zfs-2.4.4"), _release("zfs-2.5.1"), _release("zfs-2.6.1")]
+        selected, _read = self.select(
+            releases,
+            {
+                "2.4.4": _meta("4.18", "7.2"),
+                "2.5.1": _meta("7.4", "7.6"),
+                "2.6.1": _meta("5.10", "7.3"),
+            },
+        )
+        self.assertEqual(selected, "2.6.1")
+
+    def test_unreadable_meta_fails_instead_of_choosing(self) -> None:
+        releases = [_release("zfs-2.4.4"), _release("zfs-2.5.1")]
+        for metas, message in (
+            ({"2.4.4": "Name: zfs\n"}, "META has no Linux-Minimum line"),
+            ({"2.4.4": _meta("4.18", "7.2"), "2.5.1": "garbage"}, "META has no Linux-Minimum"),
+        ):
+            with self.subTest(metas=metas), self.assertRaisesRegex(CiToolError, message):
+                self.select(releases, metas)
+
+    def test_a_meta_fetch_error_propagates(self) -> None:
+        def failing(_version: str) -> str:
+            raise CiToolError("Failed to fetch OpenZFS META from x: HTTP Error 500")
+
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(
+            CiToolError, "Failed to fetch OpenZFS META"
+        ):
+            select_zfs_version(
+                configured_line="2.4",
+                latest_zfs_version="",
+                kernel_release=KERNEL_7_2,
+                releases_fetcher=lambda: [_release("zfs-2.4.4")],
+                meta_fetcher=failing,
+            )
+
+    def test_a_missing_or_malformed_latest_label_uses_the_configured_line(self) -> None:
+        releases = [_release("zfs-2.4.4"), _release("zfs-2.5.1")]
+        for label in ("", "2.5", "garbage", "2.5.1-rc1"):
+            with self.subTest(label=label):
+                selected, read = self.select(
+                    releases,
+                    {"2.4.4": _meta("4.18", "7.3")},
+                    latest_zfs_version=label,
+                )
+                self.assertEqual(selected, "2.4.4")
+                self.assertEqual(read, ["2.4.4"])
+
+    def test_an_older_latest_line_does_not_lower_the_configured_floor(self) -> None:
+        releases = [_release("zfs-2.3.8"), _release("zfs-2.4.4")]
+        selected, _read = self.select(
+            releases, {"2.4.4": _meta("4.18", "7.3")}, latest_zfs_version="2.3.8"
+        )
+        self.assertEqual(selected, "2.4.4")
+
+    def test_an_invalid_configured_line_raises(self) -> None:
+        with self.assertRaisesRegex(CiToolError, "Invalid ZFS minor version"):
+            self.select([], {}, configured_line="2.4.4")
+
+
+class SafetyModelDocTests(unittest.TestCase):
+    """docs/safety-model.md states the selection rule this module implements."""
+
+    def test_the_doc_names_the_rule_and_the_code_that_enforces_it(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        doc = (root / "docs" / "safety-model.md").read_text(encoding="utf-8")
+        section = doc.split("## How The ZFS Line Is Chosen\n", 1)[1].split("\n## ", 1)[0]
+        for claim in (
+            "`select_zfs_version`",
+            "never selects an older line than",
+            "**whose patch\n   number is at least 1**",
+            "`refuse_older_zfs_line`",
+            "`refuse_base_zfs_packages`",
+            "A `META` that cannot be read or parsed fails the run.",
+        ):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, section)
+        promote = (root / "ci_tools" / "promote_stable.py").read_text(encoding="utf-8")
+        self.assertIn("def refuse_older_zfs_line(", promote)
+        installer = (
+            root / "containerfiles" / "zfs-akmods" / "install_zfs_from_akmods_cache.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("def refuse_base_zfs_packages(", installer)
 
 
 if __name__ == "__main__":

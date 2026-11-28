@@ -38,7 +38,8 @@ from ci_tools.check_stable_signal import (
     main,
     unshipped_commits_reason,
 )
-from ci_tools.common import CiToolError
+from ci_tools.common import REGISTRY_METADATA_TIMEOUT, CiToolError
+from ci_tools.zfs_release import select_zfs_version
 from tests.test_common import parse_github_file
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -92,11 +93,14 @@ def _patched_registry_inspect(side_effect):
         yield
 
 
+UPSTREAM_KERNEL = "7.3.1-100.fc45.x86_64"
+
+
 def _stable_signal_inspect(digest: str = "sha256:stable") -> dict:
     return {
         "Name": "ghcr.io/ublue-os/aurora-dx",
         "Digest": digest,
-        "Labels": {},
+        "Labels": {"ostree.linux": UPSTREAM_KERNEL},
     }
 
 
@@ -132,7 +136,7 @@ class EvaluateStableSignalGateTests(unittest.TestCase):
             raise AssertionError(image_ref)
 
         with _patched_registry_inspect(inspect), patch(
-            "ci_tools.check_stable_signal.resolve_latest_zfs_version",
+            "ci_tools.check_stable_signal.select_zfs_version",
             return_value="2.4.3",
         ), _patched_unshipped_check(shipped_commit=HEAD_SHA[:7]) as (find, _):
             decision = evaluate_stable_signal_gate(
@@ -174,7 +178,7 @@ class EvaluateStableSignalGateTests(unittest.TestCase):
             raise AssertionError(image_ref)
 
         with _patched_registry_inspect(inspect), patch(
-            "ci_tools.check_stable_signal.resolve_latest_zfs_version",
+            "ci_tools.check_stable_signal.select_zfs_version",
             return_value="2.4.3",
         ):
             decision = evaluate_stable_signal_gate(
@@ -206,7 +210,7 @@ class EvaluateStableSignalGateTests(unittest.TestCase):
             raise AssertionError(image_ref)
 
         with _patched_registry_inspect(inspect), patch(
-            "ci_tools.check_stable_signal.resolve_latest_zfs_version",
+            "ci_tools.check_stable_signal.select_zfs_version",
             return_value="2.4.4",
         ), _patched_unshipped_check(shipped_commit="") as (find, _):
             decision = evaluate_stable_signal_gate(
@@ -243,7 +247,7 @@ class EvaluateStableSignalGateTests(unittest.TestCase):
             raise AssertionError(image_ref)
 
         with _patched_registry_inspect(inspect), patch(
-            "ci_tools.check_stable_signal.resolve_latest_zfs_version",
+            "ci_tools.check_stable_signal.select_zfs_version",
             return_value="2.4.3",
         ):
             decision = evaluate_stable_signal_gate(
@@ -270,7 +274,7 @@ class EvaluateStableSignalGateTests(unittest.TestCase):
             raise AssertionError(image_ref)
 
         with _patched_registry_inspect(inspect), patch(
-            "ci_tools.check_stable_signal.resolve_latest_zfs_version",
+            "ci_tools.check_stable_signal.select_zfs_version",
             return_value="2.4.3",
         ):
             decision = evaluate_stable_signal_gate(
@@ -300,7 +304,7 @@ class EvaluateStableSignalGateTests(unittest.TestCase):
             raise AssertionError(image_ref)
 
         with _patched_registry_inspect(inspect), patch(
-            "ci_tools.check_stable_signal.resolve_latest_zfs_version",
+            "ci_tools.check_stable_signal.select_zfs_version",
             return_value="2.4.3",
         ):
             decision = evaluate_stable_signal_gate(
@@ -329,7 +333,7 @@ class EvaluateStableSignalGateTests(unittest.TestCase):
             raise AssertionError(image_ref)
 
         with _patched_registry_inspect(inspect), patch(
-            "ci_tools.check_stable_signal.resolve_latest_zfs_version",
+            "ci_tools.check_stable_signal.select_zfs_version",
             return_value="2.4.3",
         ), self.assertRaises(CiToolError) as context:
             evaluate_stable_signal_gate(
@@ -350,7 +354,7 @@ class EvaluateStableSignalGateTests(unittest.TestCase):
             raise CiToolError("upstream inspect failed")
 
         with _patched_registry_inspect(inspect), patch(
-            "ci_tools.check_stable_signal.resolve_latest_zfs_version",
+            "ci_tools.check_stable_signal.select_zfs_version",
             return_value="2.4.3",
         ), self.assertRaises(CiToolError) as context:
             evaluate_stable_signal_gate(
@@ -365,6 +369,143 @@ class EvaluateStableSignalGateTests(unittest.TestCase):
 
         self.assertIn("upstream inspect failed", str(context.exception))
 
+
+
+def _meta(maximum: str) -> str:
+    return f"Linux-Maximum: {maximum}\nLinux-Minimum: 4.18\n"
+
+
+class GateOpenZfsLineSelectionTests(unittest.TestCase):
+    """The gate with the real OpenZFS selection and stubbed OpenZFS lookups."""
+
+    def evaluate(
+        self,
+        *,
+        releases: list[str],
+        metas: dict[str, str],
+        latest_zfs_version: str,
+        latest_kernel: str = "7.2.9-200.fc45.x86_64",
+    ):
+        def inspect(image_ref: str, *, creds: str | None = None) -> dict:
+            del creds
+            if image_ref == "docker://ghcr.io/ublue-os/aurora-dx:stable":
+                return _stable_signal_inspect("sha256:same")
+            if image_ref == "docker://ghcr.io/danathar/zfs-aurora-complex:latest":
+                latest = _current_latest_inspect(
+                    signal_image="ghcr.io/ublue-os/aurora-dx:stable",
+                    signal_digest="sha256:same",
+                    zfs_version=latest_zfs_version,
+                )
+                # A held or older kernel on :latest must not be what the
+                # selection reads.
+                latest["Labels"]["ostree.linux"] = latest_kernel
+                return latest
+            raise AssertionError(image_ref)
+
+        calls: list[dict] = []
+
+        def select(**kwargs) -> str:
+            calls.append(kwargs)
+            return select_zfs_version(
+                **kwargs,
+                releases_fetcher=lambda: [
+                    {"tag_name": f"zfs-{v}", "draft": False, "prerelease": False}
+                    for v in releases
+                ],
+                meta_fetcher=lambda version: metas[version],
+            )
+
+        with _patched_registry_inspect(inspect), patch(
+            "ci_tools.check_stable_signal.select_zfs_version", side_effect=select
+        ), _patched_unshipped_check(shipped_commit=HEAD_SHA[:7]), contextlib.redirect_stdout(
+            io.StringIO()
+        ):
+            decision = evaluate_stable_signal_gate(
+                image_org="danathar",
+                image_name="zfs-aurora-complex",
+                stable_signal_image="ghcr.io/ublue-os/aurora-dx:stable",
+                zfs_minor_version="2.4",
+                creds="actor:token",
+                repository="Danathar/zfs-aurora-complex",
+                head_sha=HEAD_SHA,
+            )
+        return decision, calls
+
+    def test_a_newly_eligible_line_builds(self) -> None:
+        decision, _calls = self.evaluate(
+            releases=["2.4.4", "2.5.1"],
+            metas={"2.4.4": _meta("7.2"), "2.5.1": _meta("7.3")},
+            latest_zfs_version="2.4.4",
+        )
+        self.assertTrue(decision.should_build)
+        self.assertEqual(decision.reason, "zfs-version-advanced")
+        self.assertEqual(decision.zfs_version, "2.5.1")
+
+    def test_there_is_no_rebuild_after_the_move(self) -> None:
+        decision, _calls = self.evaluate(
+            releases=["2.4.4", "2.5.1"],
+            metas={"2.5.1": _meta("7.3")},
+            latest_zfs_version="2.5.1",
+        )
+        self.assertFalse(decision.should_build)
+        self.assertEqual(decision.reason, "stable-signal-unchanged")
+        self.assertEqual(decision.zfs_version, "2.5.1")
+
+    def test_a_patch_on_the_current_line_still_builds_first(self) -> None:
+        decision, _calls = self.evaluate(
+            releases=["2.4.4", "2.4.5", "2.5.1"],
+            metas={"2.4.5": _meta("7.3"), "2.5.1": _meta("7.3")},
+            latest_zfs_version="2.4.4",
+        )
+        self.assertTrue(decision.should_build)
+        self.assertEqual(decision.reason, "zfs-version-advanced")
+        self.assertEqual(decision.zfs_version, "2.4.5")
+
+    def test_the_gate_reads_the_upstream_kernel_not_latests(self) -> None:
+        _decision, calls = self.evaluate(
+            releases=["2.4.4"],
+            metas={"2.4.4": _meta("7.3")},
+            latest_zfs_version="2.4.4",
+            latest_kernel="7.0.1-100.fc44.x86_64",
+        )
+        self.assertEqual(
+            calls,
+            [
+                {
+                    "configured_line": "2.4",
+                    "latest_zfs_version": "2.4.4",
+                    "kernel_release": UPSTREAM_KERNEL,
+                }
+            ],
+        )
+
+    def test_a_missing_upstream_kernel_label_fails_closed(self) -> None:
+        def inspect(image_ref: str, *, creds: str | None = None) -> dict:
+            del image_ref, creds
+            return {"Name": "ghcr.io/ublue-os/aurora-dx", "Digest": "sha256:x", "Labels": {}}
+
+        with _patched_registry_inspect(inspect), self.assertRaisesRegex(
+            CiToolError, "Failed to read ostree.linux label from ghcr.io/ublue-os/aurora-dx:stable"
+        ):
+            evaluate_stable_signal_gate(
+                image_org="danathar",
+                image_name="zfs-aurora-complex",
+                stable_signal_image="ghcr.io/ublue-os/aurora-dx:stable",
+                zfs_minor_version="2.4",
+                creds="actor:token",
+                repository="Danathar/zfs-aurora-complex",
+                head_sha=HEAD_SHA,
+            )
+
+    def test_a_missing_latest_label_selects_from_the_configured_line(self) -> None:
+        decision, calls = self.evaluate(
+            releases=["2.4.4", "2.5.1"],
+            metas={"2.4.4": _meta("7.3")},
+            latest_zfs_version="",
+        )
+        self.assertEqual(calls[0]["latest_zfs_version"], "")
+        self.assertEqual(decision.reason, "current-latest-missing-zfs-version-label")
+        self.assertEqual(decision.zfs_version, "2.4.4")
 
 
 def _same_signal_inspect(image_ref: str, *, creds: str | None = None) -> dict:
@@ -389,7 +530,7 @@ class UnshippedCommitsGateTests(unittest.TestCase):
 
     def evaluate(self, *, shipped_commit: str, comparison: dict | None = None):
         with _patched_registry_inspect(_same_signal_inspect), patch(
-            "ci_tools.check_stable_signal.resolve_latest_zfs_version",
+            "ci_tools.check_stable_signal.select_zfs_version",
             return_value="2.4.3",
         ), _patched_unshipped_check(shipped_commit=shipped_commit, comparison=comparison) as (
             _,
@@ -490,7 +631,7 @@ class UnshippedCommitsGateTests(unittest.TestCase):
             return ["stable-9-aaaaaaa"]
 
         with _patched_registry_inspect(_same_signal_inspect), patch(
-            "ci_tools.check_stable_signal.resolve_latest_zfs_version",
+            "ci_tools.check_stable_signal.select_zfs_version",
             return_value="2.4.3",
         ), patch(
             "ci_tools.check_stable_signal.list_repository_tags", side_effect=list_tags
@@ -536,7 +677,7 @@ class UnshippedCommitsGateTests(unittest.TestCase):
 
     def test_compare_failure_builds_instead_of_raising(self) -> None:
         with _patched_registry_inspect(_same_signal_inspect), patch(
-            "ci_tools.check_stable_signal.resolve_latest_zfs_version",
+            "ci_tools.check_stable_signal.select_zfs_version",
             return_value="2.4.3",
         ), patch(
             "ci_tools.check_stable_signal.find_shipped_commit", return_value=SHIPPED_SHA7
@@ -576,7 +717,7 @@ class UnshippedCommitsGateTests(unittest.TestCase):
             return _same_signal_inspect(image_ref)
 
         with _patched_registry_inspect(inspect), patch(
-            "ci_tools.check_stable_signal.resolve_latest_zfs_version",
+            "ci_tools.check_stable_signal.select_zfs_version",
             return_value="2.4.3",
         ), _patched_unshipped_check(shipped_commit="") as (find, _):
             decision = evaluate_stable_signal_gate(
@@ -623,8 +764,9 @@ class FindShippedCommitTests(unittest.TestCase):
     def run_find(self, *, tags, digests, latest_digest="sha256:latest", list_error=None):
         inspected: list[str] = []
 
-        def inspect(image_ref: str, *, creds: str | None = None) -> dict:
+        def inspect(image_ref: str, *, creds: str | None = None, timeout: float) -> dict:
             self.assertEqual(creds, "actor:token")
+            self.assertLessEqual(timeout, REGISTRY_METADATA_TIMEOUT)
             inspected.append(image_ref)
             digest = digests[image_ref.rsplit(":", 1)[1]]
             if isinstance(digest, Exception):
@@ -693,9 +835,12 @@ class FindShippedCommitTests(unittest.TestCase):
         inspected: list[str] = []
         tags = ["stable-3-ccccccc", "stable-2-bbbbbbb", "stable-1-aaaaaaa"]
 
-        def inspect(image_ref: str, *, creds: str | None = None) -> dict:
+        timeouts: list[float] = []
+
+        def inspect(image_ref: str, *, creds: str | None = None, timeout: float) -> dict:
             del creds
             inspected.append(image_ref)
+            timeouts.append(timeout)
             now[0] += 100.0
             if image_ref.endswith(":stable-1-aaaaaaa"):
                 return {"Digest": "sha256:latest"}
@@ -719,6 +864,9 @@ class FindShippedCommitTests(unittest.TestCase):
         self.assertEqual(
             inspected, [f"{self.REPO}:stable-3-ccccccc", f"{self.REPO}:stable-2-bbbbbbb"]
         )
+        # The second inspect gets only the 80s left, not the full registry
+        # timeout, so it cannot run the walk past its deadline.
+        self.assertEqual(timeouts, [REGISTRY_METADATA_TIMEOUT, 80.0])
 
     def test_empty_latest_digest_is_unknown_without_registry_calls(self) -> None:
         with patch("ci_tools.check_stable_signal.list_repository_tags") as list_tags:
@@ -850,15 +998,15 @@ class PushPathsIgnoreTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(is_push_ignored_path(path))
 
-    def test_single_star_and_question_mark_stop_at_a_slash(self) -> None:
-        # fnmatch would match both of these; GitHub does not.
+    def test_single_star_stops_at_a_slash(self) -> None:
+        # fnmatch would match this; GitHub does not.
         self.assertIsNone(_github_glob_regex("docs/*").match("docs/a/b"))
         self.assertIsNotNone(_github_glob_regex("docs/*").match("docs/a"))
-        self.assertIsNone(_github_glob_regex("a?b").match("a/b"))
-        self.assertIsNotNone(_github_glob_regex("a?b").match("axb"))
 
     def test_unsupported_filter_syntax_is_refused(self) -> None:
-        for pattern in ("!docs/**", "docs/[ab].md", "a+.md"):
+        # GitHub reads `?` as "zero or one of the preceding character", not as
+        # one wildcard character, so it is refused rather than translated.
+        for pattern in ("!docs/**", "docs/[ab].md", "a+.md", "a?b", "docs/*.md?"):
             with self.subTest(pattern=pattern), self.assertRaisesRegex(
                 CiToolError, "Unsupported path filter syntax"
             ):
@@ -992,7 +1140,7 @@ class BypassDecisionTests(unittest.TestCase):
             "ci_tools.check_stable_signal.skopeo_inspect_json_optional",
             return_value={"Digest": "sha256:push-time"},
         ), patch(
-            "ci_tools.check_stable_signal.resolve_latest_zfs_version"
+            "ci_tools.check_stable_signal.select_zfs_version"
         ) as resolve_zfs:
             _bypass_decision("ghcr.io/ublue-os/aurora-dx:stable")
 

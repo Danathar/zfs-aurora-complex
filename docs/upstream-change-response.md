@@ -26,7 +26,10 @@ Use this table before editing any pin:
 | Symptom                                                                                                      | Does it need a human?                                                                                                          |
 |--------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------|
 | One red run, next scheduled run goes green without changes                                                   | No — transient upstream state; the cron healed it                                                                              |
-| Red runs in a streak, but OpenZFS has not yet released support for the current Fedora kernel                 | No — wait for upstream. Stable is still on the last good image                                                                 |
+| Red runs in a streak, but OpenZFS has not yet released support for the current Fedora kernel                 | No. Wait for upstream. Stable is still on the last good image. If a newer OpenZFS line ships an x.y.1 or later that supports the kernel, the next run moves to it on its own |
+| An "OpenZFS moved from X to Y" issue appeared                                                                | No. It is informational. A promoted build moved to a newer line because only it supports the kernel. Do not run `zpool upgrade` while you want rollback |
+| The release signature failed with a key that is not pinned                                                   | Yes. The owner decides whether to trust a new OpenZFS signing key. Nothing adds one automatically                             |
+| The image build refused a base that ships `zfs` or `libzfs*` packages                                        | Yes. The base changed under this repository; decide how to resolve the conflict before building again                         |
 | Red runs in a streak, and the floating akmods tracking ref has already landed support for the current kernel | Usually no edit - rerun or wait for the next cron. Set `AKMODS_UPSTREAM_REF` only for one-off validation or a temporary freeze |
 | Red run with a Python traceback or shell error unrelated to `just build` or `kmod-zfs`                       | Yes — this is a repo bug, not an upstream mismatch. Treat as a normal code fix                                                 |
 | Promotion job skipped because candidate failed                                                               | No action on the promotion side — fix the candidate failure by whichever branch above applies                                  |
@@ -63,11 +66,11 @@ What to inspect:
 1. the resolved base image digest, detected kernel list, and primary kernel in the saved `build-inputs` file
 2. the failing akmods logs around `just build`
 3. the resolved akmods source ref and whether `AKMODS_UPSTREAM_REF` is pinned or floating is active
-4. the configured `ZFS_MINOR_VERSION`
+4. the selected `zfs_version` and `zfs_minor_version` in the saved `build-inputs` file, and the `latest_zfs_minor_version` next to them, against the configured `DEFAULT_ZFS_MINOR_VERSION`. The resolve step's log says which release it checked and why it stayed or moved
 
 Repair path:
 
-1. decide whether OpenZFS support exists for the new kernel
+1. decide whether OpenZFS support exists for the new kernel. A newer line's x.y.1 or later is picked up on its own (`ci_tools/zfs_release.py`); an x.y.0, a release candidate or an unreleased branch never is, and building one is out of scope
 2. if support exists on the floating tracking ref, rerun or wait for the next cron
 3. if support exists only at a specific SHA, temporarily pin `AKMODS_UPSTREAM_REF`
 4. rerun `build.yml` with `rebuild_akmods=true`

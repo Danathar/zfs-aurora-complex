@@ -47,6 +47,7 @@ CONTEXTS = {
     "steps.download.outputs.build_ran": "build_ran",
     "steps.badge.outputs.updated": "badge_updated",
     "steps.last_good_build.outputs.updated": "last_good_build_updated",
+    "steps.zfs_line.outputs.notify": "zfs_line_notify",
 }
 
 TOKEN = re.compile(r"\s*(?:(\()|(\))|(&&)|(\|\|)|(==|!=)|'([^']*)'|([A-Za-z_][A-Za-z0-9_.]*))")
@@ -233,6 +234,10 @@ class TriageGuardTests(unittest.TestCase):
                 "Close stale sticky issues on successful run",
                 "Build OpenZFS/kernel badge payload",
                 "Publish badges to status branch",
+                "Unzip build inputs manifest",
+                "Check whether this run promoted",
+                "Decide on the OpenZFS line notice",
+                "Open or update the OpenZFS line notice",
             },
             "a step gained or lost an if: guard; add or remove its test above",
         )
@@ -252,6 +257,47 @@ class TriageGuardTests(unittest.TestCase):
                 ({"conclusion": "cancelled", "has_payload": "false", "build_ran": "true"}, False),
             ],
         )
+
+    def test_the_openzfs_line_notice_steps_run_only_after_a_real_build(self) -> None:
+        # A gate-skipped run has no build-inputs manifest; the notice steps need one.
+        for step in (
+            "Unzip build inputs manifest",
+            "Check whether this run promoted",
+            "Decide on the OpenZFS line notice",
+        ):
+            with self.subTest(step=step):
+                self.check(
+                    self.condition(step),
+                    [
+                        ({"build_ran": "true", "conclusion": "success"}, True),
+                        ({"build_ran": "true", "conclusion": "failure"}, True),
+                        ({"build_ran": "false", "conclusion": "success"}, False),
+                        ({}, False),
+                    ],
+                )
+
+    def test_the_openzfs_line_notice_is_sent_only_when_the_decision_says_so(self) -> None:
+        self.check(
+            self.condition("Open or update the OpenZFS line notice"),
+            [
+                ({"zfs_line_notify": "true"}, True),
+                ({"zfs_line_notify": "false", "build_ran": "true", "conclusion": "success"}, False),
+                ({}, False),
+            ],
+        )
+
+    def test_the_openzfs_line_decision_reads_the_promote_jobs_result(self) -> None:
+        # A build-inputs artifact exists for runs that never promoted, so the
+        # decision must be handed the promote job's own result.
+        decide = self.steps["Decide on the OpenZFS line notice"]
+        self.assertEqual(decide["env"]["PROMOTED"], "${{ steps.promoted.outputs.promoted }}")
+        self.assertIn("ci_tools.cli zfs-line-notice", decide["run"])
+        promoted = self.steps["Check whether this run promoted"]["with"]["script"]
+        self.assertIn("listJobsForWorkflowRun", promoted)
+        self.assertIn("'Promote Candidate To Stable'", promoted)
+        self.assertIn("promote.conclusion === 'success'", promoted)
+        build = (REPO_ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+        self.assertIn("    name: Promote Candidate To Stable\n", build)
 
     def test_the_last_good_build_badge_is_rebuilt_on_every_run(self) -> None:
         # The workflow comment: the day-count keeps advancing even on a run that changes nothing

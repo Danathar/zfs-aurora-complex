@@ -35,7 +35,12 @@ So the bar is higher than "tests pass":
   and misbehaves sits between the user and pooled data.
 - **Rollback is a data question.** An image that activates newer pool features
   can leave the previous image unable to import those pools. Never propose a
-  ZFS line bump without saying that out loud.
+  ZFS line bump without saying that out loud. The build moves to a newer
+  OpenZFS line on its own only when the line `:latest` runs cannot build for
+  the newest upstream kernel and a newer line can; then it uses that line's
+  x.y.1 or later release, never an x.y.0, never moves back to an older line,
+  and opens an informational issue. Any other line change waits for the owner
+  (AGENTS.md section 9).
 
 ## Never weaken a fail-closed check
 

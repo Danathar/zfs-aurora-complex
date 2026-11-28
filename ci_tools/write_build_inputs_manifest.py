@@ -12,7 +12,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ci_tools.common import require_env
+from ci_tools.common import optional_env, require_env
 
 ARTIFACT_DIR = Path("artifacts")
 ARTIFACT_PATH = ARTIFACT_DIR / "build-inputs.json"
@@ -50,6 +50,9 @@ def main() -> None:
             "build_container_digest": require_env("BUILD_CONTAINER_DIGEST"),
             "zfs_minor_version": require_env("ZFS_MINOR_VERSION"),
             "zfs_version": require_env("ZFS_VERSION"),
+            # The line `:latest` ran before this build; "" when unknown. The
+            # failure-triage workflow compares it with `zfs_minor_version`.
+            "latest_zfs_minor_version": optional_env("LATEST_ZFS_MINOR_VERSION"),
             "akmods_upstream_ref": require_env("AKMODS_UPSTREAM_REF"),
         },
     }

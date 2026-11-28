@@ -104,6 +104,17 @@ leaves it for a person. GitHub no longer does;
 GitHub asks the owner to review them
 ([`branch-protection.md`](./branch-protection.md#the-ruleset)).
 
+**An OpenZFS line bump also waits for the owner**, though
+`ci/defaults.json` is not on that list. Changing `DEFAULT_ZFS_MINOR_VERSION`
+(for example `2.4` to `2.5`) is never a routine update, and another
+repository's choice never counts as approval here (`AGENTS.md` section 9). The
+one exception: the Hive may merge a Renovate line-bump pull request when this
+repository's own `:latest` already runs exactly that line and the diff changes
+only `DEFAULT_ZFS_MINOR_VERSION` to it. The build itself moves to a newer line
+only when the newest upstream kernel needs it, only to that line's x.y.1 or
+later, and never back (`ci_tools/zfs_release.py`); such a pull request records
+that move and changes nothing that ships.
+
 ### Tier 2 — can break the build or a published artifact indirectly
 
 The rest of the image and the decision logic: `Containerfile`,
