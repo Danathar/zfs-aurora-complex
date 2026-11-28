@@ -1068,6 +1068,14 @@ class DiagnoseGuardTableTests(unittest.TestCase):
         "Promoted digest mismatch": True,  # escalate, and the guard is ours
         # Correct refusal of a re-run that would move `:latest` backwards.
         "Refusing to promote run": False,
+        # Correct refusal of a lock-file replay of an old lock: `:latest` runs a newer line.
+        "latest runs": False,
+        # `:latest` lost its zfs-version label: escalate, and the guard is ours.
+        "older than the configured line": True,
+        "is not an exact OpenZFS release": True,  # the zfs_version input build.yml hands over
+        "Invalid ZFS minor version": True,  # fix ci/defaults.json or the lock file
+        # A transient fetch error, or upstream changing its META format: nothing to fix here.
+        "Failed to fetch OpenZFS META": False,
         "Missing tag list": False,  # transient registry failure
         "GITHUB_RUN_NUMBER is not a run number": True,  # the workflow's environment
         "Missing digest in skopeo inspect output": False,  # transient registry/CDN failure
@@ -1101,10 +1109,14 @@ class DiagnoseGuardTableTests(unittest.TestCase):
         )
         text = (COMMANDS_DIR / "diagnose-build.md").read_text(encoding="utf-8")
         match = re.search(
-            r"\b(one|two|three|four|five|six)\b\s+of\s+the\s+entries", text, re.IGNORECASE
+            r"\b(one|two|three|four|five|six|seven|eight)\b\s+of\s+the\s+entries",
+            text,
+            re.IGNORECASE,
         )
         self.assertIsNotNone(match, "diagnose-build.md no longer counts the guard rows")
-        words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+        words = dict(
+            zip(("one", "two", "three", "four", "five", "six", "seven", "eight"), range(1, 9))
+        )
         self.assertEqual(words[match.group(1).lower()], unfixable)
 
 
