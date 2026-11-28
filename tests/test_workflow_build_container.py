@@ -26,6 +26,8 @@ import textwrap
 import unittest
 from pathlib import Path
 
+from tests.bash_launcher import run_bash
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
 
@@ -265,17 +267,8 @@ class SigningTargetTests(unittest.TestCase):
         holder = tempfile.TemporaryDirectory()
         self.addCleanup(holder.cleanup)
         temp = Path(holder.name)
-        bindir = temp / "bin"
-        bindir.mkdir()
-        python_stub = bindir / "python3"
-        python_stub.write_text('#!/bin/bash\nprintf "%s" "${IMAGE_REPO}" > "${STUB_SEEN}"\n', encoding="utf-8")
-        python_stub.chmod(0o755)
-        skopeo_stub = bindir / "skopeo"
-        skopeo_stub.write_text(self.SKOPEO_STUB, encoding="utf-8")
-        skopeo_stub.chmod(0o755)
         output = temp / "github_output"
         full_env = {
-            "PATH": f"{bindir}:/usr/bin:/bin",
             "GITHUB_REPOSITORY_OWNER": "Danathar",
             "GITHUB_SHA": self.SHA,
             "GITHUB_RUN_ID": "42",
@@ -284,13 +277,17 @@ class SigningTargetTests(unittest.TestCase):
             "STUB_LOG": str(temp / "skopeo.log"),
             **env,
         }
-        result = subprocess.run(
-            ["bash", "-c", self._step_script(name)],
+        # The steps read ci/defaults.json with jq and run python3 and skopeo, both stubbed here:
+        # a real python3 could run `ci_tools/sign_image.py`, which runs `cosign sign`.
+        result = run_bash(
+            ["-c", self._step_script(name)],
+            stubs={
+                "python3": '#!/bin/bash\nprintf "%s" "${IMAGE_REPO}" > "${STUB_SEEN}"\n',
+                "skopeo": self.SKOPEO_STUB,
+            },
+            tools=("jq",),
             cwd=REPO_ROOT,
             env=full_env,
-            capture_output=True,
-            text=True,
-            check=False,
         )
         return result, temp
 
@@ -524,11 +521,8 @@ class ProductionSigningTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            bindir = root / "bin"
-            bindir.mkdir()
             seen = root / "seen"
-            stub = bindir / "podman"
-            stub.write_text(
+            podman_stub = (
                 "#!/bin/bash\n"
                 'printf "%s\\n" "$@" > "${STUB_SEEN}.argv"\n'
                 'prev=""\n'
@@ -541,12 +535,9 @@ class ProductionSigningTests(unittest.TestCase):
                 '    printf "sha256:%064d" 0 > "${arg}"\n'
                 "  fi\n"
                 "  prev=${arg}\n"
-                "done\n",
-                encoding="utf-8",
+                "done\n"
             )
-            stub.chmod(0o755)
             env = {
-                "PATH": f"{bindir}:/usr/bin:/bin",
                 "HOME": str(root),
                 "TMPDIR": str(root),
                 "STUB_SEEN": str(seen),
@@ -557,12 +548,10 @@ class ProductionSigningTests(unittest.TestCase):
                 "REGISTRY_PASSWORD": token,
                 "GITHUB_OUTPUT": str(root / "github_output"),
             }
-            completed = subprocess.run(
-                ["bash", "-c", script],
+            completed = run_bash(
+                ["-c", script],
+                stubs={"podman": podman_stub},
                 env=env,
-                capture_output=True,
-                text=True,
-                check=False,
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
 

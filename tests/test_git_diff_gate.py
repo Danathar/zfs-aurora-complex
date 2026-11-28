@@ -129,11 +129,12 @@ import unittest
 from pathlib import Path
 from typing import NamedTuple
 
+from tests.bash_launcher import BASH, GATE_TOOLS, LOCALE_VARS, run_bash
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GATE = REPO_ROOT / ".claude" / "hooks" / "gate-git-diff.sh"
 SETTINGS = REPO_ROOT / ".claude" / "settings.json"
 
-BASH = shutil.which("bash")
 JQ = shutil.which("jq")
 
 
@@ -220,16 +221,13 @@ class GateRunner:
         cwd: Path | None = None,
         gate: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        env = dict(os.environ, CLAUDE_PROJECT_DIR=str(cwd or REPO_ROOT))
-        return subprocess.run(
-            [BASH, str(gate or GATE)],
+        return run_bash(
+            [str(gate or GATE)],
             input=payload(command),
-            capture_output=True,
-            text=True,
-            timeout=60,
-            cwd=str(cwd or REPO_ROOT),
-            env=env,
-            check=False,
+            cwd=cwd or REPO_ROOT,
+            env={"CLAUDE_PROJECT_DIR": str(cwd or REPO_ROOT)},
+            tools=GATE_TOOLS,
+            inherit=LOCALE_VARS,
         )
 
     def assertRefused(self, command: str, expected_message: str) -> None:
@@ -413,13 +411,8 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             repo = Path(tmp)
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
             (repo / "cosign.key").write_text("STAND-IN-NOT-A-KEY\n")
-            shown = subprocess.run(
-                [BASH, "--norc", "--noprofile", "-c", "git diff $(echo /dev/null) ./cosign.key"],
-                cwd=str(repo),
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
+            shown = run_bash(
+                ["-c", "git diff $(echo /dev/null) ./cosign.key"], cwd=repo, tools=("git",)
             )
         self.assertIn(
             "STAND-IN-NOT-A-KEY",
@@ -739,12 +732,10 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
         agent would type. `OPERANDS` is set so that `${OPERANDS}` splits into
         two words the way a runtime-built argument would.
         """
-        result = subprocess.run(
-            [BASH, "--norc", "--noprofile", "-c", 'printf "%s\\0" ' + word],
-            capture_output=True,
-            env={"PATH": os.environ.get("PATH", ""), "OPERANDS": "/dev/null ./cosign.key"},
-            timeout=60,
-            check=False,
+        result = run_bash(
+            ["-c", 'printf "%s\\0" ' + word],
+            text=False,
+            env={"OPERANDS": "/dev/null ./cosign.key"},
         )
         if result.returncode != 0:
             raise AssertionError(f"bash could not run {word!r}: {result.stderr!r}")
@@ -920,19 +911,10 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
             victim = repo / "victim"
             victim.write_text("ORIGINAL-CONTENT\n")
-            subprocess.run(
-                [
-                    BASH,
-                    "--norc",
-                    "--noprofile",
-                    "-c",
-                    "git status --short >/dev/null; >victim git diff HEAD HEAD",
-                ],
-                cwd=str(repo),
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
+            run_bash(
+                ["-c", "git status --short >/dev/null; >victim git diff HEAD HEAD"],
+                cwd=repo,
+                tools=("git",),
             )
             written = victim.read_text()
         self.assertNotIn(
@@ -1003,14 +985,11 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             (home / ".aws").mkdir(parents=True)
             (home / ".aws" / "credentials").write_text("STAND-IN-NOT-A-SECRET\n")
             (home / ".bashrc").write_text("export FIXTURE=1\n")
-            shown = subprocess.run(
-                [BASH, "--norc", "--noprofile", "-c", "git diff -- ~/.aws/credentials ~/.bashrc"],
-                cwd=str(REPO_ROOT),
-                capture_output=True,
-                text=True,
-                timeout=60,
-                env={"PATH": os.environ.get("PATH", ""), "HOME": str(home)},
-                check=False,
+            shown = run_bash(
+                ["-c", "git diff -- ~/.aws/credentials ~/.bashrc"],
+                cwd=REPO_ROOT,
+                env={"HOME": str(home)},
+                tools=("git",),
             )
         self.assertIn(
             "STAND-IN-NOT-A-SECRET",
@@ -1084,12 +1063,10 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
     def bash_rewrites(word: str) -> bool:
         """Whether bash hands a command something other than the typed word
         with its quotes removed -- for a tilde, whether it expanded one."""
-        result = subprocess.run(
-            [BASH, "--norc", "--noprofile", "-c", 'printf "%s\\0" ' + word],
-            capture_output=True,
-            env={"PATH": os.environ.get("PATH", ""), "HOME": "/nonexistent-home"},
-            timeout=60,
-            check=False,
+        result = run_bash(
+            ["-c", 'printf "%s\\0" ' + word],
+            text=False,
+            env={"HOME": "/nonexistent-home"},
         )
         if result.returncode != 0:
             raise AssertionError(f"bash could not run {word!r}: {result.stderr!r}")
@@ -1529,15 +1506,13 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
     def test_an_empty_or_absent_command_is_not_refused(self) -> None:
         for body in ('{"tool_input": {}}', '{"tool_input": {"command": ""}}'):
             with self.subTest(body=body):
-                result = subprocess.run(
-                    [BASH, str(GATE)],
+                result = run_bash(
+                    [str(GATE)],
                     input=body,
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                    cwd=str(REPO_ROOT),
-                    env=dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO_ROOT)),
-                    check=False,
+                    cwd=REPO_ROOT,
+                    env={"CLAUDE_PROJECT_DIR": str(REPO_ROOT)},
+                    tools=GATE_TOOLS,
+                    inherit=LOCALE_VARS,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -1545,37 +1520,25 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
         # AGENTS.md section 0 rule 1: a fail-closed check is not weakened to
         # make something pass. A hook that exits 0 because a dependency is
         # absent has weakened itself by accident.
-        bindir = Path(tempfile.mkdtemp(prefix="gate-path-"))
-        try:
-            for name in ("git", "realpath", "cat", "printf", "timeout"):
-                found = shutil.which(name)
-                if found:
-                    (bindir / name).symlink_to(found)
-            result = subprocess.run(
-                [BASH, str(GATE)],
-                input=payload("git diff HEAD~1 HEAD"),
-                capture_output=True,
-                text=True,
-                timeout=60,
-                cwd=str(REPO_ROOT),
-                env={"PATH": str(bindir), "CLAUDE_PROJECT_DIR": str(REPO_ROOT)},
-                check=False,
-            )
-            self.assertEqual(result.returncode, 2, result.stderr)
-            self.assertIn("jq", result.stderr)
-        finally:
-            shutil.rmtree(bindir, ignore_errors=True)
+        # The launcher's PATH holds only what is named here, so jq is absent.
+        result = run_bash(
+            [str(GATE)],
+            input=payload("git diff HEAD~1 HEAD"),
+            cwd=REPO_ROOT,
+            env={"CLAUDE_PROJECT_DIR": str(REPO_ROOT)},
+            tools=("git", "realpath", "cat", "printf", "timeout"),
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("jq", result.stderr)
 
     def test_it_fails_closed_on_a_payload_it_cannot_parse(self) -> None:
-        result = subprocess.run(
-            [BASH, str(GATE)],
+        result = run_bash(
+            [str(GATE)],
             input="not json at all",
-            capture_output=True,
-            text=True,
-            timeout=60,
-            cwd=str(REPO_ROOT),
-            env=dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO_ROOT)),
-            check=False,
+            cwd=REPO_ROOT,
+            env={"CLAUDE_PROJECT_DIR": str(REPO_ROOT)},
+            tools=GATE_TOOLS,
+            inherit=LOCALE_VARS,
         )
         self.assertEqual(result.returncode, 2, result.stderr)
 
@@ -1583,26 +1546,16 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
         # Without timeout the reading has no bound, and a hook that overruns
         # Claude Code's hook timeout lets the command run, so the hook refuses
         # as it does without jq.
-        bindir = Path(tempfile.mkdtemp(prefix="gate-path-"))
-        try:
-            for name in ("git", "realpath", "cat", "printf", "jq"):
-                found = shutil.which(name)
-                if found:
-                    (bindir / name).symlink_to(found)
-            result = subprocess.run(
-                [BASH, str(GATE)],
-                input=payload("git diff HEAD~1 HEAD"),
-                capture_output=True,
-                text=True,
-                timeout=60,
-                cwd=str(REPO_ROOT),
-                env={"PATH": str(bindir), "CLAUDE_PROJECT_DIR": str(REPO_ROOT)},
-                check=False,
-            )
-            self.assertEqual(result.returncode, 2, result.stderr)
-            self.assertIn("needs timeout", result.stderr)
-        finally:
-            shutil.rmtree(bindir, ignore_errors=True)
+        # The launcher's PATH holds only what is named here, so timeout is absent.
+        result = run_bash(
+            [str(GATE)],
+            input=payload("git diff HEAD~1 HEAD"),
+            cwd=REPO_ROOT,
+            env={"CLAUDE_PROJECT_DIR": str(REPO_ROOT)},
+            tools=("git", "realpath", "cat", "printf", "jq"),
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("needs timeout", result.stderr)
 
     def test_a_command_too_long_to_read_in_the_budget_is_refused(self) -> None:
         # Claude Code runs the command when a PreToolUse hook overruns its
@@ -4766,14 +4719,10 @@ class CorpusTests(GateRunner, unittest.TestCase):
                 f"export GIT_EXTERNAL_DIFF={program}; git diff HEAD",
             ):
                 with self.subTest(command=command):
-                    shown = subprocess.run(
-                        [BASH, "--norc", "--noprofile", "-c", command],
-                        cwd=str(repo),
-                        capture_output=True,
-                        text=True,
-                        timeout=60,
-                        env={"PATH": os.environ.get("PATH", "")},
-                        check=False,
+                    shown = run_bash(
+                        ["-c", command],
+                        cwd=repo,
+                        tools=("git",),
                     )
                     self.assertIn(
                         "EXTERNAL-DIFF-RAN",
@@ -4801,15 +4750,7 @@ class CorpusTests(GateRunner, unittest.TestCase):
             (secrets / "id_rsa").write_text("STAND-IN-NOT-A-SECRET\n")
             (secrets / "id_rsa.pub").write_text("public\n")
             command = f"git diff {secrets}/*"
-            shown = subprocess.run(
-                [BASH, "--norc", "--noprofile", "-c", command],
-                cwd=str(repo),
-                capture_output=True,
-                text=True,
-                timeout=60,
-                env={"PATH": os.environ.get("PATH", "")},
-                check=False,
-            )
+            shown = run_bash(["-c", command], cwd=repo, tools=("git",))
         self.assertIn(
             "STAND-IN-NOT-A-SECRET",
             shown.stdout,
@@ -4826,15 +4767,7 @@ class CorpusTests(GateRunner, unittest.TestCase):
             repo = self.committed_repository(tmp)
             (repo / "cosign.pub").write_text("STAND-IN-NOT-A-KEY\n")
             command = "printf '%s\\n' /dev/null ./cosign.pub | xargs git diff"
-            shown = subprocess.run(
-                [BASH, "--norc", "--noprofile", "-c", command],
-                cwd=str(repo),
-                capture_output=True,
-                text=True,
-                timeout=60,
-                env={"PATH": os.environ.get("PATH", "")},
-                check=False,
-            )
+            shown = run_bash(["-c", command], cwd=repo, tools=("git", "xargs"))
         self.assertIn(
             "STAND-IN-NOT-A-KEY",
             shown.stdout,
@@ -4860,14 +4793,10 @@ class CorpusTests(GateRunner, unittest.TestCase):
                 ("git log --stdin <stand-in", "STAND-IN-LINE-ONE"),
             ):
                 with self.subTest(command=command):
-                    shown = subprocess.run(
-                        [BASH, "--norc", "--noprofile", "-c", command],
-                        cwd=str(repo),
-                        capture_output=True,
-                        text=True,
-                        timeout=60,
-                        env={"PATH": os.environ.get("PATH", "")},
-                        check=False,
+                    shown = run_bash(
+                        ["-c", command],
+                        cwd=repo,
+                        tools=("git",),
                     )
                     self.assertIn(
                         printed,

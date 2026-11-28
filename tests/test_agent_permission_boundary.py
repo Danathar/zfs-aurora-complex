@@ -59,7 +59,6 @@ which is parsed directly.
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import stat
@@ -70,6 +69,8 @@ import tomllib
 import unittest
 from pathlib import Path
 from typing import ClassVar
+
+from tests.bash_launcher import BASH, run_bash
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SETTINGS = REPO_ROOT / ".claude" / "settings.json"
@@ -828,7 +829,6 @@ class SettingsNotesTests(unittest.TestCase):
 
 
 HOOK_INPUT = '{"tool_input": {"file_path": "%s"}}'
-BASH = shutil.which("bash")
 
 
 @unittest.skipUnless(
@@ -860,7 +860,6 @@ class PostToolUseHookTests(unittest.TestCase):
         self.bindir = Path(tempfile.mkdtemp(prefix="hook-path-"))
         self.addCleanup(shutil.rmtree, self.bindir, True)
         self.calls = self.bindir / "ruff-calls"
-        os.symlink(shutil.which("jq"), self.bindir / "jq")
 
     def _install_ruff(self, exit_code: int, message: str = "") -> None:
         script = self.bindir / "ruff"
@@ -874,18 +873,12 @@ class PostToolUseHookTests(unittest.TestCase):
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
 
     def _run(self, file_path: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [BASH, "-c", self.command],
+        return run_bash(
+            ["-c", self.command],
             input=HOOK_INPUT % file_path,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-            env={
-                "PATH": str(self.bindir),
-                "CLAUDE_PROJECT_DIR": str(REPO_ROOT),
-                "HOME": str(self.bindir),
-            },
+            stub_dir=self.bindir,
+            tools=("jq",),
+            env={"CLAUDE_PROJECT_DIR": str(REPO_ROOT), "HOME": str(self.bindir)},
         )
 
     def test_it_fires_on_the_tools_that_write_files(self) -> None:
@@ -921,14 +914,12 @@ class PostToolUseHookTests(unittest.TestCase):
 
     def test_it_survives_input_with_no_file_path(self) -> None:
         self._install_ruff(1, "should not run")
-        result = subprocess.run(
-            [BASH, "-c", self.command],
+        result = run_bash(
+            ["-c", self.command],
             input="{}",
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-            env={"PATH": str(self.bindir), "CLAUDE_PROJECT_DIR": str(REPO_ROOT)},
+            stub_dir=self.bindir,
+            tools=("jq",),
+            env={"CLAUDE_PROJECT_DIR": str(REPO_ROOT)},
         )
         self.assertEqual(result.returncode, 0)
         self.assertFalse(self.calls.exists())

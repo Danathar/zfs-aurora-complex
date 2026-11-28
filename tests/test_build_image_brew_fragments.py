@@ -21,6 +21,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.bash_launcher import run_bash
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BUILD_IMAGE = REPO_ROOT / "build_files" / "build-image.sh"
 CONTAINERFILE = REPO_ROOT / "Containerfile"
@@ -77,13 +79,7 @@ def run_sweep(root: Path) -> subprocess.CompletedProcess[str]:
     with tempfile.NamedTemporaryFile("w", suffix=".sh", encoding="utf-8") as handle:
         handle.write(script)
         handle.flush()
-        return subprocess.run(
-            ["bash", handle.name, str(root)],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
+        return run_bash([handle.name, str(root)], timeout=30)
 
 
 def fixture_tree(root: Path, files: dict[str, str]) -> None:
@@ -247,13 +243,7 @@ class ReplacementFragmentTests(unittest.TestCase):
             rewritten = BREW_PATH_FRAGMENT.read_text(encoding="utf-8").replace(
                 "/home/linuxbrew/.linuxbrew", str(root / "home/linuxbrew/.linuxbrew")
             )
-            result = subprocess.run(
-                ["bash", "-c", f'PATH=/usr/bin\n{rewritten}\necho "${{PATH}}"'],
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-            )
+            result = run_bash(["-c", f'PATH=/usr/bin\n{rewritten}\necho "${{PATH}}"'], timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(
                 result.stdout.strip(),
@@ -272,13 +262,7 @@ class ReplacementFragmentTests(unittest.TestCase):
             ).replace(
                 "/home/linuxbrew/.linuxbrew", str(root / "home/linuxbrew/.linuxbrew")
             )
-            result = subprocess.run(
-                ["bash", "-c", f'PATH=/usr/bin\n{rewritten}\necho "${{PATH}}"'],
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-            )
+            result = run_bash(["-c", f'PATH=/usr/bin\n{rewritten}\necho "${{PATH}}"'], timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), "/usr/bin")
 
@@ -289,12 +273,8 @@ class ReplacementFragmentTests(unittest.TestCase):
             rewritten = BREW_PATH_FRAGMENT.read_text(encoding="utf-8").replace(
                 "/home/linuxbrew/.linuxbrew", str(root / "home/linuxbrew/.linuxbrew")
             )
-            result = subprocess.run(
-                ["bash", "-c", f'PATH=/usr/bin\n{rewritten}\n{rewritten}\necho "${{PATH}}"'],
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
+            result = run_bash(
+                ["-c", f'PATH=/usr/bin\n{rewritten}\n{rewritten}\necho "${{PATH}}"'], timeout=30
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(

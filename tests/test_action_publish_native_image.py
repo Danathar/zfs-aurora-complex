@@ -21,9 +21,11 @@ the registry, where the only symptom is a signature that does not match what is 
 The steps' text is executed rather than copied. A renamed or deleted step fails the extraction
 loudly instead of leaving this file silently asserting nothing.
 
-Nothing here reaches a registry. `buildah`, `podman` and `skopeo` are stubs; PATH deliberately
-omits the directories where the real tools live, so a step that stopped being stubbed would fail
-rather than talk to ghcr.io. The stub registry is a directory of files mapping a reference to the
+Nothing here reaches a registry. The steps run through tests/bash_launcher.py: each step gets a
+stub for the one tool it is expected to call (`buildah`, `podman` or `skopeo`), every other
+container tool is a stub that fails with `unexpected <tool>`, and PATH holds only the stub
+directory and symlinks to plain utilities, so a step that stopped being stubbed or called another
+tool would fail rather than talk to ghcr.io. The stub registry is a directory of files mapping a reference to the
 digest it resolves to, which is enough to tell "copied the digest" from "copied the tag".
 
 PyYAML is not a pytest dependency; CI installs it by name (see .github/workflows/test.yml).
@@ -41,6 +43,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.bash_launcher import GUARDED_TOOLS, run_bash
+
 try:
     import yaml
 except ImportError:  # pragma: no cover - exercised only where PyYAML is absent
@@ -57,17 +61,19 @@ CONFIRM_STEP = "Confirm the pushed digest"
 SIGN_STEP = "Sign candidate image"
 PROMOTE_STEP = "Point the candidate tag at the signed digest"
 
-# PATH must reach the stubs and must NOT let a real buildah/podman/skopeo/cosign win: they live
-# in /usr/bin on a runner. The stub directory goes first and holds a stub for every container
-# tool, so a real one is never resolved even when /usr/bin is still on PATH for the shell's own
-# utilities.
-SAFE_PATH = "/usr/bin:/bin"
-CONTAINER_TOOLS = ("buildah", "podman", "skopeo", "cosign")
+# The one tool each step is expected to call. Every other container or network tool is a stub
+# that prints `unexpected <tool>` and fails, so a step that went through another tool would fail.
+STEP_TOOLS = {
+    RETAG_STEP: "buildah",
+    PUSH_STEP: "podman",
+    CONFIRM_STEP: "skopeo",
+    PROMOTE_STEP: "skopeo",
+}
 
-# Prints the first PATH entry, then where each container tool resolves.
+# Prints PATH, then where each container or network tool resolves.
 PROBE_BODY = (
-    'printf "%s\\n" "${PATH%%:*}"; '
-    'for tool in buildah podman skopeo cosign; do command -v "${tool}"; done'
+    'printf "%s\\n" "${PATH}"; '
+    f'for tool in {" ".join(GUARDED_TOOLS)}; do command -v "${{tool}}"; done'
 )
 
 REGISTRY = "ghcr.io/danathar"
@@ -86,33 +92,35 @@ REENCODED_DIGEST = "sha256:" + "c" * 64
 REGISTRY_USER = "danathar"
 REGISTRY_PASSWORD = "not-a-real-token-1234"
 
-# Records argv, then answers from $STUB_REGISTRY: one file per reference, holding the digest
-# that reference resolves to. `inspect` prints it (and fails when the reference is absent, as
-# skopeo does); `copy` resolves the source and writes the destination, which is what makes
-# "promoted the signed digest" distinguishable from "promoted whatever the tag points at now".
-# $STUB_COPY_DIGEST overrides the digest a copy lands, standing in for a manifest re-encode.
+# Stands in for buildah and podman. Records argv; the push step's auth file lives in a directory
+# the step deletes on exit, so its mode and contents can only be read from inside the call it was
+# written for. `--digestfile` is answered with $STUB_PUSH_DIGEST, the digest a registry would
+# report having stored.
 STUB = r"""#!/bin/sh
 printf '%s\n' "$*" >> "${STUB_CALLS}"
+prev=""
+for arg in "$@"; do
+  if [ "${prev}" = "--authfile" ]; then
+    stat -c '%a' "${arg}" > "${STUB_AUTH}"
+    cat "${arg}" >> "${STUB_AUTH}"
+  fi
+  if [ "${prev}" = "--digestfile" ]; then
+    printf '%s' "${STUB_PUSH_DIGEST}" > "${arg}"
+  fi
+  prev=${arg}
+done
+exit 0
+"""
+
+# Stands in for skopeo. Records argv, then answers from $STUB_REGISTRY: one file per reference,
+# holding the digest that reference resolves to. `inspect` prints it (and fails when the
+# reference is absent, as skopeo does); `copy` resolves the source and writes the destination,
+# which is what makes "promoted the signed digest" distinguishable from "promoted whatever the
+# tag points at now". $STUB_COPY_DIGEST overrides the digest a copy lands, standing in for a
+# manifest re-encode.
+SKOPEO_STUB = r"""#!/bin/sh
+printf '%s\n' "$*" >> "${STUB_CALLS}"
 key() { printf '%s' "$1" | tr -c 'A-Za-z0-9' '_'; }
-tool=$(basename "$0")
-if [ "${tool}" != "skopeo" ]; then
-  # The push step's auth file lives in a directory it deletes on exit, so its
-  # mode and contents can only be read from inside the call it was written for.
-  # `--digestfile` is answered with $STUB_PUSH_DIGEST, the digest a registry
-  # would report having stored.
-  prev=""
-  for arg in "$@"; do
-    if [ "${prev}" = "--authfile" ]; then
-      stat -c '%a' "${arg}" > "${STUB_AUTH}"
-      cat "${arg}" >> "${STUB_AUTH}"
-    fi
-    if [ "${prev}" = "--digestfile" ]; then
-      printf '%s' "${STUB_PUSH_DIGEST}" > "${arg}"
-    fi
-    prev=${arg}
-  done
-  exit 0
-fi
 subcmd=$1
 shift
 last=""
@@ -225,13 +233,6 @@ class PublishActionStepTests(unittest.TestCase):
     ) -> Result:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            bindir = root / "bin"
-            bindir.mkdir()
-            for tool in CONTAINER_TOOLS:
-                stub = bindir / tool
-                stub.write_text(STUB, encoding="utf-8")
-                stub.chmod(0o755)
-
             stub_registry = root / "registry"
             stub_registry.mkdir()
             for reference, digest in (registry_contents or {}).items():
@@ -245,7 +246,6 @@ class PublishActionStepTests(unittest.TestCase):
             outputs = root / "github_output"
 
             env = {
-                "PATH": f"{bindir}:{SAFE_PATH}",
                 "STUB_CALLS": str(calls),
                 "STUB_AUTH": str(auth),
                 "STUB_REGISTRY": str(stub_registry),
@@ -266,17 +266,15 @@ class PublishActionStepTests(unittest.TestCase):
                 "IMAGE_DIGEST": SIGNED_DIGEST,
             }
 
-            # No stdin and no rc files: a socket on stdin makes bash load ~/.bashrc, which can
-            # put /usr/bin ahead of the stubs and run the real tools on a developer machine.
-            completed = subprocess.run(
-                ["bash", "--norc", "--noprofile", "-c", body or _step_body(step_name, where)],
+            # tests/bash_launcher.py starts bash with no stdin and no rc files and a PATH of
+            # the stub directory plus plain utilities. The step gets a stub for the one tool
+            # it is expected to call; every other container tool fails with `unexpected <tool>`.
+            expected = STEP_TOOLS[step_name]
+            completed = run_bash(
+                ["-c", body or _step_body(step_name, where)],
+                stubs={expected: SKOPEO_STUB if expected == "skopeo" else STUB},
                 env=env,
-                cwd=tmp,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
+                cwd=root,
             )
             recorded = [
                 line
@@ -301,7 +299,8 @@ class PublishActionStepTests(unittest.TestCase):
 
     def test_container_tools_resolve_to_the_stubs_and_never_to_a_real_binary(self) -> None:
         """
-        buildah, podman, skopeo and cosign all resolve inside the stub directory.
+        Every container or network tool resolves inside the stub directory, and PATH holds no
+        system directory where a real one could live.
 
         A real tool resolved here would build, push or sign against the developer's own
         container storage and registry credentials. The probe runs through the same `_run` as
@@ -311,13 +310,31 @@ class PublishActionStepTests(unittest.TestCase):
         result = self._run(PUSH_STEP, body=PROBE_BODY)
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = result.stdout.splitlines()
-        stub_dir = lines[0]
-        self.assertNotIn(stub_dir, SAFE_PATH.split(":"))
+        path_entries = lines[0].split(":")
+        stub_dir = path_entries[0]
+        self.assertEqual(len(path_entries), 2, lines[0])
+        for system_dir in ("/usr/bin", "/bin", "/usr/local/bin", "/usr/sbin", "/sbin"):
+            self.assertNotIn(system_dir, path_entries)
         self.assertEqual(
             lines[1:],
-            [f"{stub_dir}/{tool}" for tool in CONTAINER_TOOLS],
-            "a container tool resolved to something other than the stub directory",
+            [f"{stub_dir}/{tool}" for tool in GUARDED_TOOLS],
+            "a container or network tool resolved to something other than the stub directory",
         )
+
+    def test_a_tool_the_step_is_not_expected_to_call_fails_loudly(self) -> None:
+        """
+        The push step calls podman; reaching for skopeo or buildah instead must fail here.
+
+        Only the expected tool has a recording stub. The others print `unexpected <tool>` and
+        exit non-zero, so a step that went through the wrong tool would not look like a pass.
+        """
+
+        for tool in ("buildah", "skopeo", "cosign"):
+            with self.subTest(tool=tool):
+                result = self._run(PUSH_STEP, body=f"{tool} push x y")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"unexpected {tool}", result.stderr)
+                self.assertEqual(result.calls, [])
 
     def test_the_steps_run_without_stdin_or_rc_files(self) -> None:
         """

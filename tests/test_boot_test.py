@@ -19,7 +19,6 @@ import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -42,6 +41,7 @@ from ci_tools.boot_test import (
     write_units,
 )
 from ci_tools.common import CiToolError
+from tests.bash_launcher import BASH, run_bash
 
 ALL_PASS = [{"name": name, "status": "pass", "detail": ""} for name, _ in GUEST_CHECKS]
 
@@ -80,28 +80,21 @@ exit 1
 """
 
 
-@unittest.skipIf(shutil.which("bash") is None, "bash is not installed")
+@unittest.skipIf(BASH is None, "bash is not installed")
 class GuestScriptTests(unittest.TestCase):
     """The generated script, run for real, against stub commands."""
 
     def run_script(self, overrides: dict[str, str] | None = None) -> tuple[GuestReport, str]:
         with tempfile.TemporaryDirectory() as tmp:
-            bin_dir = Path(tmp) / "bin"
-            bin_dir.mkdir()
             stubs = {"rpm": STUB, "zpool": STUB, "zfs": STUB, "systemctl": STUB, **(overrides or {})}
-            for name, body in stubs.items():
-                stub = bin_dir / name
-                stub.write_text(body, encoding="utf-8")
-                stub.chmod(0o755)
             log = Path(tmp) / "calls.log"
-            env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "STUB_LOG": str(log)}
-            proc = subprocess.run(
-                ["bash", "-c", guest_script()],
-                capture_output=True,
-                text=True,
-                env=env,
-                check=False,
-                timeout=60,
+            # The guest script bounds its slow commands with the real `timeout` unless a test
+            # replaces it. Everything else it calls is a stub or a plain utility.
+            proc = run_bash(
+                ["-c", guest_script()],
+                stubs=stubs,
+                tools=("timeout",),
+                env={"STUB_LOG": str(log)},
             )
             return parse_guest_output(proc.stdout), log.read_text(encoding="utf-8")
 

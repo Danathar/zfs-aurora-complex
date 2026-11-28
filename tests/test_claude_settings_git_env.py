@@ -28,10 +28,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.bash_launcher import BASH, GATE_TOOLS, LOCALE_VARS, run_bash
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SETTINGS = REPO_ROOT / ".claude" / "settings.json"
 GATE = REPO_ROOT / ".claude" / "hooks" / "gate-git-diff.sh"
-BASH = shutil.which("bash")
 JQ = shutil.which("jq")
 
 EXPECTED_ENV = {
@@ -49,6 +50,11 @@ def _base_env(home: Path) -> dict[str, str]:
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": "/dev/null",
     }
+
+
+def _without_path(env: dict[str, str]) -> dict[str, str]:
+    """`env` for a bash run: the launcher builds PATH itself, so the host's is left out."""
+    return {name: value for name, value in env.items() if name != "PATH"}
 
 
 def _git(
@@ -159,15 +165,13 @@ class SettingsEnvTests(unittest.TestCase):
                     f"git {' '.join(args)} did not reach the planted program with the setting",
                 )
                 command = "git " + " ".join(args)
-                gate = subprocess.run(
-                    [BASH, str(GATE)],
+                gate = run_bash(
+                    [str(GATE)],
                     input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                    cwd=str(REPO_ROOT),
-                    env=dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO_ROOT)),
-                    check=False,
+                    cwd=REPO_ROOT,
+                    env={"CLAUDE_PROJECT_DIR": str(REPO_ROOT)},
+                    tools=GATE_TOOLS,
+                    inherit=LOCALE_VARS,
                 )
                 self.assertEqual(
                     gate.returncode, 2, f"{command!r} passed the gate: {gate.stderr!r}"
@@ -201,28 +205,23 @@ class SettingsEnvTests(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 self.marker.unlink(missing_ok=True)
-                subprocess.run(
-                    [BASH, "-c", command],
+                run_bash(
+                    ["-c", command],
                     cwd=evil,
-                    env=agent_env,
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                    check=False,
+                    env=_without_path(agent_env),
+                    tools=("git", "env"),
                 )
                 self.assertTrue(
                     self.marker.exists(),
                     f"{command!r} did not reach the planted program with the setting",
                 )
-                gate = subprocess.run(
-                    [BASH, str(GATE)],
+                gate = run_bash(
+                    [str(GATE)],
                     input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                    cwd=str(REPO_ROOT),
-                    env=dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO_ROOT)),
-                    check=False,
+                    cwd=REPO_ROOT,
+                    env={"CLAUDE_PROJECT_DIR": str(REPO_ROOT)},
+                    tools=GATE_TOOLS,
+                    inherit=LOCALE_VARS,
                 )
                 self.assertEqual(
                     gate.returncode, 2, f"{command!r} passed the gate: {gate.stderr!r}"
