@@ -8,6 +8,12 @@
       "reason": "prev_opt is read only in the branch for a wrapper other than env and exec, and the wrapper's name sets it to 0 before that branch runs, so its starting value is never read."
     },
     {
+      "module": ".claude/hooks/gate-git-diff.sh",
+      "operator": "bash/FlipFlag_0_1",
+      "line": "redirect_at=0      # where the redirection operator being read starts",
+      "reason": "redirect_at is read only in heredoc_context_check, which runs once redirect_op is `<<`. The `<` that starts that operator reaches `[[ -n \"${redirect_op}\" ]] || redirect_at=${i}` with redirect_op empty and sets redirect_at first, so its starting value is never read."
+    },
+    {
       "module": "ci_tools/zfs_release.py",
       "operator": "core/ReplaceComparisonOperator_Gt_GtE",
       "line": "elif latest_line > floor:",
