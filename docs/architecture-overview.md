@@ -140,7 +140,7 @@ It returns one of:
 | `current-latest-missing-stable-signal-labels` | `:latest` exists but predates this gate, or was built by a non-schedule event before provenance was recorded | yes |
 | `current-latest-missing-zfs-version-label` | `:latest` exists but predates the `zfs-version` label | yes |
 | `unshipped-commits` | no upstream signal moved, but main has a commit since the one `:latest` was built from that changes a path outside `on.push.paths-ignore` | yes |
-| `unshipped-commits-source-unknown` | the commit `:latest` came from is unknown: `:latest` reports no digest, a registry read of the audit tags failed on all three attempts (each is retried, five seconds apart), the lookup ran past its 180-second deadline, or no `stable-*` audit tag among the newest ten shares `:latest`'s digest | yes |
+| `unshipped-commits-source-unknown` | the commit `:latest` came from is unknown: `:latest` reports no digest, a registry read of the audit tags kept failing (each is retried up to three attempts, five seconds apart, and fewer run when the deadline is near), the lookup ran past its 120-second deadline, or no `stable-*` audit tag among the newest ten shares `:latest`'s digest | yes |
 | `unshipped-commits-compare-failed` | the GitHub compare call failed (including a 404 after a force-push) or returned a payload the gate cannot read | yes |
 | `unshipped-commits-history-diverged` | main is behind, or has diverged from, the commit `:latest` was built from | yes |
 | `unshipped-commits-file-list-truncated` | the compare API listed its maximum of 300 files, all ignored, so the rest are unknown | yes |

@@ -15,7 +15,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from ci_tools.common import COSIGN_TIMEOUT, CiToolError
+from ci_tools.common import COSIGN_TIMEOUT, REGISTRY_METADATA_TIMEOUT, CiToolError
 from ci_tools.promote_stable import (
     list_repository_tags,
     main,
@@ -446,6 +446,27 @@ class ListRepositoryTagsTests(unittest.TestCase):
         self.assertIn("--authfile", command)
         self.assertEqual(command[-1], "docker://ghcr.io/o/i")
         self.assertNotIn("actor:token", " ".join(command))
+
+    def test_listing_is_given_the_timeout_it_is_asked_for(self) -> None:
+        with patch(
+            "ci_tools.promote_stable.run_json_cmd", return_value={"Tags": ["latest"]}
+        ) as run_json_cmd:
+            list_repository_tags("docker://ghcr.io/o/i", creds=None, timeout=15.0)
+        self.assertEqual(run_json_cmd.call_args.kwargs["timeout"], 15.0)
+
+    def test_credentials_and_timeout_are_keyword_only(self) -> None:
+        with patch("ci_tools.promote_stable.run_json_cmd", return_value={"Tags": []}):
+            with self.assertRaises(TypeError):
+                list_repository_tags("docker://ghcr.io/o/i", None)  # type: ignore[misc]
+            with self.assertRaises(TypeError):
+                list_repository_tags("docker://ghcr.io/o/i", None, 15.0)  # type: ignore[misc]
+
+    def test_listing_defaults_to_the_registry_metadata_timeout(self) -> None:
+        with patch(
+            "ci_tools.promote_stable.run_json_cmd", return_value={"Tags": []}
+        ) as run_json_cmd:
+            list_repository_tags("docker://ghcr.io/o/i", creds=None)
+        self.assertEqual(run_json_cmd.call_args.kwargs["timeout"], REGISTRY_METADATA_TIMEOUT)
 
     def test_missing_tag_list_fails_closed(self) -> None:
         with (
