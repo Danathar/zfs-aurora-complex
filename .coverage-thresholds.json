@@ -23,7 +23,7 @@
     "ci_tools/zfs_line_notice.py": 50,
     "ci_tools/zfs_release.py": 136,
     "containerfiles/zfs-akmods/install_zfs_from_akmods_cache.py": 132,
-    "files/scripts/configure_signing_policy.py": 56,
+    "files/scripts/configure_signing_policy.py": 58,
     "shared/__init__.py": 0,
     "shared/command_args.py": 20,
     "shared/kernel_release.py": 5,
@@ -51,7 +51,7 @@
     "ci_tools/zfs_line_notice.py": 1,
     "ci_tools/zfs_release.py": 1,
     "containerfiles/zfs-akmods/install_zfs_from_akmods_cache.py": 2,
-    "files/scripts/configure_signing_policy.py": 3
+    "files/scripts/configure_signing_policy.py": 1
   },
   "unmeasured": {
     ".claude/hooks/gate-git-diff.sh": "A PreToolUse hook run by Claude Code, not by anything the suite imports, and bash rather than Python -- coverage.py has nothing to instrument here. It is not unexercised: tests/test_git_diff_gate.py runs this exact script as a subprocess against real tool payloads and asserts exit 2 for each spelling that reads or writes an arbitrary file, exit 0 for the ordinary forms, and a fail-closed refusal when jq is absent.",
