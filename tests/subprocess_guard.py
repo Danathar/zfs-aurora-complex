@@ -172,7 +172,8 @@ def _audit(event: str, args: tuple) -> None:
         return
     try:
         message = refusal(event, args)
-    except Exception as error:  # fail closed: a guard that cannot decide must not wave it through
+    # Fail closed: a guard that cannot decide must not wave the start through.
+    except Exception as error:  # noqa: BLE001
         message = f"the guard could not decide ({type(error).__name__}: {error})"
     if message is not None:
         raise SubprocessRefused(f"{current_test()}: refusing to start a process: {message}")

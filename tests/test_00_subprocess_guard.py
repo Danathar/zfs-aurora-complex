@@ -103,15 +103,15 @@ class HookIsActiveTests(unittest.TestCase):
         # Spelled with getattr so the static scan, which flags the direct spelling, does not see
         # these two calls. The command is one that does nothing if the hook were ever missing.
         with self.assertRaises(guard.SubprocessRefused) as raised:
-            getattr(subprocess, "getoutput")("true")
+            getattr(subprocess, "getoutput")("true")  # noqa: B009
         self.assertIn("'/bin/sh' is a shell", str(raised.exception))
         with self.assertRaises(guard.SubprocessRefused) as raised:
-            getattr(os, "system")("true")
+            getattr(os, "system")("true")  # noqa: B009
         self.assertIn("'/bin/sh' is a shell", str(raised.exception))
 
     def test_a_repository_script_started_by_its_path_is_refused(self) -> None:
         hooks = REPO_ROOT / ".claude" / "hooks"
-        script = sorted(hooks.glob("*.sh"))[0]
+        script = min(hooks.glob("*.sh"))
         self.assertTrue(os.access(script, os.X_OK), f"{script} is not executable")
         with self.assertRaises(guard.SubprocessRefused) as raised:
             subprocess.run([str(script)], capture_output=True, check=False)
