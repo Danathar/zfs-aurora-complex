@@ -55,7 +55,7 @@ jobs:
   preflight:
     name: Evaluate Stable Signal Gate
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     outputs:
       should_build: ${{ steps.gate.outputs.should_build }}
       reason: ${{ steps.gate.outputs.reason }}

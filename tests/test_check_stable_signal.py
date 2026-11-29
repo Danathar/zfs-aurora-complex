@@ -20,6 +20,7 @@ import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from ci_tools import zfs_release
 from ci_tools.check_stable_signal import (
     AUDIT_TAG_WALK_DEADLINE,
     COMPARE_FILES_CAP,
@@ -625,13 +626,31 @@ class UnshippedCommitsGateTests(unittest.TestCase):
         self.assertTrue(decision.should_build)
         self.assertEqual(decision.reason, "unshipped-commits-source-unknown")
 
+    def test_the_gates_worst_case_stays_under_the_preflight_job_limit(self) -> None:
+        # The sum the comment above `AUDIT_TAG_WALK_DEADLINE` shows: the walk,
+        # two single-attempt registry reads, and the 30-second GitHub calls
+        # (release pages, five META reads for the floor line and four newer
+        # ones, one compare).
+        github_call = 30.0
+        worst_case = (
+            AUDIT_TAG_WALK_DEADLINE
+            + 2 * REGISTRY_METADATA_TIMEOUT
+            + (zfs_release.MAX_RELEASE_PAGES + 5 + 1) * github_call
+        )
+        self.assertEqual(worst_case, 690.0)
+        text = (REPO_ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+        preflight = text.split("\n  preflight:\n", 1)[1]
+        minutes = int(re.search(r"^    timeout-minutes: (\d+)$", preflight, re.MULTILINE).group(1))
+        self.assertEqual(minutes, 20)
+        self.assertLess(worst_case, minutes * 60)
+
     def test_audit_tag_walk_past_its_deadline_builds(self) -> None:
         # A registry slow enough to use up the walk's deadline must end in a
         # build, not in the preflight job's own timeout.
         now = [1000.0]
 
-        def list_tags(repository_ref: str, *, creds: str | None) -> list[str]:
-            del repository_ref, creds
+        def list_tags(repository_ref: str, *, creds: str | None, timeout: float) -> list[str]:
+            del repository_ref, creds, timeout
             now[0] += AUDIT_TAG_WALK_DEADLINE
             return ["stable-9-aaaaaaa"]
 
@@ -796,7 +815,8 @@ class FindShippedCommitTests(unittest.TestCase):
                 raise digest
             return {"Digest": digest}
 
-        def list_tags(repository_ref: str, *, creds: str | None) -> list[str]:
+        def list_tags(repository_ref: str, *, creds: str | None, timeout: float) -> list[str]:
+            self.assertLessEqual(timeout, REGISTRY_METADATA_TIMEOUT)
             self.assertEqual(repository_ref, self.REPO)
             self.assertEqual(creds, "actor:token")
             self.list_reads += 1
@@ -898,19 +918,22 @@ class FindShippedCommitTests(unittest.TestCase):
                 latest_digest="sha256:latest",
                 creds="actor:token",
             )
-        self.assertEqual(AUDIT_TAG_WALK_DEADLINE, 180.0)
+        self.assertEqual(AUDIT_TAG_WALK_DEADLINE, 120.0)
         self.assertEqual(found, "")
         self.assertEqual(
             inspected, [f"{self.REPO}:stable-3-ccccccc", f"{self.REPO}:stable-2-bbbbbbb"]
         )
-        # The second inspect gets only the 80s left, not the full registry
+        # The second inspect gets only the 20s left, not the full registry
         # timeout, so it cannot run the walk past its deadline.
-        self.assertEqual(timeouts, [REGISTRY_METADATA_TIMEOUT, 80.0])
+        self.assertEqual(timeouts, [REGISTRY_METADATA_TIMEOUT, 20.0])
 
     def test_the_walk_gives_up_only_when_no_time_is_left(self) -> None:
         # Exactly no time left ends the walk; half a second left still inspects, with that
         # half second as the timeout.
-        for used, expect_second_inspect in ((180.0, False), (179.5, True)):
+        for used, expect_second_inspect in (
+            (AUDIT_TAG_WALK_DEADLINE, False),
+            (AUDIT_TAG_WALK_DEADLINE - 0.5, True),
+        ):
             with self.subTest(used=used):
                 now = [1000.0]
                 timeouts: list[float] = []
@@ -1017,9 +1040,10 @@ class FindShippedCommitTests(unittest.TestCase):
         self.sleep.assert_not_called()
 
     def test_no_retry_starts_when_its_delay_would_pass_the_deadline(self) -> None:
-        # Clock: walk start, the tag check, the inspect's timeout, then the retry
-        # check, which lands exactly where the delay would reach the deadline.
-        times = iter([0.0, 1.0, 1.0, AUDIT_TAG_WALK_DEADLINE - REGISTRY_RETRY_DELAY_SECONDS])
+        # Clock: walk start, the listing's timeout, the tag check, the inspect's
+        # timeout, then the retry check, which lands exactly where the delay would
+        # reach the deadline.
+        times = iter([0.0, 1.0, 1.0, 1.0, AUDIT_TAG_WALK_DEADLINE - REGISTRY_RETRY_DELAY_SECONDS])
         found, inspected = self.run_find(
             tags=["stable-9-aaaaaaa"],
             digests={"stable-9-aaaaaaa": [CiToolError("503"), "sha256:latest"]},
@@ -1035,6 +1059,7 @@ class FindShippedCommitTests(unittest.TestCase):
                 0.0,
                 1.0,
                 1.0,
+                1.0,
                 AUDIT_TAG_WALK_DEADLINE - REGISTRY_RETRY_DELAY_SECONDS - 0.5,
                 AUDIT_TAG_WALK_DEADLINE - 0.5,
             ]
@@ -1046,6 +1071,75 @@ class FindShippedCommitTests(unittest.TestCase):
         )
         self.assertEqual(found, "aaaaaaa")
         self.assertEqual(len(inspected), 2)
+
+    def test_a_retried_read_gets_only_the_time_left(self) -> None:
+        # The first attempt of each read fails after 100 fake seconds, so the
+        # retry starts at 105 and has 15s of the 120s walk left. It must not be
+        # given a fresh `REGISTRY_METADATA_TIMEOUT`, for the listing or an inspect.
+        for read in ("listing", "inspect"):
+            with self.subTest(read=read):
+                now = [1000.0]
+                timeouts: dict[str, list[float]] = {"listing": [], "inspect": []}
+
+                def sleep(seconds: float, now: list[float] = now) -> None:
+                    now[0] += seconds
+
+                def list_tags(
+                    repository_ref: str,
+                    *,
+                    creds: str | None,
+                    timeout: float,
+                    now: list[float] = now,
+                    timeouts: dict[str, list[float]] = timeouts,
+                    read: str = read,
+                ) -> list[str]:
+                    del repository_ref, creds
+                    timeouts["listing"].append(timeout)
+                    if read == "listing" and len(timeouts["listing"]) == 1:
+                        now[0] += 100.0
+                        raise CiToolError("503")
+                    return ["stable-9-aaaaaaa"]
+
+                def inspect(
+                    image_ref: str,
+                    *,
+                    creds: str | None = None,
+                    timeout: float,
+                    now: list[float] = now,
+                    timeouts: dict[str, list[float]] = timeouts,
+                    read: str = read,
+                ) -> dict:
+                    del image_ref, creds
+                    timeouts["inspect"].append(timeout)
+                    if read == "inspect" and len(timeouts["inspect"]) == 1:
+                        now[0] += 100.0
+                        raise CiToolError("503")
+                    return {"Digest": "sha256:latest"}
+
+                with contextlib.redirect_stdout(io.StringIO()), patch(
+                    "ci_tools.check_stable_signal.list_repository_tags", side_effect=list_tags
+                ), patch(
+                    "ci_tools.check_stable_signal.skopeo_inspect_json", side_effect=inspect
+                ), patch(
+                    "ci_tools.check_stable_signal.time.sleep", side_effect=sleep
+                ), patch(
+                    "ci_tools.check_stable_signal.time.monotonic",
+                    side_effect=lambda now=now: now[0],
+                ):
+                    found = find_shipped_commit(
+                        image_org="danathar",
+                        image_name="zfs-aurora-complex",
+                        latest_digest="sha256:latest",
+                        creds="actor:token",
+                    )
+                self.assertEqual(found, "aaaaaaa")
+                self.assertEqual(
+                    timeouts[read],
+                    [
+                        REGISTRY_METADATA_TIMEOUT,
+                        AUDIT_TAG_WALK_DEADLINE - 100.0 - REGISTRY_RETRY_DELAY_SECONDS,
+                    ],
+                )
 
 
 class FetchCommitComparisonTests(unittest.TestCase):

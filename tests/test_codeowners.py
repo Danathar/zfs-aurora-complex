@@ -1,8 +1,8 @@
 """
 Script: tests/test_codeowners.py
 What: Joins `.github/CODEOWNERS` to the owner-merge paths, to the `area/safety-critical` globs in `.github/labeler.yml`, and to the ruleset.
-Doing: Parses each CODEOWNERS line, checks it is exactly the nine owner-merge paths, resolves each against the tracked tree, and checks every owned file also carries the safety-critical label.
-Why: By the owner's decision of 2026-11-23, GitHub no longer requires code-owner review. The Hive's human_merge_paths setting holds the image-signing paths, every workflow, the rulesets and this file for a person to merge, and CODEOWNERS mirrors that list so GitHub asks the owner to review them. A line dropped here stops that request for a signing path; a catch-all line would ask the owner to review every pull request.
+Doing: Parses each CODEOWNERS line, checks it is exactly the seven owner-merge paths, resolves each against the tracked tree, and checks every owned file also carries the safety-critical label.
+Why: By the owner's decision of 2026-11-23, GitHub no longer requires code-owner review. The Hive's human_merge_paths setting holds the files that hold or reach the image-signing key for a person to merge (owner decision of 2026-11-29), and CODEOWNERS mirrors that list so GitHub asks the owner to review them. A line dropped here stops that request for a signing path; a catch-all line would ask the owner to review every pull request.
 Goal: Make a dropped or added line, a stray `*`, or code-owner review turned back on in the ruleset fail here, in the pull request that does it.
 
 The Hive setting itself is not in this repository, so OWNER_MERGE_PATHS below
@@ -28,18 +28,16 @@ RULESET = REPO_ROOT / ".github" / "rulesets" / "main.json"
 OWNER = "@Danathar"
 
 # The paths the Hive's auto_merge.human_merge_paths lists for this repository
-# (owner decision 2026-11-23, with workflows added back the same day), in CODEOWNERS
-# syntax.
+# (owner decision 2026-11-29: only the files that hold or reach the signing key), in
+# CODEOWNERS syntax.
 OWNER_MERGE_PATHS = (
     "/cosign.pub",
     "/ci_tools/sign_image.py",
-    "/ci_tools/promote_stable.py",
     "/files/scripts/configure_signing_policy.py",
     "/.github/actions/install-signing-tools/",
     "/.github/actions/publish-native-image/",
-    "/.github/workflows/",
-    "/.github/rulesets/",
-    "/.github/CODEOWNERS",
+    "/.github/workflows/build.yml",
+    "/tests/test_security_ai_doc.py",
 )
 
 
@@ -98,10 +96,6 @@ class CodeownersTests(unittest.TestCase):
         for pattern, _ in self.entries:
             with self.subTest(pattern=pattern):
                 self.assertNotEqual(owned(pattern, self.tracked), [], f"{pattern} owns nothing")
-
-    def test_the_file_owns_itself(self) -> None:
-        # The Hive holds a change to this file for the owner too, so it lists itself.
-        self.assertIn("/.github/CODEOWNERS", [pattern for pattern, _ in self.entries])
 
     def test_the_ruleset_does_not_require_code_owner_review(self) -> None:
         # Owner decision 2026-11-23. Turning it back on would put every pull request that

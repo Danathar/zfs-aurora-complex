@@ -116,14 +116,17 @@ promotes to a machine someone daily-drives. The ruleset stops a direct push
 to `main`, but it is the last gate, not a reason to add more ways to reach it.
 
 What stands in place of an in-repo agent: Hive's own gating, this policy, the
-CI gates, the ruleset on `main`, and a human on the merge button for image
-signing, workflows, the rulesets and `CODEOWNERS`. Owner decision 2026-11-23 (Danathar):
+CI gates, the ruleset on `main`, and a human on the merge button for the files
+that hold or reach the image-signing key. Owner decision 2026-11-23 (Danathar):
 ordinary changes, the rest of Tier 3 ([`risk-tiers.md`](./risk-tiers.md))
-included, merge on the required check and the Hive's AI reviewer without the
-owner's review. The human on the merge button is enforced by the Hive, not by
-GitHub: its `human_merge_paths` setting lists the paths
-[`.github/CODEOWNERS`](../.github/CODEOWNERS) lists, and it leaves a pull
-request that touches one for a person to merge
+included, merge on the required checks and the Hive's AI reviewer without the
+owner's review. Owner decision 2026-11-29 (Danathar) cut the human-merge list to
+those key-holding and key-reaching files: `cosign.pub`, `ci_tools/sign_image.py`,
+`files/scripts/configure_signing_policy.py`, the two signing actions,
+`.github/workflows/build.yml` and `tests/test_security_ai_doc.py`. The human on
+the merge button is enforced by the Hive, not by GitHub: its `human_merge_paths`
+setting lists the paths [`.github/CODEOWNERS`](../.github/CODEOWNERS) lists, and
+it leaves a pull request that touches one for a person to merge
 ([`branch-protection.md`](./branch-protection.md#the-ruleset)). The `.acmm.yml` file records the
 omission as a deliberate waiver of `acmm:ai-fix-workflow`,
 `acmm:copilot-review-apply` and `acmm:github-actions-ai`, and says what
@@ -134,9 +137,12 @@ Any new workflow here must also be unable to affect the build: no
 and no use of the `production-signing` environment or `SIGNING_SECRET`.
 Once on `main`, any job can declare that environment and be handed the key:
 the environment has a branch policy but no required reviewer. So a workflow
-change is Tier 3, needs the safety-critical statement, and waits for a person
-to merge it: `.github/workflows/**` is in the Hive's `human_merge_paths` and
-in `.github/CODEOWNERS`. The required check also fails when a workflow other
+change is Tier 3 and needs the safety-critical statement. Only `build.yml`, the
+one workflow that reads the key, and `tests/test_security_ai_doc.py`, the test
+that fails when another does, wait for a person to merge: they are in the
+Hive's `human_merge_paths` and in `.github/CODEOWNERS`. Any other workflow is
+merged by the Hive once its reviewer approves and the required checks pass. The
+required checks fail when a workflow other
 than `build.yml` reads `SIGNING_SECRET` (`tests/test_security_ai_doc.py`) or a
 token gains a scope the policy file does not grant
 (`tests/test_workflow_permissions_policy.py`).

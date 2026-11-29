@@ -36,9 +36,14 @@ from ci_tools.zfs_release import MINOR_VERSION_RE, ZFS_VERSION_LABEL, zfs_line
 STABLE_RE = re.compile(r"^stable-\d+-[0-9a-f]+$")
 
 
-def list_repository_tags(repository_ref: str, *, creds: str | None) -> list[str]:
+def list_repository_tags(
+    repository_ref: str, *, creds: str | None, timeout: float = REGISTRY_METADATA_TIMEOUT
+) -> list[str]:
     """
     Return every tag in one image repository (`docker://host/org/name`).
+
+    `timeout` lets a caller with a deadline of its own give the listing less
+    than the usual `REGISTRY_METADATA_TIMEOUT`.
 
     `creds` reaches `skopeo` as an `--authfile`, never as `--creds`; see
     `registry_auth_dir` for why.
@@ -48,7 +53,7 @@ def list_repository_tags(repository_ref: str, *, creds: str | None) -> list[str]
         if auth_dir:
             command.extend(["--authfile", registry_auth_file(auth_dir)])
         command.append(repository_ref)
-        listing = run_json_cmd(command, timeout=REGISTRY_METADATA_TIMEOUT)
+        listing = run_json_cmd(command, timeout=timeout)
     tags = listing.get("Tags")
     if not isinstance(tags, list):
         raise CiToolError(f"Missing tag list in skopeo list-tags output for {repository_ref}")
