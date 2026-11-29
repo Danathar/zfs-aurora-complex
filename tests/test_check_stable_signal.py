@@ -44,6 +44,7 @@ from ci_tools.common import (
     REGISTRY_RETRY_DELAY_SECONDS,
     CiToolError,
 )
+from ci_tools import zfs_release
 from ci_tools.zfs_release import select_zfs_version
 from tests.test_common import parse_github_file
 
@@ -624,6 +625,24 @@ class UnshippedCommitsGateTests(unittest.TestCase):
         fetch.assert_not_called()
         self.assertTrue(decision.should_build)
         self.assertEqual(decision.reason, "unshipped-commits-source-unknown")
+
+    def test_the_gates_worst_case_stays_under_the_preflight_job_limit(self) -> None:
+        # The sum the comment above `AUDIT_TAG_WALK_DEADLINE` shows: the walk,
+        # two single-attempt registry reads, and the 30-second GitHub calls
+        # (release pages, five META reads for the floor line and four newer
+        # ones, one compare).
+        github_call = 30.0
+        worst_case = (
+            AUDIT_TAG_WALK_DEADLINE
+            + 2 * REGISTRY_METADATA_TIMEOUT
+            + (zfs_release.MAX_RELEASE_PAGES + 5 + 1) * github_call
+        )
+        self.assertEqual(worst_case, 690.0)
+        text = (REPO_ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+        preflight = text.split("\n  preflight:\n", 1)[1]
+        minutes = int(re.search(r"^    timeout-minutes: (\d+)$", preflight, re.MULTILINE).group(1))
+        self.assertEqual(minutes, 20)
+        self.assertLess(worst_case, minutes * 60)
 
     def test_audit_tag_walk_past_its_deadline_builds(self) -> None:
         # A registry slow enough to use up the walk's deadline must end in a

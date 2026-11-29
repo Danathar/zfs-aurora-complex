@@ -80,18 +80,28 @@ MAX_AUDIT_TAGS_INSPECTED = 10
 # out again for each retry, so retries cannot stretch the walk past it: no
 # retry starts when its delay would reach the deadline. The walk is not the
 # whole gate, and its share has to leave room for the rest inside the preflight
-# job's `timeout-minutes: 10` (600s). Worst case, with every read as slow as it
-# is allowed to be:
-#   stable-signal inspect          120s (not retried)
-#   `:latest` inspect              120s (not retried)
-#   OpenZFS release list           150s (five pages, 30s each)
-#   audit-tag walk                 120s (this deadline, retries included)
-#   compare API                     30s
-#   total                          540s
-# That leaves 60s of the 600s for the 30s `META` reads `select_zfs_version`
-# makes, one for the floor release and one per newer line it has to check. A
-# healthy run takes seconds; only a registry and an API that are both slow at
-# every step approach the job limit.
+# job's `timeout-minutes: 20` (1200s).
+#
+# Worst case for the whole gate, in seconds, with every read as slow as it is
+# allowed to be. Only the walk retries; every other read is a single attempt, so
+# there is nothing else to multiply:
+#
+#   audit-tag walk (tag list, <= 10 inspects, all retries and delays)    120
+#   stable-signal inspect          1 x REGISTRY_METADATA_TIMEOUT          120
+#   `:latest` inspect              1 x REGISTRY_METADATA_TIMEOUT          120
+#   OpenZFS release pages     MAX_RELEASE_PAGES (5) x 30s GitHub call     150
+#   META reads, floor line + 4 newer lines   5 x 30s GitHub call          150
+#   compare API                    1 x 30s GitHub call                     30
+#                                                                 total 690
+#
+# 690s is 11.5 minutes, against the preflight job's 20-minute (1200s)
+# `timeout-minutes` in build.yml. The 510s left over covers checkout, the tool
+# install (neither is in the sum) and further `META` reads: `select_zfs_version`
+# makes one per newer line it has to check and has no cap of its own, so each
+# line past the four above adds 30s. A healthy run takes seconds; only a
+# registry and an API that are both slow at every step approach the job limit.
+# `tests/test_check_stable_signal.py` computes the sum from these constants and
+# fails when it reaches the job limit.
 AUDIT_TAG_WALK_DEADLINE = 120.0
 
 
