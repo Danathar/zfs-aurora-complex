@@ -223,9 +223,12 @@ def run_cmd_with_retries(
     attempt, `attempts` times, and then raises. That is a bounded cost paid only
     on a path that was already failing.
 
-    Deliberately not used for anything that decides state. Callers that read a
-    manifest to choose between reuse and rebuild keep their single attempt, so a
-    retry can never turn "we could not tell" into an answer.
+    Not used for anything that decides state through this helper. Callers that
+    read a manifest to choose between reuse and rebuild keep their single
+    attempt, so a retry can never turn "we could not tell" into an answer. The
+    nightly gate's shipped-commit reads are retried by their own helper in
+    `check_stable_signal`, which stops at a deadline and still reads a read that
+    keeps failing as "unknown".
     """
     if attempts < 1:
         raise ValueError(f"attempts must be at least 1, got {attempts}")
