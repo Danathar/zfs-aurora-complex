@@ -12,7 +12,6 @@ answer, and why no coverage number moves because of it.
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import sys
@@ -46,20 +45,23 @@ def _run_cli(
     The environment is built from scratch rather than copied from os.environ:
     a developer machine or a GitHub runner already exports GITHUB_SHA,
     GITHUB_ACTOR and friends, and inheriting them would let a test pass on a
-    value it never set.
+    value it never set. Its PATH is an empty directory, not the host's: these
+    commands run repository code, and a command that reached for `skopeo` or
+    `cosign` must find none rather than the developer's own.
     """
 
-    child_env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(REPO_ROOT)}
-    child_env.update(env)
-    return subprocess.run(
-        [sys.executable, "-m", "ci_tools.cli", command],
-        cwd=str(cwd or REPO_ROOT),
-        env=child_env,
-        capture_output=True,
-        text=True,
-        timeout=COMMAND_TIMEOUT_SECONDS,
-        check=False,
-    )
+    with tempfile.TemporaryDirectory() as no_tools:
+        child_env = {"PATH": no_tools, "PYTHONPATH": str(REPO_ROOT)}
+        child_env.update(env)
+        return subprocess.run(
+            [sys.executable, "-m", "ci_tools.cli", command],
+            cwd=str(cwd or REPO_ROOT),
+            env=child_env,
+            capture_output=True,
+            text=True,
+            timeout=COMMAND_TIMEOUT_SECONDS,
+            check=False,
+        )
 
 
 def _parse_github_file(path: Path) -> dict[str, str]:

@@ -236,8 +236,9 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(sorted(imported - set(sys.stdlib_module_names)), [])
 
     def test_it_runs_isolated_from_another_directory_and_refuses_bad_input(self) -> None:
-        env = {"PATH": os.environ.get("PATH", ""), "IMAGE_REPO": REPO, "IMAGE_DIGEST": "latest", "COSIGN_PRIVATE_KEY": "k"}
         with tempfile.TemporaryDirectory() as tmp:
+            # PATH is the empty directory, not the host's: no `cosign` can be found.
+            env = {"PATH": tmp, "IMAGE_REPO": REPO, "IMAGE_DIGEST": "latest", "COSIGN_PRIVATE_KEY": "k"}
             result = subprocess.run(
                 [sys.executable, "-I", str(SCRIPT)],
                 cwd=tmp,
