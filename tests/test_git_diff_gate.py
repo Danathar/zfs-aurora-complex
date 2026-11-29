@@ -2495,6 +2495,13 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "environment",
+        "getopts -- ab PATH; git log -1",
+        "refused",
+        "a -- before the option string moves the name one word on, and getopts still sets PATH",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
         "( echo GIT_CONFIG_COUNT ); git log -1",
         "allowed",
         "one opening parenthesis at the start is a subshell, whose words only print the name",
@@ -3919,6 +3926,65 @@ CORPUS: tuple[Row, ...] = (
         "allowed",
         "-C after git's subcommand is git log's copy detection, not env's directory option",
     ),
+    Row(
+        "directory change",
+        "env -C /tmp sh -c 'git diff -- x .env'",
+        "refused",
+        "env starts the shell in /tmp, and the git the shell runs there falls back to --no-index",
+        "starts the command it runs in another directory",
+    ),
+    Row(
+        "directory change",
+        "env -C /tmp script -qc 'git diff -- x .env'",
+        "refused",
+        "script hands its string to a shell that env started in /tmp",
+        "starts the command it runs in another directory",
+    ),
+    Row(
+        "directory change",
+        "unshare -w /tmp git diff -- x .env",
+        "refused",
+        "unshare -w starts git in /tmp, outside any repository",
+        "starts the command it runs in another directory",
+    ),
+    Row(
+        "directory change",
+        "unshare --wd=/tmp git diff -- x .env",
+        "refused",
+        "--wd is the long spelling of unshare -w",
+        "starts the command it runs in another directory",
+    ),
+    Row(
+        "directory change",
+        "find /tmp -maxdepth 0 -execdir git diff -- x .env \\;",
+        "refused",
+        "-execdir runs git in the directory that holds the match, here /, outside any repository",
+        "starts the command it runs in another directory",
+    ),
+    Row(
+        "directory change",
+        "env -C /tmp sh -c 'ls'",
+        "allowed",
+        "a shell started elsewhere that runs nothing this gate checks reaches nothing",
+    ),
+    Row(
+        "directory change",
+        "unshare -U git status",
+        "allowed",
+        "unshare without -w or -R starts git here, and git status passes on its own",
+    ),
+    Row(
+        "directory change",
+        "strace -w git status",
+        "allowed",
+        "-w is a directory option of unshare only; strace -w moves nothing",
+    ),
+    Row(
+        "directory change",
+        "git log -1; strace -w git status",
+        "allowed",
+        "a separator starts a new command, which has not moved anywhere",
+    ),
     # --- comments and here-documents ---------------------------------------
     #
     # Bash drops a comment through the end of its line and reads a
@@ -3947,6 +4013,99 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "comment",
+        "git log -1;#it's\ngit log --output=x -1",
+        "refused",
+        "the comment starts at the # after ;, and its apostrophe opens nothing",
+        "--output=FILE",
+    ),
+    Row(
+        "comment",
+        "git log -1 #it's\ngit log --output=x -1",
+        "refused",
+        "the comment starts at the # after a blank, and its apostrophe opens nothing",
+        "--output=FILE",
+    ),
+    Row(
+        "comment",
+        "git log -1 &#it's\ngit log --output=x -1",
+        "refused",
+        "the comment starts at the # after &",
+        "--output=FILE",
+    ),
+    Row(
+        "comment",
+        "git log -1 |#it's\ngit log --output=x -1",
+        "refused",
+        "the comment starts at the # after |",
+        "--output=FILE",
+    ),
+    Row(
+        "comment",
+        "git log -1\n#it's\ngit log --output=x -1",
+        "refused",
+        "the comment starts at the # after a newline",
+        "--output=FILE",
+    ),
+    Row(
+        "comment",
+        "(#it's\ngit log --output=x -1\n)",
+        "refused",
+        "the comment starts at the # after the ( of a subshell",
+        "--output=FILE",
+    ),
+    Row(
+        "comment",
+        "cat <(#it's\n)\ngit log --output=x -1",
+        "refused",
+        "the comment starts at the # after the ( of a process substitution",
+        "--output=FILE",
+    ),
+    Row(
+        "comment",
+        "git log -1 # x\ngit diff --src-prefix='x|' /dev/null ./.env",
+        "refused",
+        "the comment ends with its line, so the quotes on the next line hold the | as bash reads it",
+        "plain files",
+    ),
+    Row(
+        "comment",
+        "git log -1 # <<E\necho 'x\nE\n' ; git log --output=x -1",
+        "refused",
+        "a << in a comment opens no here-document, so the line E ends nothing and the quote "
+        "after it closes the one echo opened",
+        "--output=FILE",
+    ),
+    Row(
+        "comment",
+        "((#)); git log --output=x -1",
+        "refused",
+        "inside (( )) a # is no comment, so bash runs the write after the semicolon",
+        "--output=FILE",
+    ),
+    Row(
+        "comment",
+        "echo `true #`; git log --output=x -1",
+        "refused",
+        "the # ends at the closing backtick, so bash runs the write after the semicolon",
+        "--output=FILE",
+    ),
+    Row(
+        "comment",
+        "x=1; echo ${x# #}; git log --output=cosign.pub -1",
+        "refused",
+        "a # after a blank inside ${...} is a pattern, so bash runs the write after the semicolon",
+        "--output=FILE",
+    ),
+    Row(
+        "comment",
+        "git log -1 # git diff /dev/null ./.env",
+        "refused",
+        "the words of a comment are still read, the stricter of the two choices: a command "
+        "written there is refused although bash would not run it",
+        "plain files",
+    ),
+    Row(
+        "comment",
         "git log --format=%h#x -1",
         "allowed",
         "a # inside a word is a character of it, not a comment",
@@ -3969,9 +4128,71 @@ CORPUS: tuple[Row, ...] = (
         "here-document",
         "git log -1 <<EOF\nit's $(git log --output=x -1)\nEOF",
         "refused",
-        "bash runs the substitution in a body with an unquoted delimiter, and the apostrophe "
-        "before it is text that hides nothing",
+        "bash runs the substitution in a body with an unquoted delimiter, and a quote mark in "
+        "the same body could pair with one in the substitution, so the body is refused",
+        "holds both a quote mark and a command substitution",
+    ),
+    Row(
+        "here-document",
+        "git log -1 <<EOF\necho it's\nx $(git diff --src-prefix='x|' /dev/null .env >&2)\n"
+        "it's\nEOF",
+        "refused",
+        "the apostrophes are text and the substitution prints .env; read as text the | splits "
+        "the diff, and read again with quotes the apostrophes pair up and hide it",
+        "holds both a quote mark and a command substitution",
+    ),
+    Row(
+        "here-document",
+        "git log -1 <<EOF\nsee # $(git log --outp\\\nut=x -1)\nEOF",
+        "refused",
+        "bash removes a backslash-newline in a body it expands, so the substitution is "
+        "git log --output=x -1, and a # in the body is text that does not stop the join",
         "--output=FILE",
+    ),
+    Row(
+        "here-document",
+        "git log -1 <<EOF\nit's\ngit log --output=x -1\nEOF",
+        "refused",
+        "a body's lines are read as commands, which can only over-refuse, and its apostrophe "
+        "is text that hides none of them",
+        "--output=FILE",
+    ),
+    Row(
+        "here-document",
+        "git log -1 <<EOF\ngit diff --src-prefix='x|' /dev/null ./.env",
+        "refused",
+        "a body with no delimiter line is read again with its quotes, which can only over-refuse",
+        "plain files",
+    ),
+    Row(
+        "here-document",
+        "git log -1 <<EOF\n\tEOF\nit's\nEOF\ngit log --output=x -1",
+        "refused",
+        "<< without - strips no tabs, so the indented EOF is a body line and the body ends at "
+        "the plain EOF",
+        "--output=FILE",
+    ),
+    Row(
+        "here-document",
+        "git log -1 <<-EOF\n\tit's\n\tEOF\ngit diff --src-prefix='x|' /dev/null ./.env",
+        "refused",
+        "<<- strips the tabs, so the body ends at the indented EOF and the quotes after it are "
+        "read as bash reads them",
+        "plain files",
+    ),
+    Row(
+        "here-document",
+        "(( y = 1 <<E ))\necho 'x\nE\n' ; git log --output=x -1",
+        "refused",
+        "<< inside (( )) is a shift, so the line E ends nothing and the write on the last line runs",
+        "where bash may read it as something other than a here-document",
+    ),
+    Row(
+        "here-document",
+        "git log -1 <<EOF\nit's\nEOF\n" * 17,
+        "refused",
+        "each body is read again with its quotes, and those readings count toward MAX_READINGS",
+        "each one has to be read on its own",
     ),
     Row(
         "here-document",
@@ -3984,9 +4205,15 @@ CORPUS: tuple[Row, ...] = (
         "here-document",
         "(( x = 1 << 2 )); git log -1\ngit diff --src-prefix='x|' /dev/null ./.env",
         "refused",
-        "a shift read as a here-document has no body line, so what follows is read again with "
-        "its quotes, where the quoted | holds the two operands together",
-        "plain files",
+        "a << inside (( )) is a shift bash does not read as a here-document, and with lines after "
+        "it this reader refuses it rather than guess where a body ends",
+        "where bash may read it as something other than a here-document",
+    ),
+    Row(
+        "here-document",
+        "(( x = 1 << 2 )); git log -1",
+        "allowed",
+        "a shift with no line after it opens no body either way",
     ),
     Row(
         "here-document",
@@ -4584,19 +4811,55 @@ MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
         "flock /tmp/l env -i git log -p -1",
     ),
     (
-        "dropping a comment through the end of its line",
+        "starting a comment at a # that begins a token",
         (
             "if ((prev_token_start && !heredoc_literal && !redirect_pending)) && "
             '[[ -z "${raw_word}" ]]; then'
         ),
         "if false; then",
-        "git log -1;# it's\ngit log --output=x -1",
+        "git log -1;#it's\ngit log --output=x -1",
     ),
     (
         "a ; beginning a token, where a # opens a comment",
         "  ';')\n    push_sep ';'\n    token_start=1",
         "  ';')\n    push_sep ';'\n    token_start=0",
-        "git log -1;# it's\ngit log --output=x -1",
+        "git log -1;#it's\ngit log --output=x -1",
+    ),
+    (
+        "a blank beginning a token, where a # opens a comment",
+        "  ' ' | $'\\t')\n    end_word\n    token_start=1",
+        "  ' ' | $'\\t')\n    end_word\n    token_start=0",
+        "git log -1 #it's\ngit log --output=x -1",
+    ),
+    (
+        "a & beginning a token, where a # opens a comment",
+        "      push_sep '&'\n      token_start=1",
+        "      push_sep '&'\n      token_start=0",
+        "git log -1 &#it's\ngit log --output=x -1",
+    ),
+    (
+        "a | beginning a token, where a # opens a comment",
+        "      push_sep '|'\n      token_start=1",
+        "      push_sep '|'\n      token_start=0",
+        "git log -1 |#it's\ngit log --output=x -1",
+    ),
+    (
+        "a newline beginning a token, where a # opens a comment",
+        "    push_sep ';'\n    comment_text=0\n    token_start=1",
+        "    push_sep ';'\n    comment_text=0\n    token_start=0",
+        "git log -1\n#it's\ngit log --output=x -1",
+    ),
+    (
+        "a subshell's ( beginning a token, where a # opens a comment",
+        "      push_sep '('\n    fi\n    token_start=1",
+        "      push_sep '('\n    fi\n    token_start=0",
+        "(#it's\ngit log --output=x -1\n)",
+    ),
+    (
+        "a process substitution's ( beginning a token, where a # opens a comment",
+        "      push_sep '('\n      token_start=1",
+        "      push_sep '('\n      token_start=0",
+        "cat <(#it's\n)\ngit log --output=x -1",
     ),
     (
         "a line continuation keeping the token start from before the backslash",
@@ -4605,10 +4868,34 @@ MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
         "git log -1 \\\n# it's\ngit log --output=x -1",
     ),
     (
+        "keeping the token start from before a backslash for the continuation",
+        'escape_token_start="${prev_token_start}"',
+        "escape_token_start=0",
+        "git log -1 \\\n# it's\ngit log --output=x -1",
+    ),
+    (
+        "reading the quote marks of a comment as text",
+        "if ((!heredoc_literal && !comment_text)); then",
+        "if ((!heredoc_literal)); then",
+        "git log -1 #it's\ngit log --output=x -1",
+    ),
+    (
+        "ending a comment at the end of its line",
+        "    comment_text=0\n    token_start=1",
+        "    token_start=1",
+        "git log -1 # x\ngit diff --src-prefix='x|' /dev/null ./.env",
+    ),
+    (
+        "opening no here-document in a comment",
+        "elif ((redirect_pending && !comment_text)) && [[",
+        "elif ((redirect_pending)) && [[",
+        "git log -1 # <<E\necho 'x\nE\n' ; git log --output=x -1",
+    ),
+    (
         "reading a # in an expanded here-document body as text",
         "if ((prev_token_start && !heredoc_literal && !redirect_pending))",
         "if ((prev_token_start && !redirect_pending))",
-        "git log -1 <<EOF\nsee # $(git log --output=x -1)\nEOF",
+        "git log -1 <<EOF\nsee # $(git log --outp\\\nut=x -1)\nEOF",
     ),
     (
         "finding the here-document bodies at the end of their line",
@@ -4624,15 +4911,82 @@ MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "reading quote marks in an expanded here-document body as text",
-        "if ((!heredoc_literal)); then\n      raw_quote=",
-        "if true; then\n      raw_quote=",
-        "git log -1 <<EOF\nit's $(git log --output=x -1)\nEOF",
+        "if ((!heredoc_literal && !comment_text)); then",
+        "if ((!comment_text)); then",
+        "git log -1 <<EOF\nit's\ngit log --output=x -1\nEOF",
+    ),
+    (
+        "<< stripping no tabs",
+        "    heredoc_strip=0\n    [[ \"${next}\" == '-' ]] && heredoc_strip=1",
+        "    heredoc_strip=1\n    [[ \"${next}\" == '-' ]] && heredoc_strip=1",
+        "git log -1 <<EOF\n\tEOF\nit's\nEOF\ngit log --output=x -1",
+    ),
+    (
+        "<<- stripping the leading tabs",
+        "    heredoc_strip=0\n    [[ \"${next}\" == '-' ]] && heredoc_strip=1",
+        "    heredoc_strip=0\n    :",
+        "git log -1 <<-EOF\n\tit's\n\tEOF\ngit diff --src-prefix='x|' /dev/null ./.env",
     ),
     (
         "reading text after an unfinished here-document again with its quotes",
         "[[ \"${text}\" == *[\\'\\\"]* ]] || continue",
         "continue",
-        "(( x = 1 << 2 )); git log -1\ngit diff --src-prefix='x|' /dev/null ./.env",
+        "git log -1 <<EOF\ngit diff --src-prefix='x|' /dev/null ./.env",
+    ),
+    (
+        "counting the here-document readings against MAX_READINGS",
+        (
+            "  [[ \"${text}\" == *[\\'\\\"]* ]] || continue\n"
+            "  readings=$((readings + 1))\n"
+            "  ((readings > MAX_READINGS || reading_depth >= MAX_READING_DEPTH)) && "
+            'refuse "${READINGS_MSG}"\n  reason='
+        ),
+        "  [[ \"${text}\" == *[\\'\\\"]* ]] || continue\n  reason=",
+        "git log -1 <<EOF\nit's\nEOF\n" * 17,
+    ),
+    (
+        "refusing a body bash expands that holds a quote mark and a substitution",
+        "if ((!quoted)) && [[ \"${body}\" == *[\\'\\\"]* ]] &&",
+        "if false && [[ \"${body}\" == *[\\'\\\"]* ]] &&",
+        "git log -1 <<EOF\necho it's\nx $(git diff --src-prefix='x|' /dev/null .env >&2)\nit's\nEOF",
+    ),
+    (
+        "refusing a << inside (( )) with lines after it",
+        'if ((opens > closes)) || [[ "${line}" == *[\\$\\`]* ]]; then',
+        "if false; then",
+        "(( y = 1 <<E ))\necho 'x\nE\n' ; git log --output=x -1",
+    ),
+    (
+        "recording where the redirection operator starts",
+        '[[ -n "${redirect_op}" ]] || redirect_at=${i}',
+        ":",
+        "(( y = 1 <<E ))\necho 'x\nE\n' ; git log --output=x -1",
+    ),
+    (
+        "reading every word after getopts as a name",
+        '    for ((k = i + 1; k < n; k++)); do\n      names_reach_env "${words[at[k]]}" && '
+        'note_reach "${at[k]}"\n    done\n    ;;\n  let)',
+        '    ((i + 2 < n)) && names_reach_env "${words[at[i + 2]]}" && note_reach '
+        '"${at[i + 2]}"\n    ;;\n  let)',
+        "getopts -- ab PATH; git log -1",
+    ),
+    (
+        "refusing a checked command behind a directory-changing wrapper",
+        '((moves_dir)) && refuse "${DIR_WRAPPER_MSG}"',
+        ":",
+        "env -C /tmp sh -c 'git diff -- x .env'",
+    ),
+    (
+        "unshare -w moving the command it runs",
+        "if ((cmd_unshare)) && [[",
+        "if false && [[",
+        "unshare -w /tmp git diff -- x .env",
+    ),
+    (
+        "find -execdir moving the command it runs",
+        '[[ "${word}" == -execdir || "${word}" == -okdir ]] && moves_dir=1',
+        ":",
+        "find /tmp -maxdepth 0 -execdir git diff -- x .env \\;",
     ),
     (
         "refusing git behind env -C",
@@ -5016,19 +5370,6 @@ class CorpusTests(GateRunner, unittest.TestCase):
                     self.assertIn(witness, decisions, f"{witness!r} is not a row of the corpus")
                     mutant.write_text(source.replace(before, after), encoding="utf-8")
                     result = self.run_gate(witness, gate=mutant)
-                    # A witness the hook refuses can still be refused without
-                    # the rule, by the check behind it that reads the text a
-                    # skipped comment or body leaves as a program of its own
-                    # (`#` is a program this gate neither checks nor steps
-                    # over). The row still holds the rule then: the refusal
-                    # is reached by another road and says so.
-                    reached_by_another_road = (
-                        decisions[witness] == "refused"
-                        and result.returncode == 2
-                        and result.stderr != self.run_gate(witness).stderr
-                    )
-                    if reached_by_another_road:
-                        continue
                     self.assertEqual(
                         result.returncode,
                         0 if decisions[witness] == "refused" else 2,

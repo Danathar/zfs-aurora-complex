@@ -342,15 +342,27 @@ write a file, or run a program, that a prefix rule cannot see.
   one. That holds inside an `if`, a `for` loop or after `!` as well: a `cd` in
   the condition or the loop body moves the git that follows.
 - **Comment.** Bash drops a comment through the end of its line, so an
-  apostrophe, a double quote or a backslash in it opens nothing. The hook reads
-  a `#` that begins a word the same way. Read as a quote, the apostrophe in
-  `git log -1 # it's the last one` ran to the end of the string and hid a
-  `git log --output=x` on the next line.
+  apostrophe, a double quote or a backslash in it opens nothing. The hook does
+  not drop the line. After a `#` that begins a word it reads the rest of the
+  line with its quote marks and backslashes as plain text, and still checks
+  its words. Read as a quote, the apostrophe in `git log -1 # it's the last
+  one` ran to the end of the string and hid a `git log --output=x` on the next
+  line. Dropped, the line hid what bash runs where a `#` starts no comment:
+  inside `(( ... ))`, a backtick substitution or `${...}`, as in `((#)); git
+  log --output=x -1`. A command written in a comment is refused like one
+  outside it.
 - **Here-document.** A here-document body is text, so a quote mark in it opens
   nothing, and a body bash expands still runs a `$(...)` written after a `#`.
   The hook drops any quote a body opened where the body ends, in a
   `<<EOF` or a `<<'EOF'` body alike, and reads the text again with its quotes
-  when the end of a body is not certain.
+  when the end of a body is not certain. It refuses a body bash expands that
+  holds both a quote mark and a substitution, and a `<<` inside `(( ... ))`
+  or after a `$` or a backtick on its line when more lines follow, where bash
+  may read it as a shift or as text.
+- **Directory-changing wrapper.** `env -C DIR`, `unshare -w DIR` and
+  `find -execdir` start the command they run in another directory. The hook
+  refuses git or an allow-listed command behind one, also inside a command
+  string such as `sh -c '...'`.
 - **Push and local ref.** The corpus also holds `git push` deletions
   (`--delete`, `-d`, a `:branch` refspec, `--prune`) and `git branch -D`, `-f`
   and `-M`. The allow list here reaches neither command: `git push` is `ask`, its
