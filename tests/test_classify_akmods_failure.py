@@ -23,12 +23,14 @@ from ci_tools.classify_akmods_failure import (
     FAILURE_KIND_TRANSIENT_NETWORK,
     FAILURE_KIND_UNKNOWN,
     FAILURE_KIND_UPSTREAM_COMPAT,
+    FAILURE_KIND_ZFS_METADATA,
     ZFS_MAX_KERNEL_MISMATCH_PATTERN,
     build_failure_summary,
     build_step_summary_markdown,
     build_sticky_issue_payload,
     classify_log_text,
     write_step_summary,
+    zfs_meta_error_from_log,
     zfs_metadata_from_log,
 )
 
@@ -306,6 +308,127 @@ class FailureSummaryTests(unittest.TestCase):
         self.assertEqual(
             summary, "The akmods build failed, but no known compatibility pattern matched the log."
         )
+
+
+class ZfsMetaErrorTests(unittest.TestCase):
+    """
+    A `META` fetch or parse error in the preflight gate or the resolve step must reach the
+    sticky issue with its own text, and must stay a failure: the classifier only describes it.
+    """
+
+    FETCH_ERROR = (
+        "Failed to fetch OpenZFS META from "
+        "https://api.github.com/repos/openzfs/zfs/contents/META?ref=zfs-2.5.1: "
+        "<urlopen error [Errno -3] Temporary failure in name resolution>"
+    )
+    PARSE_ERROR = "OpenZFS 2.5.1 META has no Linux-Maximum line"
+
+    def test_both_meta_errors_are_their_own_kind(self) -> None:
+        for error in (self.FETCH_ERROR, self.PARSE_ERROR):
+            with self.subTest(error=error):
+                kind, matched = classify_log_text(
+                    f"Resolving inputs\n{error}\n", kernel_release="7.3.1-100.fc45.x86_64"
+                )
+                self.assertEqual(kind, FAILURE_KIND_ZFS_METADATA)
+                self.assertTrue(matched)
+
+    def test_a_failed_fetch_is_not_read_as_a_network_outage(self) -> None:
+        # The fetch error quotes the transport's reason, which matches a network pattern.
+        kind, _ = classify_log_text(self.FETCH_ERROR + "\n")
+        self.assertNotEqual(kind, FAILURE_KIND_TRANSIENT_NETWORK)
+
+    def test_a_releases_fetch_error_is_not_a_meta_error(self) -> None:
+        kind, _ = classify_log_text(
+            "Failed to fetch OpenZFS releases from https://api.github.com/x: boom\n"
+        )
+        self.assertEqual(kind, FAILURE_KIND_UNKNOWN)
+
+    def test_a_compile_failure_keeps_its_upstream_compat_kind(self) -> None:
+        kind, _ = classify_log_text(
+            f"{self.PARSE_ERROR}\nerror: implicit declaration of function 'x'\n"
+        )
+        self.assertEqual(kind, FAILURE_KIND_UPSTREAM_COMPAT)
+
+    def test_the_error_line_is_quoted_bounded_and_safe_for_a_code_span(self) -> None:
+        found = zfs_meta_error_from_log("x\n" + self.PARSE_ERROR + "\ny\n")
+        self.assertEqual(found, self.PARSE_ERROR)
+        self.assertEqual(zfs_meta_error_from_log("nothing here"), "")
+        noisy = "Failed to fetch OpenZFS META from u: `rm -rf` " + "a" * 1000
+        line = zfs_meta_error_from_log(noisy)
+        self.assertNotIn("`", line)
+        self.assertEqual(len(line), 300)
+
+    def test_the_payload_carries_the_error_text_and_a_stable_key(self) -> None:
+        for log in (self.FETCH_ERROR, self.PARSE_ERROR):
+            summary = build_failure_summary(
+                failure_kind=FAILURE_KIND_ZFS_METADATA, kernel_release="", log_text=log
+            )
+            self.assertIn(log, summary)
+            self.assertIn("does not guess either way", summary)
+            self.assertIn("fails closed", summary)
+            payload = build_sticky_issue_payload(
+                failure_kind=FAILURE_KIND_ZFS_METADATA,
+                kernel_release="",
+                akmods_upstream_ref="",
+                fedora_version="",
+                run_id="7",
+                run_url="https://github.com/o/r/actions/runs/7",
+                matched_patterns=["p"],
+                summary=summary,
+            )
+            self.assertEqual(payload["title"], "OpenZFS release metadata could not be read")
+            self.assertEqual(payload["key"], "zfs-metadata:unknown-kernel:unknown-ref")
+            self.assertIn(log, payload["body"])
+            self.assertIn("**Failing run:**", payload["body"])
+            self.assertNotIn("Primary kernel", payload["body"])
+            markdown = build_step_summary_markdown(payload)
+            self.assertIn("OpenZFS release selection failure", markdown)
+            self.assertNotIn("Primary kernel", markdown)
+
+    def test_main_writes_the_payload_the_triage_workflow_reads(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work_dir = Path(temp_dir)
+            log = work_dir / "artifacts" / "zfs-selection.log"
+            log.parent.mkdir()
+            log.write_text(self.PARSE_ERROR + "\n", encoding="utf-8")
+            env = {
+                "AKMODS_FAILURE_LOG": str(log),
+                "AKMODS_FAILURE_PAYLOAD_PATH": "artifacts/akmods-failure.json",
+                "AKMODS_FAILURE_ONLY_KIND": FAILURE_KIND_ZFS_METADATA,
+                "GITHUB_RUN_ID": "9",
+                "GITHUB_REPOSITORY": "Danathar/zfs-aurora-complex",
+            }
+            with (
+                patch.dict(os.environ, env, clear=True),
+                contextlib.chdir(work_dir),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                script.main()
+            payload = json.loads(
+                (work_dir / "artifacts" / "akmods-failure.json").read_text(encoding="utf-8")
+            )
+        self.assertEqual(payload["failure_kind"], FAILURE_KIND_ZFS_METADATA)
+        self.assertIn(self.PARSE_ERROR, payload["body"])
+
+    def test_a_failure_of_another_kind_writes_no_payload_when_one_kind_is_asked_for(self) -> None:
+        # Any other failure of the gate or resolve step already fails the run and has never
+        # had a sticky issue; this must not start one.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            work_dir = Path(temp_dir)
+            log = work_dir / "zfs-selection.log"
+            log.write_text("Failed to resolve base image digest for x\n", encoding="utf-8")
+            env = {
+                "AKMODS_FAILURE_LOG": str(log),
+                "AKMODS_FAILURE_PAYLOAD_PATH": "artifacts/akmods-failure.json",
+                "AKMODS_FAILURE_ONLY_KIND": FAILURE_KIND_ZFS_METADATA,
+            }
+            with (
+                patch.dict(os.environ, env, clear=True),
+                contextlib.chdir(work_dir),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                script.main()
+            self.assertFalse((work_dir / "artifacts" / "akmods-failure.json").exists())
 
 
 class ZfsMetadataFromLogTests(unittest.TestCase):

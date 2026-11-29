@@ -84,7 +84,36 @@ jobs:
           # lookup; see ci_tools/zfs_release.py.
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          python3 -m ci_tools.cli check-stable-signal
+          # The output is kept in a file so the step below can tell a failed OpenZFS
+          # `META` read from any other failure. `tee` succeeds whatever the command
+          # did, so `pipefail` is what keeps this step red.
+          mkdir -p artifacts
+          set -o pipefail
+          python3 -m ci_tools.cli check-stable-signal 2>&1 | tee artifacts/zfs-selection.log
+
+      # Run only when the gate failed. If `select_zfs_version` could not fetch or parse
+      # an OpenZFS `META` file, the build never starts, so no failure payload would be
+      # uploaded and akmods-failure-triage.yml would leave the sticky failure issue
+      # untouched. This writes a payload for that one error and for no other: the gate
+      # stays red and closed, it is only reported.
+      - name: Classify OpenZFS release selection failure
+        if: failure() && steps.gate.outcome == 'failure'
+        shell: bash
+        env:
+          AKMODS_FAILURE_LOG: artifacts/zfs-selection.log
+          AKMODS_FAILURE_ONLY_KIND: zfs-metadata
+          AKMODS_FAILURE_PAYLOAD_PATH: artifacts/akmods-failure.json
+        run: |
+          python3 -m ci_tools.cli classify-akmods-failure
+
+      - name: Upload OpenZFS selection failure payload
+        if: failure() && steps.gate.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: akmods-failure-${{ github.run_id }}
+          path: artifacts/akmods-failure.json
+          if-no-files-found: ignore
+          retention-days: 30
 
   build-zfs-akmods:
     name: Build Shared ZFS Akmods Cache

@@ -149,9 +149,9 @@ class CodeFactTests(unittest.TestCase):
         self.assertIn("Argument list too long", text(REPO_ROOT / "docs" / "metrics.md"))
 
     def test_the_artifact_name_the_correction_gives_is_the_workflows(self) -> None:
-        self.assertIn("`.github/actions/prepare-main-akmods/action.yml:177`", text(CORRECTIONS))
+        self.assertIn("`.github/actions/prepare-main-akmods/action.yml:209`", text(CORRECTIONS))
         action = text(REPO_ROOT / ".github" / "actions" / "prepare-main-akmods" / "action.yml")
-        self.assertIn("name: build-inputs-${{ github.run_id }}", action.splitlines()[176])
+        self.assertIn("name: build-inputs-${{ github.run_id }}", action.splitlines()[208])
 
 
 if __name__ == "__main__":

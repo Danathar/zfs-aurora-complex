@@ -38,7 +38,9 @@ from ci_tools.resolve_build_inputs import (
     read_latest_zfs_version_label,
     resolve_build_inputs,
     resolve_configured_inputs,
+    write_resolved_build_outputs,
 )
+from tests.test_common import parse_github_file
 
 
 class ChooseBaseImageTagTests(unittest.TestCase):
@@ -898,6 +900,62 @@ class ResolveBuildInputsRegistryGuardTests(unittest.TestCase):
 
         self.assertEqual(resolution.inputs.zfs_version, "2.5.1")
         self.assertEqual(resolution.inputs.zfs_minor_version, "2.5")
+
+    def test_zfs_version_locked_defaults_to_false_and_is_written_as_a_bool_string(self) -> None:
+        def build(**extra: bool) -> ResolvedBuildInputs:
+            return ResolvedBuildInputs(
+                **{
+                    field.name: (
+                        False
+                        if field.type == "bool"
+                        else ("a",)
+                        if field.name == "detected_kernel_releases"
+                        else f"{field.name}-value"
+                    )
+                    for field in dataclasses.fields(ResolvedBuildInputs)
+                    if field.default is dataclasses.MISSING
+                },
+                **extra,
+            )
+
+        self.assertIs(build().zfs_version_locked, False)
+        for locked, expected in ((True, "true"), (False, "false")):
+            with self.subTest(zfs_version_locked=locked):
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    output_path = Path(temp_dir) / "github-output"
+                    output_path.touch()
+                    with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output_path)}):
+                        write_resolved_build_outputs(build(zfs_version_locked=locked))
+                    written = parse_github_file(output_path)
+                self.assertEqual(written["zfs_version_locked"], expected)
+
+    def test_zfs_version_locked_is_true_only_when_a_lock_pinned_the_version(self) -> None:
+        fresh, _latest_zfs = self._resolve(
+            base_inspect=self._base_inspect(), build_inspect=self._build_inspect()
+        )
+        self.assertFalse(fresh.inputs.zfs_version_locked)
+
+        for pinned, expected in (("2.4.0", True), ("", False)):
+            with self.subTest(locked_zfs_version=pinned):
+                lock_payload = {
+                    "version": 1,
+                    "base_image": self.BASE_REF,
+                    "build_container": self.BUILD_REF,
+                    "zfs_minor_version": "2.4",
+                    "zfs_version": pinned,
+                }
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    lock_path = Path(temp_dir) / "inputs.lock.json"
+                    lock_path.write_text(json.dumps(lock_payload), encoding="utf-8")
+                    resolution, latest_zfs = self._resolve(
+                        base_inspect=self._base_inspect(),
+                        build_inspect=self._build_inspect(),
+                        env={"USE_INPUT_LOCK": "true", "LOCK_FILE": str(lock_path)},
+                    )
+                self.assertTrue(resolution.inputs.use_input_lock)
+                self.assertIs(resolution.inputs.zfs_version_locked, expected)
+                # An empty lock version is selected live, as for a fresh run.
+                self.assertEqual(latest_zfs.called, not expected)
 
 
 class ReadLatestZfsVersionLabelTests(unittest.TestCase):

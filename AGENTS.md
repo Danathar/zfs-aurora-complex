@@ -260,7 +260,8 @@ run" included. A red nightly is never a reason to hand-write a line bump:
 Always ask the owner first for:
 
 - the configured OpenZFS line (`DEFAULT_ZFS_MINOR_VERSION`) and the
-  line-selection rule in `ci_tools/zfs_release.py`;
+  line-selection rule in `ci_tools/zfs_release.py` (except the Renovate case
+  above);
 - signing keys, and anything that reads, moves or rotates a secret;
 - a new permission, token scope, secret or repository setting;
 - turning a check off, loosening it, or adding an exception or allow-list
