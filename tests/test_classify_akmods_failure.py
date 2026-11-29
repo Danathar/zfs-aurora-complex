@@ -356,7 +356,7 @@ class ZfsMetaErrorTests(unittest.TestCase):
         noisy = "Failed to fetch OpenZFS META from u: `rm -rf` " + "a" * 1000
         line = zfs_meta_error_from_log(noisy)
         self.assertNotIn("`", line)
-        self.assertLessEqual(len(line), 300)
+        self.assertEqual(len(line), 300)
 
     def test_the_payload_carries_the_error_text_and_a_stable_key(self) -> None:
         for log in (self.FETCH_ERROR, self.PARSE_ERROR):
