@@ -242,7 +242,19 @@ REFUSED_DEBUGGER_OPTIONS = (
 # rejected by pytest's parser, so `--pastebin` is the only spelling.
 REFUSED_SEND_OPTIONS = ("--pastebin",)
 
-REFUSED_OPTIONS = REFUSED_IMPORT_OPTIONS + REFUSED_WRITE_OPTIONS + REFUSED_DEBUGGER_OPTIONS + REFUSED_SEND_OPTIONS
+# Options that switch off the runtime process guard. tests/conftest.py is what
+# installs tests/subprocess_guard.py under pytest, before any test module is
+# imported, and `--noconftest` skips it, so every test would run with nothing
+# between it and a real `buildah`, `podman` or shell.
+REFUSED_GUARD_OPTIONS = ("--noconftest",)
+
+REFUSED_OPTIONS = (
+    REFUSED_IMPORT_OPTIONS
+    + REFUSED_WRITE_OPTIONS
+    + REFUSED_DEBUGGER_OPTIONS
+    + REFUSED_SEND_OPTIONS
+    + REFUSED_GUARD_OPTIONS
+)
 
 # Every other option pytest 9.1.1 and pytest-cov 7.1.0 accept -- what test.yml
 # installs -- and typeguard 4.4.4's plugin, which the CI runner image brings, each
@@ -263,7 +275,7 @@ FORWARDED = frozenset(
         # untracked-file check has already read.
         *("-k", "-m", "-x", "--exitfirst", "--maxfail", "--max-warnings"),
         *("--strict", "--strict-config", "--strict-markers", "--runxfail"),
-        *("--co", "--collect-only", "--collectonly", "--noconftest"),
+        *("--co", "--collect-only", "--collectonly"),
         *("--ignore", "--ignore-glob", "--deselect", "--collect-in-virtualenv"),
         *("--keep-duplicates", "--keepduplicates", "--disable-plugin-autoload"),
         "--continue-on-collection-errors",
@@ -403,7 +415,7 @@ def refused_coverage_source(arguments: list[str]) -> str | None:
 def refusal_message(option: str) -> str:
     """Why `option` is refused, in the words that apply to it.
 
-    The four lists are refused for unrelated reasons, and one message
+    The five lists are refused for unrelated reasons, and one message
     covering all of them would have to be vague enough to explain none. A reader who sees
     `--basetemp` refused for letting pytest import outside code learns nothing
     they can act on.
@@ -417,6 +429,12 @@ def refusal_message(option: str) -> str:
             f"{option} is refused here: it opens pytest's interactive debugger, "
             "which runs any Python statement it reads from standard input, and "
             f"this command runs unattended. {tail}"
+        )
+    if option in REFUSED_GUARD_OPTIONS:
+        return (
+            f"{option} is refused here: it skips tests/conftest.py, which "
+            "installs the runtime process guard, so no test would be stopped "
+            f"from starting a real container tool or a shell. {tail}"
         )
     if option in REFUSED_SEND_OPTIONS:
         return (
@@ -599,20 +617,22 @@ def run_pytest(arguments: list[str]) -> int:
 
 
 def run_unittest(arguments: list[str], selections: list[str]) -> int:
-    """The no-network fallback CONTRIBUTING documents, for directory selections.
+    """The no-network fallback CONTRIBUTING documents, for the whole tests/ directory.
 
-    Deliberately not a silent substitute, in two ways. `unittest discover` does
+    Deliberately not a silent substitute, in three ways. `unittest discover` does
     not recurse into `tests/e2e/`, which pytest collects, so this runs strictly
-    fewer tests and says so. And it understands none of pytest's options, so an
+    fewer tests and says so. It understands none of pytest's options, so an
     invocation carrying any of them is refused rather than run with them
     dropped -- a `-k` that silently selected nothing would report a pass over
-    tests that never ran.
+    tests that never ran. And it runs only `tests/` itself: discover started in
+    a subdirectory never imports tests/_guard/, which is what installs the
+    runtime process guard under unittest, so those tests would run unguarded.
     """
-    directories = [s for s in selections if selection_path(s).is_dir()]
+    directories = [s for s in selections if selection_path(s) == TESTS_DIR.resolve()]
     if len(directories) != len(selections) or arguments != selections:
         print(
             "pytest is not installed, and the unittest fallback understands no "
-            "options and only whole directories. Install pytest (see "
+            "options and only the whole tests/ directory. Install pytest (see "
             "CONTRIBUTING.md) to use this invocation.",
             file=sys.stderr,
         )

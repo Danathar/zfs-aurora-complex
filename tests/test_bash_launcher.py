@@ -79,6 +79,10 @@ OTHER_STARTERS = {
 # What the launcher refuses to pass to `subprocess`, as `run_bash` keyword arguments.
 REFUSED_RUN_OPTIONS = {"executable", "preexec_fn", "shell"}
 
+# The runtime guard's mark for the one bash the launcher starts. Any other file that names it
+# could let a shell through the guard, so only the launcher may.
+LAUNCHER_ONLY_NAMES = {"launcher_call"}
+
 # A first line that starts a shell: `#!/bin/sh`, `#!/usr/bin/env bash`, `#!/usr/bin/env -S bash -e`.
 SHELL_SHEBANG = re.compile(rb"#!\s*(?:\S*/)?(?:env\s+(?:-\S+\s+)*)?(?:ash|bash|dash|ksh|sh|zsh)\b")
 NOT_SCANNED_DIRECTORIES = {".git", ".venv", "__pycache__", "node_modules", "venv"}
@@ -239,6 +243,15 @@ def shell_launches(source: str, scripts: Collection[str] = frozenset()) -> list[
     }
     found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
+        used = None
+        if isinstance(node, ast.Name):
+            used = node.id
+        elif isinstance(node, ast.Attribute):
+            used = node.attr
+        elif isinstance(node, ast.ImportFrom):
+            used = next((a.name for a in node.names if a.name in LAUNCHER_ONLY_NAMES), None)
+        if used in LAUNCHER_ONLY_NAMES:
+            found.append((node.lineno, f"uses {used}, which only tests/bash_launcher.py may use"))
         if isinstance(node, ast.Call):
             name = _qualified(node.func, aliases)
             owner, _, function = name.rpartition(".")
@@ -800,6 +813,21 @@ class ScannerTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertTrue(shell_launches(source), f"not seen: {source}")
 
+    def test_it_sees_the_launchers_mark_used_anywhere_else(self) -> None:
+        # The mark lets the one bash it names start, so a test that set it could start a shell.
+        for source in (
+            "from tests import subprocess_guard as g\nwith g.launcher_call(BASH):\n    pass",
+            "from tests.subprocess_guard import launcher_call",
+            "from tests.subprocess_guard import launcher_call as mark",
+            "import tests.subprocess_guard as guard\nmark = guard.launcher_call",
+            "with guard.launcher_call('/usr/bin/bash'):\n    pass",
+        ):
+            with self.subTest(source=source):
+                self.assertIn(
+                    "uses launcher_call, which only tests/bash_launcher.py may use",
+                    self.reasons(source),
+                )
+
     def test_it_leaves_other_programs_and_plain_strings_alone(self) -> None:
         for source in (
             'import subprocess\nsubprocess.run(["git", "init", "-q", "."], check=True)',
@@ -941,6 +969,18 @@ class OnlyTheLauncherStartsBashTests(unittest.TestCase):
             "container tools; give it an empty directory or the launcher's PATH:\n"
             + "\n".join(offenders),
         )
+
+    def test_only_the_launcher_uses_the_guards_mark(self) -> None:
+        offenders = []
+        for path in sorted(TESTS_DIR.rglob("*.py")):
+            if is_exempt(path):
+                continue
+            for line, reason in shell_launches(path.read_text(encoding="utf-8")):
+                if "launcher_call" in reason:
+                    offenders.append(f"{path.relative_to(TESTS_DIR.parent)}:{line}")
+        self.assertEqual(offenders, [], "only tests/bash_launcher.py may use launcher_call")
+        launcher = (TESTS_DIR / "bash_launcher.py").read_text(encoding="utf-8")
+        self.assertIn("launcher_call(BASH)", launcher)
 
     def test_the_launcher_is_the_only_exempt_code_that_starts_a_shell(self) -> None:
         # The exemption is for the one file that must name bash. This file is scanned like the
