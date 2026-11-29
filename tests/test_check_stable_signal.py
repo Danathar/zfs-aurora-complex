@@ -1021,9 +1021,10 @@ class FindShippedCommitTests(unittest.TestCase):
         self.sleep.assert_not_called()
 
     def test_no_retry_starts_when_its_delay_would_pass_the_deadline(self) -> None:
-        # Clock: walk start, the tag check, the inspect's timeout, then the retry
-        # check, which lands exactly where the delay would reach the deadline.
-        times = iter([0.0, 1.0, 1.0, AUDIT_TAG_WALK_DEADLINE - REGISTRY_RETRY_DELAY_SECONDS])
+        # Clock: walk start, the listing's timeout, the tag check, the inspect's
+        # timeout, then the retry check, which lands exactly where the delay would
+        # reach the deadline.
+        times = iter([0.0, 1.0, 1.0, 1.0, AUDIT_TAG_WALK_DEADLINE - REGISTRY_RETRY_DELAY_SECONDS])
         found, inspected = self.run_find(
             tags=["stable-9-aaaaaaa"],
             digests={"stable-9-aaaaaaa": [CiToolError("503"), "sha256:latest"]},
@@ -1039,6 +1040,7 @@ class FindShippedCommitTests(unittest.TestCase):
                 0.0,
                 1.0,
                 1.0,
+                1.0,
                 AUDIT_TAG_WALK_DEADLINE - REGISTRY_RETRY_DELAY_SECONDS - 0.5,
                 AUDIT_TAG_WALK_DEADLINE - 0.5,
             ]
@@ -1050,7 +1052,6 @@ class FindShippedCommitTests(unittest.TestCase):
         )
         self.assertEqual(found, "aaaaaaa")
         self.assertEqual(len(inspected), 2)
-
 
     def test_a_retried_read_gets_only_the_time_left(self) -> None:
         # The first attempt of each read fails after 100 fake seconds, so the
