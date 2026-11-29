@@ -175,6 +175,17 @@ class RunCommandTests(unittest.TestCase):
             run_command([sys.executable, "-c", only_stdout])
         self.assertTrue(str(raised.exception).endswith("\nto-stdout"), str(raised.exception))
 
+    def test_uncaptured_output_returns_nothing_and_still_raises_on_failure(self) -> None:
+        # `cosign sign` runs with capture_output=False so its output reaches the
+        # job log. The wrapper must return "" rather than a captured stdout, and
+        # a failure must still raise and name the command.
+        self.assertEqual(
+            run_command([sys.executable, "-c", "print('to-the-log')"], capture_output=False), ""
+        )
+        with self.assertRaises(SigningError) as raised:
+            run_command([sys.executable, "-c", "import sys; sys.exit(4)"], capture_output=False)
+        self.assertTrue(str(raised.exception).startswith(f"Command failed: {sys.executable} -c"))
+
     def test_env_is_added_to_the_inherited_environment(self) -> None:
         # cosign needs PATH, HOME and the registry login from the job's own
         # environment as well as the key, so `env` extends os.environ, and wins
