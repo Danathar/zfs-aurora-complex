@@ -7,6 +7,8 @@ Goal: Make a test that could reach a real tool fail before the step runs, and ma
 
 tests/test_bash_launcher.py holds the launcher to this and fails when a test file starts bash any other way.
 
+The launcher passes nothing else through to `subprocess`: `executable=`, `shell=True` and `preexec_fn` are not parameters. A utility that cannot be found, or no bash on the machine, is an error and never a skipped step.
+
 `PATH` is built here and is not a parameter. A test that needs a real utility beyond PLAIN_TOOLS names it in `tools`; it cannot name a container or network tool, apart from `python3` for tests that run the repository's own Python (a test that stubs `python3` leaves it out and the stub wins).
 """
 
@@ -16,7 +18,6 @@ import os
 import shutil
 import subprocess
 import tempfile
-import unittest
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
@@ -125,8 +126,9 @@ def _link_tools(directory: Path, names: Iterable[str]) -> None:
         if link.is_symlink() or link.exists():
             continue
         found = shutil.which(name, path=HOST_TOOL_PATH)
-        if found:
-            link.symlink_to(found)
+        if not found:
+            raise LauncherRefusal(f"{name} is not in {HOST_TOOL_PATH}, and the step needs it")
+        link.symlink_to(found)
 
 
 def refuse_unless_stubbed(
@@ -187,7 +189,8 @@ def run_bash(
     options: Sequence[str] = (),
     cwd: Path | str | None = None,
     timeout: float = 60,
-    **run_kwargs,
+    input: str | bytes | None = None,
+    text: bool = True,
 ) -> subprocess.CompletedProcess:
     """
     Run bash with `args` and return the finished process.
@@ -201,15 +204,13 @@ def run_bash(
     to the fresh environment (it may replace `HOME` and `TMPDIR`, never `PATH`); `inherit`
     copies the named variables, such as the locale, from the test process.
 
-    Other keyword arguments go to `subprocess.run`. Output is captured as text and a non-zero
-    status does not raise, unless the caller says otherwise. `stdin` cannot be passed: it is
-    closed, or carries `input` when the caller gives some.
+    Nothing else reaches `subprocess.run`. Output is captured (as text unless `text` is false)
+    and a non-zero status does not raise. `stdin` is closed, or carries `input` when the caller
+    gives some. With no `cwd` the step starts in its temporary `HOME`.
     """
 
     if BASH is None:
-        raise unittest.SkipTest("bash is not installed")
-    if "stdin" in run_kwargs:
-        raise ValueError("the launcher closes stdin; pass `input` to give the step some")
+        raise LauncherRefusal("bash is not installed; this test cannot start a shell")
     environment_extra = dict(env or {})
     if "PATH" in environment_extra:
         raise ValueError("PATH is built by the launcher; name real utilities in `tools`")
@@ -250,14 +251,14 @@ def run_bash(
         working_directory = Path(cwd) if cwd is not None else home
         refuse_unless_stubbed(stub_directory, environment, working_directory, real=real)
 
-        kwargs = {"capture_output": True, "text": True, **run_kwargs}
-        if "input" not in kwargs:
-            kwargs["stdin"] = subprocess.DEVNULL
+        stdin = {"stdin": subprocess.DEVNULL} if input is None else {"input": input}
         return subprocess.run(
             [BASH, *BASH_FLAGS, *options, *args],
-            check=kwargs.pop("check", False),
+            capture_output=True,
+            text=text,
+            check=False,
             env=environment,
             cwd=working_directory,
             timeout=timeout,
-            **kwargs,
+            **stdin,
         )
