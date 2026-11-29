@@ -144,9 +144,12 @@ def _starts_with_shell(node: ast.AST) -> bool:
     if _is_env_word(words[0]):
         # `env bash`, `/usr/bin/env -i FOO=1 sh`: skip env's own options and assignments.
         for word in words[1:]:
-            if isinstance(word, ast.Constant) and isinstance(word.value, str):
-                if word.value.startswith("-") or "=" in word.value:
-                    continue
+            if (
+                isinstance(word, ast.Constant)
+                and isinstance(word.value, str)
+                and (word.value.startswith("-") or "=" in word.value)
+            ):
+                continue
             return _is_shell_word(word) or _is_shell_name(word)
         return False
     return _is_shell_word(words[0]) or _is_shell_name(words[0])
@@ -718,14 +721,18 @@ class ScannerTests(unittest.TestCase):
 
     def test_it_sees_a_shell_script_run_by_its_shebang(self) -> None:
         for source in (
-            "import subprocess\nSCRIPT = ROOT / 'hooks' / 'gate.sh'\n"
-            "subprocess.run([str(SCRIPT)], env=os.environ)",
+            (
+                "import subprocess\nSCRIPT = ROOT / 'hooks' / 'gate.sh'\n"
+                "subprocess.run([str(SCRIPT)], env=os.environ)"
+            ),
             'import subprocess\nsubprocess.run(["./gate.sh"])',
             'import subprocess\nsubprocess.run(["/repo/hooks/gate.sh", "--check"])',
             'import subprocess\nsubprocess.run([ROOT / "hooks" / "gate.sh", arg])',
             'import subprocess\nsubprocess.check_output([str(ROOT / "gate.sh")] + extra)',
-            'import subprocess\nHOOK = "hooks/gate.sh"\nSCRIPT = ROOT / HOOK\n'
-            "subprocess.run(args=[SCRIPT])",
+            (
+                'import subprocess\nHOOK = "hooks/gate.sh"\nSCRIPT = ROOT / HOOK\n'
+                "subprocess.run(args=[SCRIPT])"
+            ),
         ):
             with self.subTest(source=source):
                 self.assertIn("runs a repository shell script by its shebang", self.reasons(source))
@@ -796,8 +803,10 @@ class ScannerTests(unittest.TestCase):
             'import subprocess\nsubprocess.run(["env", "git", "status"])',
             'import subprocess\nsubprocess.run(["/usr/bin/env", "FOO=1", "git", "status"])',
             'import subprocess\nsubprocess.run(["/usr/bin/env"])',
-            'import subprocess\nSCRIPT = ROOT / "sign_image.py"\n'
-            'subprocess.run([sys.executable, "-I", str(SCRIPT)])',
+            (
+                'import subprocess\nSCRIPT = ROOT / "sign_image.py"\n'
+                'subprocess.run([sys.executable, "-I", str(SCRIPT)])'
+            ),
             'import subprocess\nsubprocess.run(["git", "hash-object", "gate.sh"])',
             'import os\nos.path.join("a", "b")\nos.environ.get("HOME")\nos.getcwd()',
             'import os\nos.walk(root)\nos.getpid()\nos.kill(1, 0)',

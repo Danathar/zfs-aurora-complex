@@ -229,8 +229,8 @@ def run_bash(
         stub_directory = Path(stub_dir) if stub_dir is not None else scratch / "stubs"
         stub_directory.mkdir(exist_ok=True)
 
-        for name, text in (stubs or {}).items():
-            write_stub(stub_directory, name, text)
+        for name, stub_text in (stubs or {}).items():
+            write_stub(stub_directory, name, stub_text)
         for tool in GUARDED_TOOLS:
             if tool in real:
                 continue
