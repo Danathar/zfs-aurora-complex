@@ -34,10 +34,11 @@ def build_badge_payload(
     A skipped run still reports conclusion "success", but it never touched OpenZFS or the
     kernel, so it must not overwrite a previously red badge with "in sync" -- that would hide
     a real, still-unfixed incompatibility behind a run that proved nothing. The failure branch
-    below does not need its own `build_ran` check: a classified failure payload can only exist
-    if the akmods build step actually ran, which the workflow always uploads the
-    `build-inputs-<run_id>` artifact for earlier in the same job, so `build_ran` is already
-    true whenever `failure_payload` is present.
+    below does not need its own `build_ran` check: it renders only an `upstream-compat`
+    payload, and one can only exist if the akmods build step actually ran, which the workflow
+    always uploads the `build-inputs-<run_id>` artifact for earlier in the same job, so
+    `build_ran` is already true whenever such a payload is present. A `zfs-metadata` payload
+    does exist with `build_ran` false, and is not rendered.
     """
     if conclusion == "success":
         if not build_ran:

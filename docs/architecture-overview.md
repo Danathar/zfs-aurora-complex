@@ -662,12 +662,16 @@ model and the cosign v3 compatibility flags.
    - no branch push publishes anything
 3. `test.yml`: Python unit tests for repository-owned CI helpers and image-build helpers
 4. `akmods-failure-triage.yml`: `workflow_run` visibility workflow that opens, updates, and closes sticky akmods failure issues, opens the informational "OpenZFS moved from X to Y" issue when a promoted build moved to a newer OpenZFS line (`zfs-line-notice`), and re-runs the pull request builds a cleared failure stopped
-   - failed shared-akmods builds upload `akmods-failure.json` before the job exits
+   - failed shared-akmods builds upload `akmods-failure.json` before the job exits;
+     so does a preflight gate that could not read an OpenZFS `META` file, which is
+     the one payload that exists without an akmods build having run
    - `upstream-compat` marks known ZFS/kernel compatibility failures; the build
      still fails and `latest` is not promoted
    - `transient-network` marks failures where a download mirror or network
      service was unreachable (DNS, connection refused, timeouts); it is not a
      compatibility problem, and the next green build closes the issue
+   - `zfs-metadata` marks a failed read of an OpenZFS `META` file while choosing
+     the release; the gate stays closed and the next run tries again
    - when OpenZFS configure metadata shows `ZFS_META_KVER_MAX` below the
      resolved base-image kernel, the job summary and sticky payload call out
      that this is an intentional fail-closed protection
