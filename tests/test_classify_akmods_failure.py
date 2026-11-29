@@ -33,6 +33,12 @@ from ci_tools.classify_akmods_failure import (
     zfs_meta_error_from_log,
     zfs_metadata_from_log,
 )
+from ci_tools.common import CiToolError
+from ci_tools.zfs_release import (
+    fetch_openzfs_meta,
+    resolve_linux_maximum,
+    resolve_linux_minimum,
+)
 
 
 def _parse_github_outputs(path: Path) -> dict[str, str]:
@@ -331,6 +337,26 @@ class ZfsMetaErrorTests(unittest.TestCase):
                 )
                 self.assertEqual(kind, FAILURE_KIND_ZFS_METADATA)
                 self.assertTrue(matched)
+
+    def test_the_pattern_matches_the_messages_the_real_failure_paths_raise(self) -> None:
+        # The strings above are copies. These are raised by `ci_tools/zfs_release.py`
+        # itself, so rewording a message there fails here instead of silencing detection.
+        with patch(
+            "ci_tools.zfs_release.urllib.request.urlopen", side_effect=OSError("name resolution")
+        ), self.assertRaises(CiToolError) as fetch_failure:
+            fetch_openzfs_meta("2.5.1")
+        with self.assertRaises(CiToolError) as maximum_failure:
+            resolve_linux_maximum("2.5.1", meta_fetcher=lambda _version: "Name: zfs\n")
+        with self.assertRaises(CiToolError) as minimum_failure:
+            resolve_linux_minimum("2.5.1", meta_fetcher=lambda _version: "Name: zfs\n")
+
+        for failure in (fetch_failure, maximum_failure, minimum_failure):
+            message = str(failure.exception)
+            with self.subTest(message=message):
+                kind, matched = classify_log_text(f"Resolving inputs\n{message}\n")
+                self.assertEqual(kind, FAILURE_KIND_ZFS_METADATA)
+                self.assertTrue(matched)
+                self.assertEqual(zfs_meta_error_from_log(f"x\n{message}\ny\n"), message)
 
     def test_a_failed_fetch_is_not_read_as_a_network_outage(self) -> None:
         # The fetch error quotes the transport's reason, which matches a network pattern.

@@ -249,13 +249,31 @@ Every file in `.github/workflows/` has an entry here.
 - **What they look like:** author `app/github-actions`, label `akmods-failure`, and
   a title that starts `Upstream ZFS/kernel incompatibility:`, `Transient network
   failure in akmods build:` or `Unclassified akmods build failure:`, followed by a
-  kernel release and an akmods commit.
+  kernel release and an akmods commit, or the title `OpenZFS release metadata could
+  not be read`, which names neither because no build had started.
 - **Means:** the shared ZFS module cache could not be built for that kernel.
   `Upstream ZFS/kernel incompatibility` means the log matched a known pattern, such
   as OpenZFS not yet supporting the kernel. `Transient network failure` means no
   compatibility pattern matched but the log shows a download mirror or network
   service was unreachable; re-run `build.yml`, and read the log if it fails the
-  same way again. `Unclassified` means no known pattern matched. That is not evidence it is upstream. Read the log.
+  same way again. `OpenZFS release metadata could not be read` means the preflight
+  gate could not fetch or parse an OpenZFS `META` file, so it could not tell whether
+  the kernel is supported and did not guess; no akmods build ran and the gate stays
+  closed. The next run tries again; read the log if it fails the same way.
+  `Unclassified` means no known pattern matched. That is not evidence it is upstream. Read the log.
+- **Re-running a failed run:** the failure artifact is named `akmods-failure-<run_id>`,
+  per run and not per attempt, and the triage workflow lists the artifacts of the run
+  without filtering by attempt and takes the first one named `akmods-failure-*`. So
+  after a re-run, if attempt 1 uploaded a payload and attempt 2 fails for another
+  reason, triage may read attempt 1's payload (for example a `zfs-metadata` issue for
+  a run whose last attempt failed elsewhere). Attempt 2's upload under the same name
+  may also be refused as a duplicate of attempt 1's; this is [unverified], not
+  observed here, and it applied to the akmods payload before the `zfs-metadata` kind
+  existed. If the issue's kind does not match the failing step of the latest attempt,
+  trust the attempt's log. Prefer starting a new run (`workflow_dispatch`) over
+  re-running one that already uploaded a payload. The artifact is not named per
+  attempt because the triage workflow and `auto-issues.yml` both match the
+  `akmods-failure-` prefix and a rename changes what they read.
 - **First:** open the failing run linked in the issue body and read the matched
   patterns and the failing step. Then follow
   [`upstream-change-response.md`](./upstream-change-response.md). The correct
@@ -312,8 +330,10 @@ Every file in `.github/workflows/` has an entry here.
   line than the `:latest` before it. The notice text (`ci_tools/zfs_line_notice.py`)
   names the cause it can tell: the build moved on its own, because only that line
   supports the newest upstream kernel (`ci_tools/zfs_release.py`), or a change to
-  the configured line was merged, or the build replayed a lock file that pinned
-  an OpenZFS version. It asks for nothing; do not close it with a
+  the configured line was merged, the build replayed a lock file that pinned
+  an OpenZFS version, or the build replayed a lock file that names no OpenZFS
+  version, so the version was chosen as usual and not taken from the lock. It asks
+  for nothing; do not close it with a
   change. Never run or suggest `zpool upgrade` in response: that ends rollback,
   and it is the owner's call.
 - **Conflicts with `main`:** `renovate.json` sets `rebaseWhen` to `conflicted`, so

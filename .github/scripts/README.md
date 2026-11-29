@@ -40,7 +40,8 @@ script runs in a job that holds the signing key (issue #177).
 ### Akmods Failure Classification
 
 `classify-akmods-failure` reads `artifacts/akmods-build.log` after the shared
-ZFS akmods build fails. It writes `artifacts/akmods-failure.json` for the
+ZFS akmods build fails, or `artifacts/zfs-selection.log` after the preflight
+gate fails (the kind is then limited to `zfs-metadata`). It writes `artifacts/akmods-failure.json` for the
 sticky-issue workflow and appends a short GitHub step summary when
 `GITHUB_STEP_SUMMARY` is available.
 
@@ -51,6 +52,10 @@ The classifier is intentionally small and fail-closed:
 - `transient-network` means no compatibility pattern matched, but the log shows
   a download mirror or network service was unreachable (curl/DNS/connection
   errors). Re-run the build; if it fails the same way again, read the log.
+- `zfs-metadata` means an OpenZFS `META` file could not be fetched or read while
+  choosing the OpenZFS release, so the run could not tell whether the kernel is
+  supported. No akmods build ran (`build_ran` is false). The gate stays red and
+  closed, and the next run tries again.
 - `unknown` means the log did not match a known compatibility pattern and needs
   manual investigation.
 
