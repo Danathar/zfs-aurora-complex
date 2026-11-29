@@ -553,7 +553,7 @@ class PackageRuleTests(unittest.TestCase):
         matching = [
             rule
             for rule in self.rules
-            if {"pin", "pinDigest"} <= set(rule.get("matchUpdateTypes", []))
+            if {"pin", "pinDigest"} <= set(rule.get("matchUpdateTypes", [])) and "automerge" in rule
         ]
         self.assertEqual(len(matching), 1, "no single rule covers both pin and pinDigest")
         self.assertIs(matching[0]["automerge"], True)
@@ -589,6 +589,90 @@ class PackageRuleTests(unittest.TestCase):
         self.assertEqual(len(matching), 1)
         self.assertIn("automerge", matching[0])
         self.assertIs(matching[0]["automerge"], False)
+
+    def test_every_rule_that_turns_automerge_off_also_holds_the_pr(self) -> None:
+        """`automerge: false` only governs Renovate; the hive's own merge path never reads it.
+
+        The hive merges a green Renovate PR itself unless the PR carries a hold label, and
+        `hold` is the one it never merges and never removes. A rule that stops Renovate
+        without also setting that label leaves the hive free to merge what the rule meant to
+        keep for the owner.
+        """
+        off = [rule for rule in self.rules if rule.get("automerge") is False]
+        self.assertEqual(
+            {tuple(rule["matchPackageNames"]) for rule in off},
+            {("openzfs/zfs",), ("sigstore/cosign",)},
+        )
+        for rule in off:
+            with self.subTest(rule=rule["description"][:60]):
+                self.assertEqual(rule.get("labels"), ["hold"])
+                self.assertIn("hold", rule["description"])
+
+    def test_openzfs_and_cosign_prs_carry_hold_and_never_hive_review(self) -> None:
+        """Every update type, major included: only the owner lifts the hold."""
+        dependencies = [
+            dep
+            for dep in UNGROUPED_DEPENDENCIES
+            if dep["packageName"] in {"openzfs/zfs", "sigstore/cosign"}
+        ]
+        self.assertEqual(len(dependencies), 2)
+        for dependency in dependencies:
+            for update_type in ("major", "minor", "patch", "digest", "pin", "pinDigest"):
+                with self.subTest(dependency=dependency["packageName"], update_type=update_type):
+                    settings = resolve_package_rules(
+                        self.rules, {**dependency, "updateType": update_type}
+                    )
+                    self.assertEqual(settings.get("labels"), ["hold"])
+
+    def test_routine_updates_carry_hive_review(self) -> None:
+        """The hive's opt-in label, so it merges a green routine update right away."""
+        every = (
+            *WEEKLY_DEPENDENCIES,
+            *DEVCONTAINER_DEPENDENCIES,
+            *(dep for dep in UNGROUPED_DEPENDENCIES if dep["updateType"] != "major"),
+        )
+        held = {"openzfs/zfs", "sigstore/cosign"}
+        checked = 0
+        for dependency in every:
+            if dependency["packageName"] in held:
+                continue
+            for update_type in ("minor", "patch", "digest", "pin", "pinDigest"):
+                with self.subTest(dependency=dependency["packageName"], update_type=update_type):
+                    settings = resolve_package_rules(
+                        self.rules, {**dependency, "updateType": update_type}
+                    )
+                    self.assertEqual(settings.get("labels"), ["hive-review"])
+                    checked += 1
+        self.assertGreater(checked, 0)
+
+    def test_a_major_update_never_carries_hive_review(self) -> None:
+        for dependency in (*WEEKLY_DEPENDENCIES, *DEVCONTAINER_DEPENDENCIES, *UNGROUPED_DEPENDENCIES):
+            major = {**dependency, "updateType": "major"}
+            with self.subTest(dependency=dependency["packageName"]):
+                labels = resolve_package_rules(self.rules, major).get("labels") or []
+                self.assertNotIn("hive-review", labels)
+
+    def test_labels_are_set_only_by_the_routine_rule_and_the_two_hold_rules(self) -> None:
+        """`labels` replaces, so the routine rule must come first for `hold` to win."""
+        labelled = [(index, rule) for index, rule in enumerate(self.rules) if "labels" in rule]
+        self.assertNotIn("labels", self.config)
+        self.assertNotIn("addLabels", self.config)
+        self.assertEqual(
+            [rule["labels"] for _, rule in labelled], [["hive-review"], ["hold"], ["hold"]]
+        )
+        routine = labelled[0][1]
+        self.assertEqual(
+            set(routine), {"description", "labels", "matchUpdateTypes"}, "no narrowing key"
+        )
+        self.assertEqual(
+            set(routine["matchUpdateTypes"]), {"minor", "patch", "digest", "pin", "pinDigest"}
+        )
+        self.assertEqual(
+            [rule.get("matchPackageNames") for _, rule in labelled[1:]],
+            [["openzfs/zfs"], ["sigstore/cosign"]],
+        )
+        for rule in self.rules:
+            self.assertNotIn("addLabels", rule, "addLabels would stack a label onto hold")
 
     def test_both_kinds_of_devcontainer_digest_update_move_in_one_pr(self) -> None:
         """Two managers update the two copies; only a shared group puts them in one PR.
