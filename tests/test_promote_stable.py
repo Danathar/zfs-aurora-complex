@@ -447,6 +447,13 @@ class ListRepositoryTagsTests(unittest.TestCase):
         self.assertEqual(command[-1], "docker://ghcr.io/o/i")
         self.assertNotIn("actor:token", " ".join(command))
 
+    def test_listing_is_given_the_timeout_it_is_asked_for(self) -> None:
+        with patch(
+            "ci_tools.promote_stable.run_json_cmd", return_value={"Tags": ["latest"]}
+        ) as run_json_cmd:
+            list_repository_tags("docker://ghcr.io/o/i", creds=None, timeout=15.0)
+        self.assertEqual(run_json_cmd.call_args.kwargs["timeout"], 15.0)
+
     def test_missing_tag_list_fails_closed(self) -> None:
         with (
             patch("ci_tools.promote_stable.run_json_cmd", return_value={"Repository": "x"}),

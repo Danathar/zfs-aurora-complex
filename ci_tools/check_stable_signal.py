@@ -74,18 +74,25 @@ COMPARE_FILES_CAP = 300
 # cancelled between the two copies or `:latest` was moved by hand.
 MAX_AUDIT_TAGS_INSPECTED = 10
 # Seconds the audit-tag walk, tag listing included, may spend before it gives
-# up and reports the shipped commit as unknown, which builds. Each registry
-# call is bounded by `REGISTRY_METADATA_TIMEOUT` (120s), so ten slow inspects
-# alone could outlast the preflight job's `timeout-minutes: 10` and fail the
-# run instead. The deadline is checked before each inspect, and each inspect
-# is given only the time left (at most 120s), so the walk ends by the deadline.
-# The walk is not the whole gate. Before it come the stable-signal and
-# `:latest` inspects (up to 120s each) and the OpenZFS lookups in
-# `select_zfs_version` (the release list, up to five 30s pages, and one 30s
-# `META` read per release it checks); after it comes the 30s compare. A
+# up and reports the shipped commit as unknown, which builds. Every read in the
+# walk, the listing and each inspect, is given only the time left before this
+# deadline (at most `REGISTRY_METADATA_TIMEOUT`, 120s), and that time is worked
+# out again for each retry, so retries cannot stretch the walk past it: no
+# retry starts when its delay would reach the deadline. The walk is not the
+# whole gate, and its share has to leave room for the rest inside the preflight
+# job's `timeout-minutes: 10` (600s). Worst case, with every read as slow as it
+# is allowed to be:
+#   stable-signal inspect          120s (not retried)
+#   `:latest` inspect              120s (not retried)
+#   OpenZFS release list           150s (five pages, 30s each)
+#   audit-tag walk                 120s (this deadline, retries included)
+#   compare API                     30s
+#   total                          540s
+# That leaves 60s of the 600s for the 30s `META` reads `select_zfs_version`
+# makes, one for the floor release and one per newer line it has to check. A
 # healthy run takes seconds; only a registry and an API that are both slow at
 # every step approach the job limit.
-AUDIT_TAG_WALK_DEADLINE = 180.0
+AUDIT_TAG_WALK_DEADLINE = 120.0
 
 
 @dataclass(frozen=True)
@@ -221,20 +228,28 @@ def find_shipped_commit(*, image_org: str, image_name: str, latest_digest: str, 
     from upstream Aurora and names Aurora's commit, not this repository's.
 
     Tags are inspected from the highest run number down, and the first one
-    whose digest is `:latest`'s wins. Each inspect gets only the time left
-    before the deadline, never more than `REGISTRY_METADATA_TIMEOUT`, and each
-    read, the listing included, is retried up to `REGISTRY_RETRY_ATTEMPTS`
-    times. Any registry error that survives those attempts, or running past
-    `AUDIT_TAG_WALK_DEADLINE`, returns "", which the caller turns into a build:
-    not knowing what shipped is never read as "everything shipped".
+    whose digest is `:latest`'s wins. Each read, the listing included, gets
+    only the time left before the deadline, never more than
+    `REGISTRY_METADATA_TIMEOUT`, and is retried up to
+    `REGISTRY_RETRY_ATTEMPTS` times. Any registry error that survives those
+    attempts, or running past `AUDIT_TAG_WALK_DEADLINE`, returns "", which the
+    caller turns into a build: not knowing what shipped is never read as
+    "everything shipped".
     """
     if not latest_digest:
         return ""
     repository_ref = f"docker://ghcr.io/{image_org}/{image_name}"
     deadline = time.monotonic() + AUDIT_TAG_WALK_DEADLINE
     try:
+        # Worked out per attempt, like the inspect below, so a retried listing
+        # gets only the time left and not a fresh `REGISTRY_METADATA_TIMEOUT`.
         tags = _read_with_retries(
-            lambda: list_repository_tags(repository_ref, creds=creds), deadline=deadline
+            lambda: list_repository_tags(
+                repository_ref,
+                creds=creds,
+                timeout=min(REGISTRY_METADATA_TIMEOUT, deadline - time.monotonic()),
+            ),
+            deadline=deadline,
         )
         audit_tags = sorted(
             (tag for tag in tags if STABLE_RE.match(tag)),
