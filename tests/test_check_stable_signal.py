@@ -20,6 +20,7 @@ import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from ci_tools import zfs_release
 from ci_tools.check_stable_signal import (
     AUDIT_TAG_WALK_DEADLINE,
     COMPARE_FILES_CAP,
@@ -44,7 +45,6 @@ from ci_tools.common import (
     REGISTRY_RETRY_DELAY_SECONDS,
     CiToolError,
 )
-from ci_tools import zfs_release
 from ci_tools.zfs_release import select_zfs_version
 from tests.test_common import parse_github_file
 
