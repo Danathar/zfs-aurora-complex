@@ -479,13 +479,30 @@ def load_ledger(path: Path) -> set[tuple[str, str, str]]:
     return {(entry["module"], entry["operator"], entry["line"]) for entry in data["accepted"]}
 
 
+def never_killed(result: dict | None) -> bool:
+    """Whether a `cosmic-ray dump` result leaves its mutant unprotected.
+
+    A mutant the tests survived is, and so is one no test result exists for:
+    not run, a worker that raised or died (cosmic-ray 8.7's ExceptionReplacer
+    raises on a dotted name such as `http.client.HTTPException`), or a test
+    command that could not start. Counting only "survived" would pass those
+    silently, since nothing ever checked them. Skipped mutants were filtered
+    out on purpose and a killed one was noticed.
+    """
+    if result is None:
+        return True
+    if result["worker_outcome"] == "skipped":
+        return False
+    return result["worker_outcome"] != "normal" or result["test_outcome"] != "killed"
+
+
 def survivors(dump: str, root: Path) -> list[dict]:
-    """Each surviving mutant in `cosmic-ray dump` output, keyed for the ledger."""
+    """Each mutant in `cosmic-ray dump` output no test killed, keyed for the ledger."""
     found = []
     sources = {}
     for row in dump.splitlines():
         item, result = json.loads(row)
-        if not result or result["test_outcome"] != "survived":
+        if not never_killed(result):
             continue
         for mutation in item["mutations"]:
             module = mutation["module_path"]
