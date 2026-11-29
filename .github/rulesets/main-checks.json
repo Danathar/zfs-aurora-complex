@@ -19,6 +19,10 @@
           {
             "context": "Python Unit Tests",
             "integration_id": 15368
+          },
+          {
+            "context": "Mutation check (advisory)",
+            "integration_id": 15368
           }
         ]
       }
