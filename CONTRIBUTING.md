@@ -69,33 +69,52 @@ number, because the code it exercises runs in a child process.
 No test may start a real container or network tool, a shell, or a repository
 script. [`tests/subprocess_guard.py`](./tests/subprocess_guard.py) enforces that
 while the tests run. It installs an audit hook before any test module is
-imported, from `tests/conftest.py` under `pytest` and `tests/run_tests.py`, and
-from `tests/test_00_subprocess_guard.py` under `python3 -m unittest discover -s
-tests` (discover imports modules in name order, so that file's name must stay
-first). `tests/test_00_subprocess_guard.py` also checks that the hook is on
-under each runner.
+imported: from `tests/conftest.py` under `pytest` and `tests/run_tests.py`
+(which refuses `--noconftest`, since that skips the file), and from
+`tests/_guard/__init__.py` under `python3 -m unittest discover -s tests`
+(discover imports packages in sorted order, and `_guard` sorts before every
+other entry, `e2e` included). Importing `tests/e2e/` installs it too.
+`tests/test_00_subprocess_guard.py` records, when it is imported, whether the
+hook was already on, so it fails if neither file ran, and it checks that the
+hook is on under each runner. Start the suite in one of those ways: a run that
+skips all three files, such as `python3 -m unittest tests.test_cli` or
+`unittest discover -s tests/<subdirectory>`, is not guarded, and the
+pytest-less fallback in `tests/run_tests.py` runs only the whole `tests/`
+directory for that reason.
 
 - **What it guarantees.** Every `subprocess.Popen`, `os.system`, `os.exec*`,
   `os.posix_spawn*` and `os.spawn*` in the test process is checked before
-  anything runs, however the test is written. The program that would start is
-  worked out from `executable=` or `argv[0]`, looking through `env`, `timeout`,
-  `nice`, `stdbuf`, `nohup`, `sudo`, `ionice` and `setsid`, and a bare name is
-  resolved against the PATH the child would get. A name in `GUARDED_TOOLS`
-  (`tests/bash_launcher.py`) is refused unless it resolves inside a stub
-  directory the launcher made, so an absolute path to the real tool is refused
-  too. A shell is refused, and so are `shell=True`, `os.system` and
+  anything runs, however the test process starts it. The program that would
+  start is worked out from `executable=` or `argv[0]`, looking through `env`,
+  `timeout`, `nice`, `stdbuf`, `nohup`, `sudo`, `ionice` and `setsid`
+  (including `env -i`, `env -u PATH` and `env -C`), and a bare name is resolved
+  against the PATH and working directory the child would get. A wrapper given
+  an option the hook cannot read, or a chain of wrappers deeper than it
+  follows, is refused. A name in `GUARDED_TOOLS` (`tests/bash_launcher.py`) is
+  refused unless the file it resolves to, through symlinks, is inside a stub
+  directory the launcher made, so an absolute path to the real tool, a symlink
+  to it in a stub directory, and a tool the hook cannot find at all are refused
+  too. A program that starts others in a way the hook does not read (`xargs`,
+  `flock`, `unshare`, `busybox`, `su`, `pkexec`, `host-spawn`,
+  `flatpak-spawn`, `distrobox-host-exec` and the rest of `OPAQUE_STARTERS`) is
+  refused. A shell is refused, and so are `shell=True`, `os.system` and
   `subprocess.getoutput`, which start `/bin/sh`. A repository script started by
   its path is refused. `sys.executable` is allowed only when no real guarded
-  tool is on the PATH the child gets. The refusal names the test.
-  `tests/bash_launcher.py` marks its own starts, which are the only way a test
-  starts bash. The process's own PATH also begins with a directory of refusing
-  stubs, so a tool called by bare name from code a test forgot to mock reaches a
-  stub and not the real one.
+  tool is on the PATH the child gets. The refusal names the test, and it is a
+  `BaseException`, so code under test that catches `Exception` cannot swallow
+  it. `tests/bash_launcher.py` marks the one bash it starts, which is the only
+  way a test starts bash, and no other file may use that mark. The process's
+  own PATH also begins with a directory of refusing stubs, so a tool called by
+  bare name from code a test forgot to mock reaches a stub and not the real
+  one.
 - **What it does not.** A process started without Python's own start functions
-  (a C extension that forks and executes by itself) is not seen, and a program
-  that is neither guarded nor a shell (`git`, `jq`, `node`) runs normally.
-  In-process library calls need no cover: none of the guarded tools runs in the
-  test process.
+  (a C extension that forks and executes by itself) is not seen. A child Python
+  (`sys.executable -c ...`) runs without the hook: only the PATH it gets is
+  checked. On Linux `os.spawn*` forks first, so its refusal happens in the
+  forked child, which exits with status 127, rather than as an error in the
+  test. A program that is neither guarded nor a shell (`git`, `jq`, `node`)
+  runs normally. In-process library calls need no cover: none of the guarded
+  tools runs in the test process.
 
 The static scan in `tests/test_bash_launcher.py` stays because it points at the
 offending line when you lint, but it cannot be complete. The hook is the

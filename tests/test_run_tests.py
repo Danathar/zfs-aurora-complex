@@ -435,6 +435,22 @@ class RunnerRefusalTests(unittest.TestCase):
             with self.subTest(option=option):
                 self.assertIn(option, registered)
 
+    def test_the_option_that_skips_conftest_is_refused(self) -> None:
+        # tests/conftest.py installs the runtime process guard under pytest.
+        # `--noconftest` skips it, and every test would then run with nothing
+        # between it and a real `buildah`, `podman` or shell.
+        self.assertEqual(set(run_tests.REFUSED_GUARD_OPTIONS), {"--noconftest"})
+        self.assertNotIn("--noconftest", run_tests.FORWARDED)
+        for arguments in (
+            ["--noconftest", "tests/test_ok.py"],
+            ["tests", "--noconftest"],
+        ):
+            with self.subTest(arguments=arguments):
+                self.run_pytest.reset_mock()
+                self.assertEqual(run_tests.main(arguments), 2)
+                self.run_pytest.assert_not_called()
+        self.assertIn("process guard", run_tests.refusal_message("--noconftest"))
+
     def test_a_dotted_coverage_source_is_refused(self) -> None:
         # coverage reads a `--cov` value that is not a directory as a package
         # name and resolves it with importlib.util.find_spec, which imports
@@ -478,6 +494,7 @@ class RunnerRefusalTests(unittest.TestCase):
             set(run_tests.REFUSED_WRITE_OPTIONS),
             set(run_tests.REFUSED_DEBUGGER_OPTIONS),
             set(run_tests.REFUSED_SEND_OPTIONS),
+            set(run_tests.REFUSED_GUARD_OPTIONS),
         )
         for index, first in enumerate(lists):
             for second in lists[index + 1 :]:
@@ -615,6 +632,15 @@ class UnittestFallbackTests(unittest.TestCase):
 
     def test_a_whole_directory_falls_back(self) -> None:
         self.assertEqual(run_tests.main(["tests"]), 0)
+
+    def test_it_refuses_a_subdirectory_of_tests(self) -> None:
+        # `unittest discover` started below tests/ never imports tests/_guard/,
+        # which installs the runtime process guard, so it would run unguarded.
+        (self.repo / "tests" / "sub").mkdir()
+        (self.repo / "tests" / "sub" / "__init__.py").write_text("")
+        (self.repo / "tests" / "sub" / "test_sub.py").write_text(CASE % "Sub")
+        git(self.repo, "add", "tests/sub")
+        self.assertEqual(run_tests.main(["tests/sub"]), 2)
 
 
 if __name__ == "__main__":

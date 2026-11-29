@@ -1,9 +1,9 @@
 """
 Script: tests/test_00_subprocess_guard.py
-What: Installs tests/subprocess_guard.py under `unittest discover` and proves the runtime guard is active and refuses what it promises to.
-Doing: Installs the guard when this module is imported, then checks that the hook is installed, that a real `subprocess.run(["buildah", "--version"])` is refused before anything runs, and that the other ways of starting a shell or a real tool are refused too (a shell given as a plain string, `executable=`, an aliased import, `timeout 5 bash`, `subprocess.getoutput`, `os.system`, a repository script started by its path, an absolute path to a guarded tool). It runs this file again in a child under `python3 -I -m unittest discover -s tests` and under `python3 tests/run_tests.py` to show the hook is on under each runner.
-Why: `unittest discover` never reads tests/conftest.py, so nothing installs the hook there unless a test module does. It imports modules in name order and runs none until all are imported, so the first name in the directory installs it before any other module is imported. A guard that nothing shows to be active is a guard that a refactor can switch off without a test noticing.
-Goal: Fail when the hook is not installed under pytest, `run_tests.py` or `unittest discover`, or when any way of starting a shell, a real container tool or a repository script gets through it.
+What: Proves the runtime guard in tests/subprocess_guard.py was installed before any test module was imported, and that it refuses what it promises to.
+Doing: Records, when this module is imported and before it imports the guard itself, whether the guard was already installed (by tests/conftest.py under pytest, by tests/_guard/__init__.py under `unittest discover`). Then checks that a real `subprocess.run(["buildah", "--version"])` is refused before anything runs, that the other ways of starting a shell or a real tool are refused too (a shell given as a plain string, `executable=`, an aliased import, `timeout 5 bash`, `env -i`, `env -C`, a chain of wrappers, `subprocess.getoutput`, `os.system`, a repository script started by its path, an absolute path to a guarded tool, a symlinked stub), that each watched audit event reaches the hook, and that the refusal is not an `Exception`. It runs this file again in a child under `python3 -I -m unittest discover -s tests` and under `python3 tests/run_tests.py` to show the hook is on under each runner.
+Why: This module used to install the guard itself, so "the hook is active" passed even with tests/conftest.py deleted. A guard that nothing shows to be active is a guard that a refactor can switch off without a test noticing.
+Goal: Fail when the hook is not installed before the first test module under pytest, `run_tests.py` or `unittest discover`, or when any way of starting a shell, a real container tool or a repository script gets through it.
 
 The shapes that the static scan in tests/test_bash_launcher.py flags (a shell in a list literal, `shell=True`, a direct `subprocess.getoutput` call) are spelled here so the scan does not see them. That is the point of the hook: it does not depend on how the test is written.
 
@@ -12,7 +12,6 @@ Standard library only.
 
 from __future__ import annotations
 
-import contextlib
 import importlib
 import importlib.util
 import os
@@ -22,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 from subprocess import run as start
 
@@ -32,17 +32,27 @@ THIS_FILE = "test_00_subprocess_guard.py"
 # Set in the child runs below, so a child does not start children of its own.
 CHILD_MARKER = "SUBPROCESS_GUARD_CHILD"
 
+# Read now, at import, and before this module imports the guard: what matters is that the guard
+# was installed before the first test module was imported, and a test that ran later could not
+# tell. tests/conftest.py and tests/_guard/__init__.py both register it under this name.
+GUARD_AT_IMPORT = sys.modules.get("tests.subprocess_guard")
+INSTALLED_AT_IMPORT = GUARD_AT_IMPORT is not None and GUARD_AT_IMPORT.is_installed()
 
-def _install():
-    if str(REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(REPO_ROOT))
-    from tests import subprocess_guard as module
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-    module.install()
-    return module
+from tests import subprocess_guard as guard  # noqa: E402
 
-
-guard = _install()
+# Each watched event, shaped as CPython raises it, starting a shell. Raised by hand with
+# `sys.audit`, so nothing starts even if the hook were missing.
+SHELL_PATH = "/bin/sh"
+AUDIT_EVENTS = {
+    "subprocess.Popen": (SHELL_PATH, [SHELL_PATH], None, None),
+    "os.system": (b"true",),
+    "os.exec": (SHELL_PATH, [SHELL_PATH], None),
+    "os.posix_spawn": (SHELL_PATH, [SHELL_PATH], {}),
+    "os.spawn": (0, SHELL_PATH, [SHELL_PATH], None),
+}
 
 
 def popen_event(command: str, env: dict[str, str] | None = None, cwd: str | None = None):
@@ -53,6 +63,14 @@ def popen_event(command: str, env: dict[str, str] | None = None, cwd: str | None
 
 
 class HookIsActiveTests(unittest.TestCase):
+    def test_the_guard_was_installed_before_this_module_was_imported(self) -> None:
+        self.assertTrue(
+            INSTALLED_AT_IMPORT,
+            "tests.subprocess_guard was not installed before the first test module: tests/conftest.py "
+            "(pytest) or tests/_guard/__init__.py (unittest discover) did not run",
+        )
+        self.assertIs(GUARD_AT_IMPORT, guard)
+
     def test_the_hook_is_installed_and_this_process_path_starts_with_refusing_stubs(self) -> None:
         self.assertTrue(guard.is_installed())
         directory = guard.process_stub_directory()
@@ -66,11 +84,60 @@ class HookIsActiveTests(unittest.TestCase):
                 self.assertTrue(os.access(os.path.join(directory, tool), os.X_OK))
 
     def test_a_refusing_stub_fails_loudly_when_it_is_reached(self) -> None:
+        # Started from inside the launcher's bash, which the hook does not see, as code a test
+        # forgot to mock would reach it from a child.
+        bash_launcher = importlib.import_module("tests.bash_launcher")
+        if bash_launcher.BASH is None:
+            self.skipTest("bash is not installed")
         stub = Path(guard.process_stub_directory()) / "buildah"
-        with guard.launcher_call():
-            completed = subprocess.run([str(stub)], capture_output=True, text=True, check=False)
+        completed = bash_launcher.run_bash(["-c", shlex.quote(str(stub))])
         self.assertEqual(completed.returncode, guard.STUB_EXIT_STATUS)
         self.assertIn("a test reached the real buildah", completed.stderr)
+
+    def test_each_watched_audit_event_reaches_the_hook(self) -> None:
+        self.assertEqual(set(AUDIT_EVENTS), set(guard.WATCHED_EVENTS))
+        for event, args in AUDIT_EVENTS.items():
+            with self.subTest(event=event), self.assertRaises(guard.SubprocessRefused):
+                sys.audit(event, *args)
+
+    def test_a_refusal_is_not_an_exception_code_under_test_can_swallow(self) -> None:
+        self.assertTrue(issubclass(guard.SubprocessRefused, BaseException))
+        self.assertFalse(issubclass(guard.SubprocessRefused, Exception))
+        swallowed = []
+        with self.assertRaises(guard.SubprocessRefused):
+            try:
+                subprocess.run(["buildah", "images"], capture_output=True, check=False)
+            except Exception as error:  # noqa: BLE001 - what careless code under test does
+                swallowed.append(error)
+        self.assertEqual(swallowed, [])
+
+    def test_env_dash_i_and_env_dash_u_path_do_not_hide_the_real_buildah(self) -> None:
+        # With no PATH, `env` uses the C library's default path and finds /usr/bin/buildah.
+        for argv in (
+            ["env", "-i", "buildah", "images"],
+            ["env", "-u", "PATH", "buildah", "images"],
+        ):
+            with self.subTest(argv=argv):
+                with self.assertRaises(guard.SubprocessRefused) as raised:
+                    subprocess.run(argv, capture_output=True, check=False)
+                self.assertIn("buildah is a container or network tool", str(raised.exception))
+
+    def test_env_dash_c_does_not_hide_the_real_buildah(self) -> None:
+        for argv in (
+            ["env", "-C", "/usr/bin", "./buildah", "images"],
+            ["env", "--chdir=/usr/bin", "./buildah", "images"],
+        ):
+            with self.subTest(argv=argv):
+                with self.assertRaises(guard.SubprocessRefused) as raised:
+                    subprocess.run(argv, capture_output=True, check=False)
+                self.assertIn("buildah is a container or network tool", str(raised.exception))
+
+    def test_a_chain_of_wrappers_deeper_than_the_guard_reads_is_refused(self) -> None:
+        with self.assertRaises(guard.SubprocessRefused) as raised:
+            subprocess.run(
+                ["env"] * 17 + ["/usr/bin/buildah", "images"], capture_output=True, check=False
+            )
+        self.assertIn("wrappers deep", str(raised.exception))
 
     def test_a_real_buildah_call_is_refused_before_anything_runs(self) -> None:
         with self.assertRaises(guard.SubprocessRefused) as raised:
@@ -119,12 +186,6 @@ class HookIsActiveTests(unittest.TestCase):
         self.assertIn("a script whose shebang starts bash", message)
         self.assertIn(script.name, message)
 
-    def test_a_refusal_ends_with_the_block_that_marked_the_launcher_call(self) -> None:
-        with contextlib.suppress(RuntimeError), guard.launcher_call():
-            raise RuntimeError("a launcher call that failed")
-        with self.assertRaises(guard.SubprocessRefused) as raised:
-            subprocess.run(["podman", "ps"], capture_output=True, check=False)
-        self.assertIn("podman is a container or network tool", str(raised.exception))
 
     def test_programs_that_are_not_guarded_still_run(self) -> None:
         if shutil.which("git") is None:
@@ -147,6 +208,33 @@ class LauncherStartsAreAllowedTests(unittest.TestCase):
         with self.assertRaises(guard.SubprocessRefused) as raised:
             subprocess.run(shlex.split("bash -c harmless"), capture_output=True, check=False)
         self.assertIn("'bash' is a shell", str(raised.exception))
+
+    def test_the_launchers_mark_lets_only_its_own_bash_start(self) -> None:
+        # The launcher's mark is set while its fake `subprocess.run` below is called, so these
+        # questions are asked from inside it. The mark must allow BASH and change nothing else.
+        bash_launcher = importlib.import_module("tests.bash_launcher")
+        if bash_launcher.BASH is None:
+            self.skipTest("bash is not installed")
+        bash = bash_launcher.BASH
+        answers: dict[str, str | None] = {}
+
+        def fake_run(command, **kwargs):
+            if "probe" in command:
+                stub_dir = kwargs["env"]["PATH"].split(":")[0]
+                names = command[command.index("probe") + 1 :]
+                listing = "".join(f"{stub_dir}/{name}\n" for name in names)
+                return subprocess.CompletedProcess(command, 0, stdout=listing, stderr="")
+            answers["bash"] = guard.refusal(*popen_event(shlex.quote(bash)))
+            answers["zsh"] = guard.refusal(*popen_event("zsh -c harmless"))
+            answers["podman"] = guard.refusal(*popen_event("podman ps"))
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+        with unittest.mock.patch.object(bash_launcher.subprocess, "run", side_effect=fake_run):
+            bash_launcher.run_bash(["-c", "true"])
+        self.assertIsNone(answers["bash"])
+        self.assertIn("is a shell", answers["zsh"])
+        self.assertIn("podman is a container or network tool", answers["podman"])
+        self.assertIn("is a shell", guard.refusal(*popen_event(shlex.quote(bash))))
 
 
 class RefusalShapeTests(unittest.TestCase):
@@ -171,6 +259,12 @@ class RefusalShapeTests(unittest.TestCase):
             "timeout --signal=KILL 5 dash",
             "env nice timeout 5 zsh",
             "/usr/bin/env bash",
+            "env -iv bash",
+            "env --ignore-environment -- bash",
+            "env -u HOME bash",
+            "setsid -w bash",
+            "ionice -t bash",
+            "nice -5 bash",
         ):
             with self.subTest(command=command):
                 reason = guard.refusal(*popen_event(command))
@@ -210,9 +304,88 @@ class RefusalShapeTests(unittest.TestCase):
             reason = guard.refusal(*popen_event("podman ps", env={"PATH": raw}))
             self.assertIn("podman is a container or network tool", reason)
 
-    def test_a_guarded_tool_the_child_cannot_find_is_left_to_fail_on_its_own(self) -> None:
+    def test_a_guarded_tool_the_child_cannot_find_is_refused_not_waved_through(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
-            self.assertIsNone(guard.refusal(*popen_event("podman ps", env={"PATH": raw})))
+            reason = guard.refusal(*popen_event("podman ps", env={"PATH": raw}))
+            self.assertIsNotNone(reason)
+            self.assertIn("podman is a container or network tool", reason)
+            self.assertIn("resolves to nothing", reason)
+
+    def test_env_without_a_path_searches_the_default_path_directory_by_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            real = Path(raw) / "harmless-tool"
+            real.write_text("not a script\n", encoding="utf-8")
+            real.chmod(0o755)
+            alias = Path(raw) / "buildah"
+            alias.symlink_to(real)
+            for command in ("env -i buildah images", "env -u PATH buildah images", "env - buildah"):
+                with self.subTest(command=command), unittest.mock.patch.object(
+                    guard.os, "defpath", f"/nonexistent{os.pathsep}{raw}"
+                ):
+                    reason = guard.refusal(*popen_event(command))
+                    self.assertIn(f"resolves to {os.path.realpath(real)}", reason)
+
+    def test_env_dash_c_moves_where_a_relative_name_is_found(self) -> None:
+        with tempfile.TemporaryDirectory() as raw, tempfile.TemporaryDirectory() as elsewhere:
+            real = Path(raw) / "podman"
+            real.write_text("not a script\n", encoding="utf-8")
+            real.chmod(0o755)
+            for command in (
+                f"env -C {raw} ./podman ps",
+                f"env --chdir={raw} ./podman ps",
+                f"env --chdir {raw} ./podman ps",
+                f"env -C{raw} ./podman ps",
+            ):
+                with self.subTest(command=command):
+                    reason = guard.refusal(*popen_event(command, cwd=elsewhere))
+                    self.assertIn(f"resolves to {os.path.realpath(real)}", reason)
+
+    def test_a_chain_of_wrappers_deeper_than_the_limit_is_refused(self) -> None:
+        within = " ".join(["env"] * (guard.MAX_WRAPPER_DEPTH - 1)) + " git status"
+        self.assertIsNone(guard.refusal(*popen_event(within)))
+        beyond = " ".join(["env"] * guard.MAX_WRAPPER_DEPTH) + " git status"
+        self.assertIn("wrappers deep", guard.refusal(*popen_event(beyond)))
+
+    def test_a_wrapper_given_an_option_the_guard_cannot_read_is_refused(self) -> None:
+        for command in ("env --frobnicate bash", "env -P /usr/bin buildah", "timeout -x 5 git"):
+            with self.subTest(command=command):
+                reason = guard.refusal(*popen_event(command))
+                self.assertIn("an option the guard cannot read", reason)
+
+    def test_a_program_that_starts_programs_the_guard_cannot_follow_is_refused(self) -> None:
+        for command in (
+            "xargs buildah",
+            "flock /tmp/lock buildah images",
+            "chrt 1 buildah",
+            "taskset 1 buildah",
+            "unshare -r buildah",
+            "script -c buildah /dev/null",
+            "systemd-run --user buildah",
+            "busybox sh",
+            "run0 buildah",
+            "pkexec buildah",
+            "doas buildah",
+            "su -c buildah",
+            "host-spawn podman build .",
+            "flatpak-spawn --host podman build .",
+            "distrobox-host-exec podman build .",
+            "env nice host-spawn podman build .",
+        ):
+            with self.subTest(command=command):
+                reason = guard.refusal(*popen_event(command))
+                self.assertIsNotNone(reason)
+                self.assertIn("starts another program in a way the guard does not read", reason)
+
+    def test_a_stub_that_is_a_symlink_to_the_real_tool_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as stubs, tempfile.TemporaryDirectory() as tools:
+            real = Path(tools) / "buildah"
+            real.write_text("not a script\n", encoding="utf-8")
+            real.chmod(0o755)
+            (Path(stubs) / "buildah").symlink_to(real)
+            with guard.launcher_stub_directory(stubs):
+                reason = guard.refusal(*popen_event("buildah images", env={"PATH": stubs}))
+            self.assertIsNotNone(reason)
+            self.assertIn(f"resolves to {os.path.realpath(real)}", reason)
 
     def test_a_guarded_tool_inside_a_stub_directory_the_launcher_made_is_allowed(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
