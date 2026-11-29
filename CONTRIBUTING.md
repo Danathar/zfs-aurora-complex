@@ -66,6 +66,42 @@ the CLI as a real subprocess rather than importing it — see
 [`tests/e2e/README.md`](./tests/e2e/README.md) — and moves no coverage
 number, because the code it exercises runs in a child process.
 
+No test may start a real container or network tool, a shell, or a repository
+script. [`tests/subprocess_guard.py`](./tests/subprocess_guard.py) enforces that
+while the tests run. It installs an audit hook before any test module is
+imported, from `tests/conftest.py` under `pytest` and `tests/run_tests.py`, and
+from `tests/test_00_subprocess_guard.py` under `python3 -m unittest discover -s
+tests` (discover imports modules in name order, so that file's name must stay
+first). `tests/test_00_subprocess_guard.py` also checks that the hook is on
+under each runner.
+
+- **What it guarantees.** Every `subprocess.Popen`, `os.system`, `os.exec*`,
+  `os.posix_spawn*` and `os.spawn*` in the test process is checked before
+  anything runs, however the test is written. The program that would start is
+  worked out from `executable=` or `argv[0]`, looking through `env`, `timeout`,
+  `nice`, `stdbuf`, `nohup`, `sudo`, `ionice` and `setsid`, and a bare name is
+  resolved against the PATH the child would get. A name in `GUARDED_TOOLS`
+  (`tests/bash_launcher.py`) is refused unless it resolves inside a stub
+  directory the launcher made, so an absolute path to the real tool is refused
+  too. A shell is refused, and so are `shell=True`, `os.system` and
+  `subprocess.getoutput`, which start `/bin/sh`. A repository script started by
+  its path is refused. `sys.executable` is allowed only when no real guarded
+  tool is on the PATH the child gets. The refusal names the test.
+  `tests/bash_launcher.py` marks its own starts, which are the only way a test
+  starts bash. The process's own PATH also begins with a directory of refusing
+  stubs, so a tool called by bare name from code a test forgot to mock reaches a
+  stub and not the real one.
+- **What it does not.** A process started without Python's own start functions
+  (a C extension that forks and executes by itself) is not seen, and a program
+  that is neither guarded nor a shell (`git`, `jq`, `node`) runs normally.
+  In-process library calls need no cover: none of the guarded tools runs in the
+  test process.
+
+The static scan in `tests/test_bash_launcher.py` stays because it points at the
+offending line when you lint, but it cannot be complete. The hook is the
+guarantee. A test the hook refuses is fixed to go through
+`tests/bash_launcher.py`, never exempted.
+
 ## Coverage
 
 CI reports coverage on every pull request and push to `main`. Reproduce the
