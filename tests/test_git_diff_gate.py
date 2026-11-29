@@ -4373,7 +4373,7 @@ UNREACHABLE_SHAPES: tuple[tuple[str, str, str], ...] = (
 # a refused row the rule alone refuses, or, for a rule that narrows a refusal,
 # an allowed row the rule alone lets through. A rule whose removal nothing
 # notices is a rule the suite does not hold.
-MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
+MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], ...] = (
     (
         "the leading-assignment refusal",
         '((cmd_git && cmd_assign)) && refuse "${GATED_ENV_MSG}"',
@@ -4964,10 +4964,14 @@ MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "reading every word after getopts as a name",
-        '    for ((k = i + 1; k < n; k++)); do\n      names_reach_env "${words[at[k]]}" && '
-        'note_reach "${at[k]}"\n    done\n    ;;\n  let)',
-        '    ((i + 2 < n)) && names_reach_env "${words[at[i + 2]]}" && note_reach '
-        '"${at[i + 2]}"\n    ;;\n  let)',
+        (
+            '    for ((k = i + 1; k < n; k++)); do\n      names_reach_env "${words[at[k]]}" && '
+            'note_reach "${at[k]}"\n    done\n    ;;\n  let)'
+        ),
+        (
+            '    ((i + 2 < n)) && names_reach_env "${words[at[i + 2]]}" && note_reach '
+            '"${at[i + 2]}"\n    ;;\n  let)'
+        ),
         "getopts -- ab PATH; git log -1",
     ),
     (
@@ -4990,8 +4994,16 @@ MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "refusing git behind env -C",
-        "((cmd_env_chdir && (cmd_gated || cmd_git))) && saw_env_chdir=1",
-        "((cmd_env_chdir && (cmd_gated || cmd_git))) && true",
+        # env -C git is also refused by the directory-wrapper rule, which reads
+        # env's command on its own, so both rules go for the row to change.
+        (
+            "((cmd_env_chdir && (cmd_gated || cmd_git))) && saw_env_chdir=1",
+            "((${chdir_words[$2]:-0})) && moves_dir=1",
+        ),
+        (
+            "((cmd_env_chdir && (cmd_gated || cmd_git))) && true",
+            "((${chdir_words[$2]:-0})) && true",
+        ),
         "env -C /tmp git log -1",
     ),
     (
@@ -5362,13 +5374,21 @@ class CorpusTests(GateRunner, unittest.TestCase):
             mutant = Path(tmp) / "gate-git-diff.sh"
             for label, before, after, witness in MUTATIONS:
                 with self.subTest(rule=label):
-                    self.assertEqual(
-                        source.count(before),
-                        1,
-                        f"the mutation for {label} no longer names one line of the hook",
+                    edits = zip(
+                        (before,) if isinstance(before, str) else before,
+                        (after,) if isinstance(after, str) else after,
+                        strict=True,
                     )
+                    mutated = source
+                    for old_line, new_line in edits:
+                        self.assertEqual(
+                            source.count(old_line),
+                            1,
+                            f"the mutation for {label} no longer names one line of the hook",
+                        )
+                        mutated = mutated.replace(old_line, new_line)
                     self.assertIn(witness, decisions, f"{witness!r} is not a row of the corpus")
-                    mutant.write_text(source.replace(before, after), encoding="utf-8")
+                    mutant.write_text(mutated, encoding="utf-8")
                     result = self.run_gate(witness, gate=mutant)
                     self.assertEqual(
                         result.returncode,
