@@ -27,10 +27,14 @@ import os
 import re
 import time
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TypeVar
 
 from ci_tools.common import (
     REGISTRY_METADATA_TIMEOUT,
+    REGISTRY_RETRY_ATTEMPTS,
+    REGISTRY_RETRY_DELAY_SECONDS,
     CiToolError,
     normalize_owner,
     optional_env,
@@ -178,6 +182,35 @@ def is_push_ignored_path(path: str) -> bool:
     return any(_github_glob_regex(pattern).match(path) for pattern in PUSH_PATHS_IGNORE)
 
 
+T = TypeVar("T")
+
+
+def _read_with_retries(read: Callable[[], T], *, deadline: float) -> T:
+    """
+    Run one registry read, retrying a `CiToolError` before giving up.
+
+    One transient registry error would otherwise read as "the shipped commit is
+    unknown" and cost a full build and a new image digest for unchanged source.
+    A retry only repeats the read: it either returns the registry's answer or
+    raises again, and the caller still turns a raise into a build. No retry
+    starts when its delay would run past `deadline`, so retries cannot stretch
+    the walk beyond the bound `AUDIT_TAG_WALK_DEADLINE` sets.
+    """
+    for attempt in range(1, REGISTRY_RETRY_ATTEMPTS):
+        try:
+            return read()
+        except CiToolError as exc:
+            if time.monotonic() + REGISTRY_RETRY_DELAY_SECONDS >= deadline:
+                raise
+            print(
+                f"Registry read attempt {attempt} of {REGISTRY_RETRY_ATTEMPTS} failed, "
+                f"retrying in {REGISTRY_RETRY_DELAY_SECONDS}s: {exc}",
+                flush=True,
+            )
+            time.sleep(REGISTRY_RETRY_DELAY_SECONDS)
+    return read()
+
+
 def find_shipped_commit(*, image_org: str, image_name: str, latest_digest: str, creds: str) -> str:
     """
     Return the short commit `:latest` was built from, or "" if it cannot be told.
@@ -189,34 +222,41 @@ def find_shipped_commit(*, image_org: str, image_name: str, latest_digest: str, 
 
     Tags are inspected from the highest run number down, and the first one
     whose digest is `:latest`'s wins. Each inspect gets only the time left
-    before the deadline, never more than `REGISTRY_METADATA_TIMEOUT`. Any
-    registry error, or running past `AUDIT_TAG_WALK_DEADLINE`, returns "",
-    which the caller turns into a build: not knowing what shipped is never read
-    as "everything shipped".
+    before the deadline, never more than `REGISTRY_METADATA_TIMEOUT`, and each
+    read, the listing included, is retried up to `REGISTRY_RETRY_ATTEMPTS`
+    times. Any registry error that survives those attempts, or running past
+    `AUDIT_TAG_WALK_DEADLINE`, returns "", which the caller turns into a build:
+    not knowing what shipped is never read as "everything shipped".
     """
     if not latest_digest:
         return ""
     repository_ref = f"docker://ghcr.io/{image_org}/{image_name}"
     deadline = time.monotonic() + AUDIT_TAG_WALK_DEADLINE
     try:
-        tags = list_repository_tags(repository_ref, creds=creds)
+        tags = _read_with_retries(
+            lambda: list_repository_tags(repository_ref, creds=creds), deadline=deadline
+        )
         audit_tags = sorted(
             (tag for tag in tags if STABLE_RE.match(tag)),
             key=lambda tag: int(tag.split("-")[1]),
             reverse=True,
         )
         for tag in audit_tags[:MAX_AUDIT_TAGS_INSPECTED]:
-            time_left = deadline - time.monotonic()
-            if time_left <= 0:
+            if deadline - time.monotonic() <= 0:
                 print(
                     f"Gave up on the audit tags of {repository_ref} after "
                     f"{AUDIT_TAG_WALK_DEADLINE:.0f}s"
                 )
                 return ""
-            inspect_json = skopeo_inspect_json(
-                f"{repository_ref}:{tag}",
-                creds=creds,
-                timeout=min(REGISTRY_METADATA_TIMEOUT, time_left),
+            # The timeout is worked out per attempt, so a retry gets only the
+            # time left after the delay, not the time left when the walk began.
+            inspect_json = _read_with_retries(
+                lambda tag=tag: skopeo_inspect_json(
+                    f"{repository_ref}:{tag}",
+                    creds=creds,
+                    timeout=min(REGISTRY_METADATA_TIMEOUT, deadline - time.monotonic()),
+                ),
+                deadline=deadline,
             )
             if str(inspect_json.get("Digest") or "") == latest_digest:
                 return tag.split("-")[2]

@@ -42,6 +42,12 @@
       "operator": "core/AddNot",
       "line": "if __name__ == \"__main__\":",
       "reason": "The test run imports the module, so this entry-point line never executes; the code under it is main(), which has its own tests."
+    },
+    {
+      "module": "ci_tools/check_stable_signal.py",
+      "operator": "core/ReplaceBinaryOperator_Mul_Div",
+      "line": "def _read_with_retries(read: Callable[[], T], *, deadline: float) -> T:",
+      "reason": "The mutant turns the keyword-only marker `*` into the positional-only marker `/`, so `read` can no longer be passed by keyword. Both callers pass `read` first and `deadline` by keyword, which both signatures accept, so no input tells them apart."
     }
   ]
 }

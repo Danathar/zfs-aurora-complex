@@ -38,7 +38,12 @@ from ci_tools.check_stable_signal import (
     main,
     unshipped_commits_reason,
 )
-from ci_tools.common import REGISTRY_METADATA_TIMEOUT, CiToolError
+from ci_tools.common import (
+    REGISTRY_METADATA_TIMEOUT,
+    REGISTRY_RETRY_ATTEMPTS,
+    REGISTRY_RETRY_DELAY_SECONDS,
+    CiToolError,
+)
 from ci_tools.zfs_release import select_zfs_version
 from tests.test_common import parse_github_file
 
@@ -761,14 +766,32 @@ class UnshippedCommitsReasonTests(unittest.TestCase):
 class FindShippedCommitTests(unittest.TestCase):
     REPO = "docker://ghcr.io/danathar/zfs-aurora-complex"
 
-    def run_find(self, *, tags, digests, latest_digest="sha256:latest", list_error=None):
+    def run_find(
+        self,
+        *,
+        tags,
+        digests,
+        latest_digest="sha256:latest",
+        list_error=None,
+        list_outcomes=None,
+        clock=None,
+    ):
+        """
+        A `digests` value may be a list of outcomes, one per read of that tag, and
+        `list_outcomes` does the same for the tag listing; an exception is raised
+        and anything else is returned. Reads and sleeps are kept on `self`.
+        """
         inspected: list[str] = []
+        self.list_reads = 0
+        self.sleep = MagicMock()
 
         def inspect(image_ref: str, *, creds: str | None = None, timeout: float) -> dict:
             self.assertEqual(creds, "actor:token")
             self.assertLessEqual(timeout, REGISTRY_METADATA_TIMEOUT)
             inspected.append(image_ref)
             digest = digests[image_ref.rsplit(":", 1)[1]]
+            if isinstance(digest, list):
+                digest = digest.pop(0)
             if isinstance(digest, Exception):
                 raise digest
             return {"Digest": digest}
@@ -776,13 +799,29 @@ class FindShippedCommitTests(unittest.TestCase):
         def list_tags(repository_ref: str, *, creds: str | None) -> list[str]:
             self.assertEqual(repository_ref, self.REPO)
             self.assertEqual(creds, "actor:token")
+            self.list_reads += 1
+            if list_outcomes is not None:
+                outcome = list_outcomes.pop(0)
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return outcome
             if list_error is not None:
                 raise list_error
             return tags
 
-        with patch(
-            "ci_tools.check_stable_signal.list_repository_tags", side_effect=list_tags
-        ), patch("ci_tools.check_stable_signal.skopeo_inspect_json", side_effect=inspect):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(
+                patch("ci_tools.check_stable_signal.list_repository_tags", side_effect=list_tags)
+            )
+            stack.enter_context(
+                patch("ci_tools.check_stable_signal.skopeo_inspect_json", side_effect=inspect)
+            )
+            stack.enter_context(patch("ci_tools.check_stable_signal.time.sleep", self.sleep))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            if clock is not None:
+                stack.enter_context(
+                    patch("ci_tools.check_stable_signal.time.monotonic", side_effect=clock)
+                )
             found = find_shipped_commit(
                 image_org="danathar",
                 image_name="zfs-aurora-complex",
@@ -923,9 +962,90 @@ class FindShippedCommitTests(unittest.TestCase):
         self.assertEqual(found, "")
         found, _ = self.run_find(
             tags=["stable-9-aaaaaaa"],
-            digests={"stable-9-aaaaaaa": CiToolError("manifest unknown")},
+            digests={
+                "stable-9-aaaaaaa": [CiToolError("manifest unknown")] * REGISTRY_RETRY_ATTEMPTS
+            },
         )
         self.assertEqual(found, "")
+
+    def test_a_transient_tag_listing_error_is_retried(self) -> None:
+        found, _ = self.run_find(
+            tags=[],
+            digests={"stable-9-aaaaaaa": "sha256:latest"},
+            list_outcomes=[CiToolError("503"), CiToolError("503"), ["stable-9-aaaaaaa"]],
+        )
+        self.assertEqual(found, "aaaaaaa")
+        self.assertEqual(self.list_reads, REGISTRY_RETRY_ATTEMPTS)
+        self.assertEqual(self.sleep.call_count, REGISTRY_RETRY_ATTEMPTS - 1)
+        self.sleep.assert_called_with(REGISTRY_RETRY_DELAY_SECONDS)
+
+    def test_a_transient_inspect_error_is_retried(self) -> None:
+        found, inspected = self.run_find(
+            tags=["stable-9-aaaaaaa"],
+            digests={"stable-9-aaaaaaa": [CiToolError("503"), "sha256:latest"]},
+        )
+        self.assertEqual(found, "aaaaaaa")
+        self.assertEqual(inspected, [f"{self.REPO}:stable-9-aaaaaaa"] * 2)
+        self.sleep.assert_called_once_with(REGISTRY_RETRY_DELAY_SECONDS)
+
+    def test_a_retry_notice_is_flushed_before_the_sleep(self) -> None:
+        with patch("builtins.print") as printed:
+            self.run_find(
+                tags=["stable-9-aaaaaaa"],
+                digests={"stable-9-aaaaaaa": [CiToolError("503"), "sha256:latest"]},
+            )
+        notices = [call for call in printed.call_args_list if "retrying" in call.args[0]]
+        self.assertEqual(len(notices), 1)
+        self.assertIs(notices[0].kwargs.get("flush"), True)
+
+    def test_a_read_that_keeps_failing_is_unknown_after_all_attempts(self) -> None:
+        found, _ = self.run_find(tags=[], digests={}, list_error=CiToolError("503"))
+        self.assertEqual(found, "")
+        self.assertEqual(self.list_reads, REGISTRY_RETRY_ATTEMPTS)
+        self.assertEqual(self.sleep.call_count, REGISTRY_RETRY_ATTEMPTS - 1)
+        found, inspected = self.run_find(
+            tags=["stable-9-aaaaaaa"],
+            digests={"stable-9-aaaaaaa": [CiToolError("503")] * REGISTRY_RETRY_ATTEMPTS},
+        )
+        self.assertEqual(found, "")
+        self.assertEqual(len(inspected), REGISTRY_RETRY_ATTEMPTS)
+        self.assertEqual(self.sleep.call_count, REGISTRY_RETRY_ATTEMPTS - 1)
+
+    def test_a_clean_read_is_not_retried(self) -> None:
+        self.run_find(tags=["stable-9-aaaaaaa"], digests={"stable-9-aaaaaaa": "sha256:latest"})
+        self.assertEqual(self.list_reads, 1)
+        self.sleep.assert_not_called()
+
+    def test_no_retry_starts_when_its_delay_would_pass_the_deadline(self) -> None:
+        # Clock: walk start, the tag check, the inspect's timeout, then the retry
+        # check, which lands exactly where the delay would reach the deadline.
+        times = iter([0.0, 1.0, 1.0, AUDIT_TAG_WALK_DEADLINE - REGISTRY_RETRY_DELAY_SECONDS])
+        found, inspected = self.run_find(
+            tags=["stable-9-aaaaaaa"],
+            digests={"stable-9-aaaaaaa": [CiToolError("503"), "sha256:latest"]},
+            clock=lambda: next(times),
+        )
+        self.assertEqual(found, "")
+        self.assertEqual(len(inspected), 1)
+        self.sleep.assert_not_called()
+
+    def test_a_retry_starts_when_its_delay_ends_before_the_deadline(self) -> None:
+        times = iter(
+            [
+                0.0,
+                1.0,
+                1.0,
+                AUDIT_TAG_WALK_DEADLINE - REGISTRY_RETRY_DELAY_SECONDS - 0.5,
+                AUDIT_TAG_WALK_DEADLINE - 0.5,
+            ]
+        )
+        found, inspected = self.run_find(
+            tags=["stable-9-aaaaaaa"],
+            digests={"stable-9-aaaaaaa": [CiToolError("503"), "sha256:latest"]},
+            clock=lambda: next(times),
+        )
+        self.assertEqual(found, "aaaaaaa")
+        self.assertEqual(len(inspected), 2)
 
 
 class FetchCommitComparisonTests(unittest.TestCase):
