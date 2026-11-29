@@ -41,7 +41,7 @@ INSTALLED_AT_IMPORT = GUARD_AT_IMPORT is not None and GUARD_AT_IMPORT.is_install
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from tests import subprocess_guard as guard  # noqa: E402
+from tests import subprocess_guard as guard
 
 # Each watched event, shaped as CPython raises it, starting a shell. Raised by hand with
 # `sys.audit`, so nothing starts even if the hook were missing.
