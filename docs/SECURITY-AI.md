@@ -313,7 +313,9 @@ write a file, or run a program, that a prefix rule cannot see.
   backtick, brace or glob target, an absolute path other than the checkout
   itself, every `popd`, and a relative name while CDPATH is set or assigned in the
   string all count as leaving. `cd "$CLAUDE_PROJECT_DIR"` is refused as well,
-  because the string can assign that name first.
+  because the string can assign that name first. `env -C DIR` (and `--chdir`)
+  makes the same move for the one command env runs, so it is refused in front of
+  git or an allow-listed command wherever DIR points, as `git -C DIR` is.
 - **Environment.** A variable that changes what git runs
   (`GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD`), written before the command or
   exported earlier in the same string, runs that program once per changed path.
@@ -337,7 +339,18 @@ write a file, or run a program, that a prefix rule cannot see.
   because bypass and auto modes prompt for nothing.
 - **Compound command.** A string of several commands (`;`, `&&`, a newline) is
   read command by command, so an allowed first command does not cover a later
-  one.
+  one. That holds inside an `if`, a `for` loop or after `!` as well: a `cd` in
+  the condition or the loop body moves the git that follows.
+- **Comment.** Bash drops a comment through the end of its line, so an
+  apostrophe, a double quote or a backslash in it opens nothing. The hook reads
+  a `#` that begins a word the same way. Read as a quote, the apostrophe in
+  `git log -1 # it's the last one` ran to the end of the string and hid a
+  `git log --output=x` on the next line.
+- **Here-document.** A here-document body is text, so a quote mark in it opens
+  nothing, and a body bash expands still runs a `$(...)` written after a `#`.
+  The hook drops any quote a body opened where the body ends, in a
+  `<<EOF` or a `<<'EOF'` body alike, and reads the text again with its quotes
+  when the end of a body is not certain.
 - **Push and local ref.** The corpus also holds `git push` deletions
   (`--delete`, `-d`, a `:branch` refspec, `--prune`) and `git branch -D`, `-f`
   and `-M`. The allow list here reaches neither command: `git push` is `ask`, its

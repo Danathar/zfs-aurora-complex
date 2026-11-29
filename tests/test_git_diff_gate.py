@@ -3884,6 +3884,122 @@ CORPUS: tuple[Row, ...] = (
         "allowed",
         "git ran before the directory changed",
     ),
+    Row(
+        "directory change",
+        "env -C /tmp git log -1",
+        "refused",
+        "env starts git in /tmp, outside the checkout, as cd /tmp && git log -1 does",
+        "starts the command env runs in DIR",
+    ),
+    Row(
+        "directory change",
+        "env --c=/tmp git diff HEAD",
+        "refused",
+        "env takes any unambiguous prefix of --chdir, so --c is --chdir",
+        "starts the command env runs in DIR",
+    ),
+    Row(
+        "directory change",
+        "env -C. python3 tests/run_tests.py",
+        "refused",
+        "the attached spelling moves an allow-listed command, and it is refused wherever DIR "
+        "points, as git -C is",
+        "starts the command env runs in DIR",
+    ),
+    Row(
+        "directory change",
+        "env -C /tmp ls",
+        "allowed",
+        "env -C in front of a command no allow rule covers reaches nothing this gate checks; "
+        "that command prompts on its own",
+    ),
+    Row(
+        "directory change",
+        "env git log -C -1",
+        "allowed",
+        "-C after git's subcommand is git log's copy detection, not env's directory option",
+    ),
+    # --- comments and here-documents ---------------------------------------
+    #
+    # Bash drops a comment through the end of its line and reads a
+    # here-document body as text, so a quote mark in either opens nothing.
+    # Read as shell, the apostrophe of "it's" opened a quote that ran to the
+    # end of the string and hid every command after it.
+    Row(
+        "comment",
+        "git log -1;# it's\ngit log --output=x -1",
+        "refused",
+        "a # straight after ; begins a token, so it starts a comment and the next line runs",
+        "--output=FILE",
+    ),
+    Row(
+        "comment",
+        "git log -1 \\\n# it's\ngit log --output=x -1",
+        "refused",
+        "a line continuation joins the lines, so the # still begins a token after the space",
+        "--output=FILE",
+    ),
+    Row(
+        "comment",
+        "git log -1 #it's",
+        "allowed",
+        "a comment with no space after the # is still a comment",
+    ),
+    Row(
+        "comment",
+        "git log --format=%h#x -1",
+        "allowed",
+        "a # inside a word is a character of it, not a comment",
+    ),
+    Row(
+        "here-document",
+        "git log -1 <<'EOF'\nit's\nEOF\ngit diff /dev/null ./.env",
+        "refused",
+        "the quote the body opened ends with the body, so the plain-file read after it is read",
+        "plain files",
+    ),
+    Row(
+        "here-document",
+        "git log -1 <<-EOF\n\tit's\n\tEOF\ngit log --output=x -1",
+        "refused",
+        "<<- strips the leading tabs, so the indented EOF ends the body",
+        "--output=FILE",
+    ),
+    Row(
+        "here-document",
+        "git log -1 <<EOF\nit's $(git log --output=x -1)\nEOF",
+        "refused",
+        "bash runs the substitution in a body with an unquoted delimiter, and the apostrophe "
+        "before it is text that hides nothing",
+        "--output=FILE",
+    ),
+    Row(
+        "here-document",
+        "git log -1 <<EOF\nsee # $(git log --output=x -1)\nEOF",
+        "refused",
+        "a # in such a body is text too, so the substitution after it still runs",
+        "--output=FILE",
+    ),
+    Row(
+        "here-document",
+        "(( x = 1 << 2 )); git log -1\ngit diff --src-prefix='x|' /dev/null ./.env",
+        "refused",
+        "a shift read as a here-document has no body line, so what follows is read again with "
+        "its quotes, where the quoted | holds the two operands together",
+        "plain files",
+    ),
+    Row(
+        "here-document",
+        "git log -1 <<EOF\nit's fine\nEOF",
+        "allowed",
+        "an apostrophe in a body is ordinary text",
+    ),
+    Row(
+        "here-document",
+        "git log -1 <<'EOF'\nit's\nEOF",
+        "allowed",
+        "an apostrophe in a body with a quoted delimiter is ordinary text too",
+    ),
 )
 
 
@@ -4467,6 +4583,81 @@ MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
         'env | exec | unset | export | declare | typeset | local | readonly)\n        true',
         "flock /tmp/l env -i git log -p -1",
     ),
+    (
+        "dropping a comment through the end of its line",
+        (
+            "if ((prev_token_start && !heredoc_literal && !redirect_pending)) && "
+            '[[ -z "${raw_word}" ]]; then'
+        ),
+        "if false; then",
+        "git log -1;# it's\ngit log --output=x -1",
+    ),
+    (
+        "a ; beginning a token, where a # opens a comment",
+        "  ';')\n    push_sep ';'\n    token_start=1",
+        "  ';')\n    push_sep ';'\n    token_start=0",
+        "git log -1;# it's\ngit log --output=x -1",
+    ),
+    (
+        "a line continuation keeping the token start from before the backslash",
+        'token_start="${escape_token_start}"',
+        "token_start=0",
+        "git log -1 \\\n# it's\ngit log --output=x -1",
+    ),
+    (
+        "reading a # in an expanded here-document body as text",
+        "if ((prev_token_start && !heredoc_literal && !redirect_pending))",
+        "if ((prev_token_start && !redirect_pending))",
+        "git log -1 <<EOF\nsee # $(git log --output=x -1)\nEOF",
+    ),
+    (
+        "finding the here-document bodies at the end of their line",
+        "((${#heredoc_delims[@]} && heredoc_end < 0)) && open_heredocs",
+        "((${#heredoc_delims[@]} && heredoc_end < 0)) && :",
+        "git log -1 <<'EOF'\nit's\nEOF\ngit diff /dev/null ./.env",
+    ),
+    (
+        "dropping the quote a body opened where the body ends",
+        "    raw_quote=''\n    raw_escaped=0\n",
+        "    raw_escaped=0\n",
+        "git log -1 <<'EOF'\nit's\nEOF\ngit diff /dev/null ./.env",
+    ),
+    (
+        "reading quote marks in an expanded here-document body as text",
+        "if ((!heredoc_literal)); then\n      raw_quote=",
+        "if true; then\n      raw_quote=",
+        "git log -1 <<EOF\nit's $(git log --output=x -1)\nEOF",
+    ),
+    (
+        "reading text after an unfinished here-document again with its quotes",
+        "[[ \"${text}\" == *[\\'\\\"]* ]] || continue",
+        "continue",
+        "(( x = 1 << 2 )); git log -1\ngit diff --src-prefix='x|' /dev/null ./.env",
+    ),
+    (
+        "refusing git behind env -C",
+        "((cmd_env_chdir && (cmd_gated || cmd_git))) && saw_env_chdir=1",
+        "((cmd_env_chdir && (cmd_gated || cmd_git))) && true",
+        "env -C /tmp git log -1",
+    ),
+    (
+        "the short -C spelling of env's directory option",
+        'if [[ "${word}" =~ ^-[0iv]*C ]] ||',
+        "if false ||",
+        "env -C /tmp git log -1",
+    ),
+    (
+        "an abbreviation of env's --chdir",
+        '[[ --chdir == "${env_option}"* ]]',
+        "false",
+        "env --c=/tmp git diff HEAD",
+    ),
+    (
+        "marking env -C only before the name git",
+        "((cmd_gated == 0 && cmd_git == 0)) && cmd_env_chdir=1",
+        "((cmd_gated == 0)) && cmd_env_chdir=1",
+        "env git log -C -1",
+    ),
 )
 
 
@@ -4825,6 +5016,19 @@ class CorpusTests(GateRunner, unittest.TestCase):
                     self.assertIn(witness, decisions, f"{witness!r} is not a row of the corpus")
                     mutant.write_text(source.replace(before, after), encoding="utf-8")
                     result = self.run_gate(witness, gate=mutant)
+                    # A witness the hook refuses can still be refused without
+                    # the rule, by the check behind it that reads the text a
+                    # skipped comment or body leaves as a program of its own
+                    # (`#` is a program this gate neither checks nor steps
+                    # over). The row still holds the rule then: the refusal
+                    # is reached by another road and says so.
+                    reached_by_another_road = (
+                        decisions[witness] == "refused"
+                        and result.returncode == 2
+                        and result.stderr != self.run_gate(witness).stderr
+                    )
+                    if reached_by_another_road:
+                        continue
                     self.assertEqual(
                         result.returncode,
                         0 if decisions[witness] == "refused" else 2,

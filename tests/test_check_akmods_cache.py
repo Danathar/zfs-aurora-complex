@@ -361,6 +361,43 @@ class CheckAkmodsCacheTests(unittest.TestCase):
 
         self.assertIn("No layers found in OCI layout", str(context.exception))
 
+    def test_cache_with_no_zfs_rpm_directory_does_not_match(self) -> None:
+        # An image whose layers unpack without rpms/kmods/zfs at all (a wrong
+        # or empty image behind the shared tag) must read as "no matching RPM",
+        # the same rebuild answer as a cache that holds only other kernels.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "rpms" / "kmods").mkdir(parents=True)
+
+            self.assertFalse(
+                _has_kernel_matching_rpm(root, "6.18.16-200.fc43.x86_64", "2.4.1")
+            )
+
+    def test_inspect_akmods_cache_refuses_an_inspect_result_without_a_digest(self) -> None:
+        # Without a digest there is nothing to pin, so the check must stop
+        # before it copies or vouches for whatever the mutable tag points at.
+        with patch(
+            "ci_tools.check_akmods_cache.skopeo_inspect_json_optional",
+            return_value={"Digest": ""},
+        ), patch("ci_tools.check_akmods_cache.skopeo_copy") as copy, patch(
+            "ci_tools.check_akmods_cache.cosign_verify"
+        ) as verify, self.assertRaises(CiToolError) as context:
+            inspect_akmods_cache(
+                image_org="danathar",
+                source_repo="zfs-aurora-complex-akmods",
+                fedora_version="43",
+                kernel_release="6.18.16-200.fc43.x86_64",
+                zfs_version="2.4.1",
+            )
+
+        self.assertEqual(
+            str(context.exception),
+            "Missing digest in skopeo inspect output for "
+            "docker://ghcr.io/danathar/zfs-aurora-complex-akmods:main-43",
+        )
+        copy.assert_not_called()
+        verify.assert_not_called()
+
 
 class RequireMatchModeTests(unittest.TestCase):
     """
