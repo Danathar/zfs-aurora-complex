@@ -31,14 +31,13 @@ Standard library only, for the reason tests/test_docs_consistency.py gives.
 
 from __future__ import annotations
 
-import os
 import re
-import stat
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+from tests.bash_launcher import run_bash
 from tests.test_docs_consistency import REPO_ROOT
 
 DOC_PATH = REPO_ROOT / "docs" / "architecture-overview.md"
@@ -263,8 +262,6 @@ class CrunKrunPinTests(unittest.TestCase):
         block = self.pin_block(script)
 
         with tempfile.TemporaryDirectory() as tmp:
-            bindir = Path(tmp) / "bin"
-            bindir.mkdir()
             log = Path(tmp) / "calls"
             stubs = {
                 "rpm": (
@@ -283,19 +280,10 @@ class CrunKrunPinTests(unittest.TestCase):
                     f"exit {dnf_exit}\n"
                 ),
             }
-            for name, body in stubs.items():
-                path = bindir / name
-                path.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
-                path.chmod(path.stat().st_mode | stat.S_IXUSR)
-
             program = f"{strict.strip()}\n{block}\necho REACHED_END\n"
-            env = {**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"}
-            result = subprocess.run(
-                ["bash", "-c", program],
-                capture_output=True,
-                text=True,
-                env=env,
-                check=False,
+            result = run_bash(
+                ["-c", program],
+                stubs={name: "#!/bin/bash\n" + body for name, body in stubs.items()},
             )
             calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 

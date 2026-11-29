@@ -49,6 +49,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.bash_launcher import BASH, run_bash
+
 try:
     import yaml
 except ImportError:  # pragma: no cover - exercised only where PyYAML is absent
@@ -69,7 +71,7 @@ NIGHTLY_LINT_INSTALL_STEP = "Install test runner and linter"
 # only reason the coverage step's exit status is check_coverage.py's rather than tee's, and the
 # default shell for a `run:` step does not set it. Running the extracted body under anything
 # else would test a shell the workflow never uses.
-GITHUB_BASH = ["bash", "--noprofile", "--norc", "-eo", "pipefail"]
+GITHUB_BASH_OPTIONS = ("-eo", "pipefail")
 
 # A digest the moving tag deliberately does not resolve to, so a step that verified `${IMAGE}`
 # instead of the inspected digest cannot accidentally pass.
@@ -139,7 +141,7 @@ def _run_body(name: str, workflow_path: Path = WORKFLOW_PATH) -> str:
 
 def _write_stub(directory: Path, name: str, script: str) -> None:
     path = directory / name
-    path.write_text("#!/usr/bin/env bash\n" + script, encoding="utf-8")
+    path.write_text("#!/bin/bash\n" + script, encoding="utf-8")
     path.chmod(0o755)
 
 
@@ -152,7 +154,7 @@ def _recorded(path: Path) -> list[str]:
 
 
 @unittest.skipIf(yaml is None, "PyYAML is not installed")
-@unittest.skipIf(shutil.which("bash") is None, "bash is not installed")
+@unittest.skipIf(BASH is None, "bash is not installed")
 class VerifyPublishedSignatureStepTests(unittest.TestCase):
     """Executes the published-image job's one shell body against recording stubs."""
 
@@ -202,18 +204,16 @@ class VerifyPublishedSignatureStepTests(unittest.TestCase):
 
     def _run(self, *, skopeo_rc: int = 0, cosign_rc: int = 0) -> subprocess.CompletedProcess[str]:
         self._install_stubs(skopeo_rc=skopeo_rc, cosign_rc=cosign_rc)
-        return subprocess.run(
-            [*GITHUB_BASH, "-c", self.body],
+        return run_bash(
+            ["-c", self.body],
+            options=GITHUB_BASH_OPTIONS,
+            stub_dir=self.bin,
             cwd=self.workspace,
             env={
-                "PATH": f"{self.bin}:/usr/bin:/bin",
                 "HOME": str(self.root),
                 "IMAGE": self.image,
                 "GITHUB_STEP_SUMMARY": str(self.summary),
             },
-            capture_output=True,
-            text=True,
-            check=False,
         )
 
     # -- what the step asks the registry -------------------------------------
@@ -368,7 +368,7 @@ class VerifiedImageMatchesTheRepositoryTests(unittest.TestCase):
 
 
 @unittest.skipIf(yaml is None, "PyYAML is not installed")
-@unittest.skipIf(shutil.which("bash") is None, "bash is not installed")
+@unittest.skipIf(BASH is None, "bash is not installed")
 class CoverageDecisionStepTests(unittest.TestCase):
     """
     The suite job's gate step is a pipeline, and a pipeline reports the exit status of its last
@@ -399,17 +399,15 @@ class CoverageDecisionStepTests(unittest.TestCase):
             'echo "coverage decisions: 1 module below floor"\n'
             f"exit {gate_rc}\n",
         )
-        return subprocess.run(
-            [*GITHUB_BASH, "-c", self.body],
+        return run_bash(
+            ["-c", self.body],
+            options=GITHUB_BASH_OPTIONS,
+            stub_dir=self.bin,
             cwd=self.root,
             env={
-                "PATH": f"{self.bin}:/usr/bin:/bin",
                 "HOME": str(self.root),
                 "GITHUB_STEP_SUMMARY": str(self.summary),
             },
-            capture_output=True,
-            text=True,
-            check=False,
         )
 
     def test_the_gate_runs_the_repositorys_coverage_checker(self) -> None:

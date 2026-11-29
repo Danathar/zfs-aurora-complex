@@ -29,6 +29,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.bash_launcher import BASH, run_bash
+
 try:
     import yaml
 except ImportError:  # pragma: no cover - exercised only where PyYAML is absent
@@ -43,7 +45,7 @@ STEP = "Look for the signature line in the description"
 JOB_NAME = "Check the agent signature line"
 
 # A step with no `shell:` key runs under `bash -e {0}`: no pipefail unless the body sets it.
-GITHUB_BASH = ["bash", "--noprofile", "--norc", "-e"]
+GITHUB_BASH_OPTIONS = ("-e",)
 
 SIGNATURE = "— hive: agent=quality backend=claude model=claude-opus-5-5"
 # The spelling the Hive writes since 2026-11-18 (hive v5.322.0).
@@ -126,7 +128,7 @@ class SameSignatureTestAsTheAuditTests(unittest.TestCase):
 
 
 @unittest.skipIf(yaml is None, "PyYAML is not installed")
-@unittest.skipIf(shutil.which("bash") is None, "bash is not installed")
+@unittest.skipIf(BASH is None, "bash is not installed")
 @unittest.skipIf(shutil.which("jq") is None, "jq is not installed")
 class SignatureStepTests(unittest.TestCase):
     """Executes the step's shell body with each description."""
@@ -137,12 +139,11 @@ class SignatureStepTests(unittest.TestCase):
         self.body = step["run"]
 
     def _run(self, description: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [*GITHUB_BASH, "-c", self.body],
-            env={"PATH": "/usr/bin:/bin", "PR_BODY": description},
-            capture_output=True,
-            text=True,
-            check=False,
+        return run_bash(
+            ["-c", self.body],
+            options=GITHUB_BASH_OPTIONS,
+            tools=("jq",),
+            env={"PR_BODY": description},
         )
 
     def assertSigned(self, description: str, signature: str = SIGNATURE) -> None:

@@ -88,11 +88,12 @@ under the same names.
 ## Test tools
 
 The scripts under `tests/` that check the tests themselves, or confine how they
-run, rather than being tests. Both repositories have all three, under the same
-names, and keep them in step by hand.
+run, rather than being tests. Both repositories have the same tools, under the
+same names, and keep them in step by hand, except where a row says `only here`.
 
 | Test tool | Status | Note |
 |---|---|---|
+| `bash_launcher.py` | only here: the one place in `tests/` that starts bash, with a fresh environment and a `PATH` of stubs and plain utilities so a test cannot reach a real `buildah`, `podman`, `skopeo` or `cosign` (#373); the sister has no copy yet | `tests/test_bash_launcher.py` holds every test file to it. |
 | `check_coverage.py` | differs on purpose: comments and docstrings only; the sister's name the projects its per-module floors came from and say its `.claude/settings.json` allows the command, where this copy says an agent's permission config may allow it | Both run git with `core.fsmonitor` switched off. Both enforce a missing-statement ceiling per module and report one that could be lowered (added here in #304). |
 | `mutation_check.py` | differs on purpose: comments and docstrings only, where each names its own issues and this copy says it is a copy of the sister's and why line coverage leaves the hook out; this copy's `HOOK_TESTS` also lists `tests/test_claude_settings_git_env.py`, and it also finds the tests that join a workflow's file name to a constant for its directory | Added here in #244. Both mutate the changed lines of the git guard hook (#329; sister's #590), put a mutated file back when the run is stopped (#332; sister's #592) and mutate the workflow and action YAML wiring (sister f73fee3). |
 | `run_tests.py` | differs on purpose: each forwards the typeguard options of the typeguard on its own CI runner (this copy the four typeguard 4.4.4 offers; the sister also forwards `--typeguard-packages-ignore`); otherwise comment wording and the layout of one line | Both refuse the same pytest options and run git with `core.fsmonitor` switched off. Each lists every other option it forwards in `FORWARDED`, which `tests/test_run_tests.py` holds against the installed pytest; compare the two sets when either side changes one. |

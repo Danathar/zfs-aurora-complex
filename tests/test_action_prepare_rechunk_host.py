@@ -22,9 +22,10 @@ The steps' text is executed rather than copied. A renamed or deleted step fails 
 loudly instead of leaving this file asserting nothing.
 
 Nothing here installs a package or touches `/mnt`. `sudo` is a stub that records and returns;
-`podman` and `crun` are stubs; PATH deliberately omits the directories where the real tools live.
-`HOME` is redirected into a temporary directory, so the storage step's `rm -rf` and `ln -s`
-operate only on scratch files.
+`podman` and `crun` are stubs; the steps run through tests/bash_launcher.py, so every other
+container tool is a stub that fails with `unexpected <tool>` and PATH holds only the stub
+directory and symlinks to plain utilities. `HOME` is redirected into a temporary directory, so
+the storage step's `rm -rf` and `ln -s` operate only on scratch files.
 
 PyYAML is not a pytest dependency; CI installs it by name (see .github/workflows/test.yml).
 The import is guarded so the suite still runs under `python3 -m unittest discover -s tests`
@@ -39,6 +40,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.bash_launcher import run_bash
+
 try:
     import yaml
 except ImportError:  # pragma: no cover - exercised only where PyYAML is absent
@@ -49,11 +52,6 @@ ACTION_PATH = REPO_ROOT / ".github" / "actions" / "prepare-rechunk-host" / "acti
 
 INSTALL_STEP = "Update Podman"
 STORAGE_STEP = "Move container storage to the large runner disk"
-
-# PATH must reach the stubs and must NOT reach a real podman or sudo, which live in /usr/bin on a
-# runner. Only the stub directory plus a shell is offered, so an unstubbed privileged call fails
-# with "command not found" instead of running.
-SAFE_PATH = "/usr/bin:/bin"
 
 # The relocation target is hard-coded in the step and is not configurable from outside.
 STORAGE_TARGET = "/mnt/containers"
@@ -208,17 +206,6 @@ class PrepareRechunkHostStepTests(unittest.TestCase):
     ) -> Result:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            bindir = root / "bin"
-            bindir.mkdir()
-            for name, text in (
-                ("sudo", SUDO_STUB),
-                ("podman", VERSION_STUB),
-                ("crun", VERSION_STUB),
-            ):
-                stub = bindir / name
-                stub.write_text(text, encoding="utf-8")
-                stub.chmod(0o755)
-
             home = root / "home"
             home.mkdir()
             if prepare_home is not None:
@@ -228,22 +215,17 @@ class PrepareRechunkHostStepTests(unittest.TestCase):
             log.touch()
 
             env = {
-                "PATH": f"{bindir}:{SAFE_PATH}",
                 "HOME": str(home),
                 "STUB_LOG": str(log),
                 "STUB_PODMAN_VERSION": podman_version,
                 "STUB_CRUN_VERSION": crun_version,
             }
 
-            completed = subprocess.run(
-                ["bash", "-c", _step_body(step_name)],
+            completed = run_bash(
+                ["-c", _step_body(step_name)],
+                stubs={"sudo": SUDO_STUB, "podman": VERSION_STUB, "crun": VERSION_STUB},
                 env=env,
-                cwd=tmp,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
+                cwd=root,
             )
             return Result(completed, log.read_text(encoding="utf-8"), home)
 

@@ -34,6 +34,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.bash_launcher import BASH, run_bash
+
 try:
     import yaml
 except ImportError:  # pragma: no cover - exercised only where PyYAML is absent
@@ -44,7 +46,7 @@ WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "agent-audit.yml"
 STEP = "Audit merged agent pull requests"
 
 # A step with no `shell:` key runs under `bash -e {0}`: no pipefail unless the body sets it.
-GITHUB_BASH = ["bash", "--noprofile", "--norc", "-e"]
+GITHUB_BASH_OPTIONS = ("-e",)
 
 REPO = "Danathar/zfs-aurora-complex"
 HIVE = {"login": "app/danathar-atomic-hive", "is_bot": True}
@@ -60,7 +62,7 @@ BEFORE = "2026-10-07T12:00:00Z"
 MAIN_0 = "a0" * 20
 MAIN_1 = "a1" * 20
 
-GH_STUB = r"""#!/usr/bin/env bash
+GH_STUB = r"""#!/bin/bash
 printf '%s\n' "$*" >> "$FIXTURES/calls"
 case "$1 $2" in
   "pr list")
@@ -151,7 +153,7 @@ def _branch_commit(name: str = "c1") -> dict:
 
 
 @unittest.skipIf(yaml is None, "PyYAML is not installed")
-@unittest.skipIf(shutil.which("bash") is None, "bash is not installed")
+@unittest.skipIf(BASH is None, "bash is not installed")
 @unittest.skipIf(shutil.which("jq") is None, "jq is not installed")
 @unittest.skipIf(shutil.which("date") is None, "date is not installed")
 class AuditStepTests(unittest.TestCase):
@@ -176,12 +178,6 @@ class AuditStepTests(unittest.TestCase):
         self.work.mkdir()
         self.fixtures = self.root / "fixtures"
         self.fixtures.mkdir()
-        bin_dir = self.root / "bin"
-        bin_dir.mkdir()
-        gh = bin_dir / "gh"
-        gh.write_text(GH_STUB, encoding="utf-8")
-        gh.chmod(0o755)
-        self.path = f"{bin_dir}:/usr/bin:/bin"
         self.summary = self.root / "summary.md"
 
     def _run(
@@ -218,11 +214,13 @@ class AuditStepTests(unittest.TestCase):
                 )
         (self.fixtures / "prs.json").write_text(json.dumps(listed), encoding="utf-8")
         self.summary.write_text("", encoding="utf-8")
-        return subprocess.run(
-            [*GITHUB_BASH, "-c", self.body],
+        return run_bash(
+            ["-c", self.body],
+            options=GITHUB_BASH_OPTIONS,
+            stubs={"gh": GH_STUB},
+            tools=("jq",),
             cwd=self.work,
             env={
-                "PATH": self.path,
                 "HOME": str(self.root),
                 "FIXTURES": str(self.fixtures),
                 "GH_TOKEN": "stub",
@@ -230,9 +228,6 @@ class AuditStepTests(unittest.TestCase):
                 "SINCE": since,
                 "GITHUB_STEP_SUMMARY": str(self.summary),
             },
-            capture_output=True,
-            text=True,
-            check=False,
         )
 
     def _findings(self) -> list[str]:

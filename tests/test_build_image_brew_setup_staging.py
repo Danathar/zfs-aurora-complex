@@ -21,6 +21,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.bash_launcher import run_bash
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BUILD_IMAGE = REPO_ROOT / "build_files" / "build-image.sh"
 CONTAINERFILE = REPO_ROOT / "Containerfile"
@@ -87,13 +89,7 @@ def run_check(root: Path) -> subprocess.CompletedProcess[str]:
     with tempfile.NamedTemporaryFile("w", suffix=".sh", encoding="utf-8") as handle:
         handle.write(script)
         handle.flush()
-        return subprocess.run(
-            ["bash", handle.name, str(root)],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
+        return run_bash([handle.name, str(root)], timeout=30)
 
 
 def fixture_unit(root: Path, content: str | None) -> None:
