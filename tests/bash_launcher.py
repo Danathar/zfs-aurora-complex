@@ -5,7 +5,7 @@ Doing: Starts bash by absolute path with `--norc --noprofile`, closes its stdin,
 Why: A socket on stdin makes bash load `~/.bashrc`, which can put `/usr/bin` ahead of the stubs, and `/usr/bin` on `PATH` lets any tool with no stub resolve to the real one. Either runs a real `buildah`, `podman`, `skopeo` or `cosign` against a developer's own container storage and registry credentials. #371 closed that for two test files; this closes it for every test that starts bash (#373).
 Goal: Make a test that could reach a real tool fail before the step runs, and make it impossible to start bash from a test without the protections.
 
-tests/test_bash_launcher.py holds the launcher to this and fails when a test file starts bash any other way. That scan gives a precise error at lint time and cannot be complete, so the guarantee is the runtime hook in tests/subprocess_guard.py: it refuses every process start in the test process that the launcher did not make, and the launcher marks its own starts and registers its stub directory with it.
+tests/test_bash_launcher.py holds the launcher to this and fails when a test file starts bash any other way. That scan gives a precise error at lint time and cannot be complete, so the guarantee is the runtime hook in tests/subprocess_guard.py: it refuses every shell the launcher did not start and every real container or network tool in the test process. The launcher marks the one bash it starts with `launcher_call(BASH)`, which no other file may use, and registers its stub directory with it.
 
 The launcher passes nothing else through to `subprocess`: `executable=`, `shell=True` and `preexec_fn` are not parameters. A utility that cannot be found, or no bash on the machine, is an error and never a skipped step.
 
@@ -149,7 +149,7 @@ def refuse_unless_stubbed(
     """
 
     names = [tool for tool in GUARDED_TOOLS if tool not in real]
-    with subprocess_guard.launcher_call():
+    with subprocess_guard.launcher_call(BASH):
         probe = subprocess.run(
             [
                 BASH,
@@ -253,12 +253,12 @@ def run_bash(
 
         working_directory = Path(cwd) if cwd is not None else home
         stdin = {"stdin": subprocess.DEVNULL} if input is None else {"input": input}
-        # The runtime guard (tests/subprocess_guard.py) refuses any process start that is not
-        # marked as the launcher's, so the probe and the step are the only places bash starts,
-        # and only guarded tools inside this stub directory may run.
+        # The runtime guard (tests/subprocess_guard.py) refuses any shell that is not the BASH
+        # marked here, so the probe and the step are the only places bash starts, and only
+        # guarded tools inside this stub directory may run.
         with subprocess_guard.launcher_stub_directory(stub_directory):
             refuse_unless_stubbed(stub_directory, environment, working_directory, real=real)
-            with subprocess_guard.launcher_call():
+            with subprocess_guard.launcher_call(BASH):
                 return subprocess.run(
                     [BASH, *BASH_FLAGS, *options, *args],
                     capture_output=True,
