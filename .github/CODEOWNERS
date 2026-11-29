@@ -8,31 +8,31 @@
 # one of them `needs-owner-merge` and leaves it for a person to merge. That
 # setting lives on the Hive, not in this repository.
 #
+# The list is the files that hold or reach the image-signing key. Owner
+# decision 2026-11-29 (Danathar) cut it back to those: every other workflow,
+# the promotion code, the rulesets and this file are merged by the Hive once its
+# reviewer approves and the required checks pass.
+#
 # This file only makes GitHub ask the owner to review such a pull request. Every
-# other change, Tier 3 or not, merges on the required check and the Hive's AI
+# other change, Tier 3 or not, merges on the required checks and the Hive's AI
 # reviewer, with no owner review (see docs/branch-protection.md).
 #
 # tests/test_codeowners.py fails if this list stops being exactly these paths,
 # if a catch-all `*` line comes back, or if a line owns a file the
 # area/safety-critical label in .github/labeler.yml does not cover.
 
-# Image signing: the public key, the signing and promotion code, the policy the
-# image installs to verify signatures, the action that installs the cosign
-# binary the signing key is handed to (#177, option B), and the action that
-# pushes the image that is then signed.
+# Image signing: the public key, the signing code, the policy the image
+# installs to verify signatures, the action that installs the cosign binary the
+# signing key is handed to (#177, option B), and the action that pushes the
+# image that is then signed.
 /cosign.pub                                                   @Danathar
 /ci_tools/sign_image.py                                       @Danathar
-/ci_tools/promote_stable.py                                   @Danathar
 /files/scripts/configure_signing_policy.py                    @Danathar
 /.github/actions/install-signing-tools/                       @Danathar
 /.github/actions/publish-native-image/                        @Danathar
 
-# Every workflow, not only build.yml. The production-signing environment has a
-# branch policy but no required reviewer, so any workflow on main can ask for it
-# and be handed the cosign key. That makes every workflow part of the signing
-# path.
-/.github/workflows/                                           @Danathar
-
-# What keeps main behind a pull request, and this file.
-/.github/rulesets/                                            @Danathar
-/.github/CODEOWNERS                                           @Danathar
+# The one workflow that reads the signing key, and the test that fails when any
+# other workflow reads it. Every other workflow is kept away from the key by that
+# test, so it is merged by the Hive like any other change.
+/.github/workflows/build.yml                                  @Danathar
+/tests/test_security_ai_doc.py                                @Danathar

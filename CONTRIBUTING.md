@@ -258,12 +258,15 @@ patches the call to raise.
 ### Mutation check: would a test notice the change breaking?
 
 Coverage says a line ran, not that a test checks what it does. On every pull
-request, the advisory `Mutation check (advisory)` job in `test.yml` runs
+request, the required `Mutation check (advisory)` job in `test.yml` runs
 [`tests/mutation_check.py`](./tests/mutation_check.py): it makes small
 deliberate breaks (a *mutant*: a flipped comparison, a changed number) on only
 the lines you changed in the measured modules, runs the test files that import
 each module, and lists every mutant no test failed on in the job's step
-summary. It never blocks a merge.
+summary. It is a required check on `main`: a survivor must be killed with a
+test, or accepted in `.mutation-survivors.json` with a reason, before the pull
+request can merge. The job still has `continue-on-error: true`, so until that
+is removed a failing run reports success. Treat a survivor as blocking anyway.
 
 It also covers the git guard hook, `.claude/hooks/gate-git-diff.sh`, which is
 bash and so not a measured module. When a pull request changes it, the check

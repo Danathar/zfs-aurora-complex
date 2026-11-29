@@ -97,17 +97,21 @@ Every file in `.github/workflows/` has an entry here.
 
 ### `test.yml` — "Run Python Tests"
 
-- **Means:** lint, the unit suite or a per-module coverage floor failed. The
-  required job is "Python Unit Tests". A red run stops the pull request from
-  merging. It does not stop a publish, because `build.yml` never runs it.
+- **Means:** lint, the unit suite or a per-module coverage floor failed, or a
+  changed line survived the mutation check. The required jobs are "Python Unit
+  Tests" and "Mutation check (advisory)". A red run stops the pull request from
+  merging. It does not stop a publish, because `build.yml` never runs it. For the
+  mutation job, kill each survivor with a test or accept it in
+  `.mutation-survivors.json` with a reason
+  ([`CONTRIBUTING.md`](../CONTRIBUTING.md#mutation-check-would-a-test-notice-the-change-breaking)).
 - **First:** `gh run view <run-id> --log-failed`. Then reproduce locally with
   `python3 -m pytest tests/ -v` and the `ruff check` command from the step "Lint
   with ruff" in `test.yml`. Read the failing assertion before deciding the test is
   stale: a red test on a Renovate pull request has been the guard working
   ([`docs/metrics/2026-10-11.md`](./metrics/2026-10-11.md)).
 - **Detail:** [`quality.md`](./quality.md), "The gates".
-  [`branch-protection.md`](./branch-protection.md) for why that check is the
-  required one.
+  [`branch-protection.md`](./branch-protection.md) for why those checks are the
+  required ones.
 
 ### `labeler.yml` — "Labeler"
 
@@ -360,7 +364,8 @@ Every file in `.github/workflows/` has an entry here.
 
   Then take the highest risk tier of the files it touches
   ([`risk-tiers.md`](./risk-tiers.md)). An agent may not merge a change to
-  image signing, a workflow, the rulesets or `CODEOWNERS`; the Hive labels those
+  a file that holds or reaches the image-signing key (the signing files,
+  `build.yml`, `tests/test_security_ai_doc.py`); the Hive labels those
   `needs-owner-merge` and leaves them for a person.
 - **Then:** review it with [`review-rubric.md`](./review-rubric.md): a weakened
   fail-closed check first, then the safety-critical statement, then rollback.
