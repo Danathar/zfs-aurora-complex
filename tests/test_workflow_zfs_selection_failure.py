@@ -33,6 +33,7 @@ except ImportError:  # pragma: no cover - exercised only where PyYAML is absent
     yaml = None
 
 import ci_tools.classify_akmods_failure as classifier
+from tests.bash_launcher import run_bash
 from tests.test_workflow_akmods_triage_guards import WORKFLOW_PATH as TRIAGE_PATH
 from tests.test_workflow_akmods_triage_guards import evaluate
 
@@ -40,7 +41,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 BUILD_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "build.yml"
 PREPARE_ACTION = REPO_ROOT / ".github" / "actions" / "prepare-main-akmods" / "action.yml"
 
-RUNNER_SHELL = ["bash", "--noprofile", "--norc", "-eo", "pipefail"]
+# The options the runner gives a step: `bash -eo pipefail`. The launcher adds `--noprofile --norc`.
+RUNNER_SHELL_OPTIONS = ("-eo", "pipefail")
 
 STICKY_STEP = "Open or update sticky issue on failed run"
 META_PARSE_ERROR = "OpenZFS 2.5.1 META has no Linux-Maximum line"
@@ -102,27 +104,14 @@ class SelectionFailureReachesTheStickyIssueTests(unittest.TestCase):
     def _fail_the_step(self, site: dict, error: str, root: Path) -> subprocess.CompletedProcess:
         steps = site["load"]()
         step = _named(steps, site["run_step"])
-        bindir = root / "bin"
-        bindir.mkdir()
-        stub = bindir / "python3"
-        stub.write_text(PYTHON_STUB, encoding="utf-8")
-        stub.chmod(0o755)
         script = root / "step.sh"
         script.write_text(step["run"], encoding="utf-8")
-        env = {
-            "PATH": f"{bindir}:/usr/bin:/bin",
-            "HOME": str(root),
-            "STUB_ERROR": error,
-        }
-        return subprocess.run(
-            RUNNER_SHELL + [str(script)],
-            env=env,
+        return run_bash(
+            [str(script)],
+            stubs={"python3": PYTHON_STUB},
+            options=RUNNER_SHELL_OPTIONS,
+            env={"HOME": str(root), "STUB_ERROR": error},
             cwd=root,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
         )
 
     def _classify(self, site: dict, root: Path) -> dict | None:
