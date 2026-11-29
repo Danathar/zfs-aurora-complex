@@ -19,7 +19,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import ci_tools.classify_akmods_failure as script
-from ci_tools.common import CiToolError
 from ci_tools.classify_akmods_failure import (
     FAILURE_KIND_TRANSIENT_NETWORK,
     FAILURE_KIND_UNKNOWN,
@@ -34,6 +33,7 @@ from ci_tools.classify_akmods_failure import (
     zfs_meta_error_from_log,
     zfs_metadata_from_log,
 )
+from ci_tools.common import CiToolError
 from ci_tools.zfs_release import (
     fetch_openzfs_meta,
     resolve_linux_maximum,
