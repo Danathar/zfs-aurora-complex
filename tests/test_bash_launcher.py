@@ -39,13 +39,21 @@ from tests.bash_launcher import (
 
 TESTS_DIR = Path(__file__).resolve().parent
 
-# The only files that may name a shell, by path and not by name: the launcher itself, and this
-# file, whose fixtures below are strings the scanner reads and never code it runs.
-EXEMPT = frozenset({TESTS_DIR / "bash_launcher.py", TESTS_DIR / "test_bash_launcher.py"})
+# The only file that may name a shell, by exact path and not by name: the launcher itself. This
+# file is scanned like any other: its fixtures are strings the scanner reads, never code it runs.
+# The scan gives a precise error at lint time and cannot be complete. The guarantee that no test
+# starts a shell or a real container tool is the runtime hook in tests/subprocess_guard.py.
+EXEMPT = frozenset({TESTS_DIR / "bash_launcher.py"})
 
-# Files that may read the host's PATH. This one builds a clean git environment and starts git and
-# nothing else with it; no repository Python or script runs under it.
-MAY_READ_HOST_PATH = frozenset({TESTS_DIR / "test_claude_settings_git_env.py"})
+# Files that may read the host's PATH. The first builds a clean git environment and starts git and
+# nothing else with it; no repository Python or script runs under it. The second is the runtime
+# guard, whose job is to put refusing stubs ahead of the host's PATH for the whole test process.
+MAY_READ_HOST_PATH = frozenset(
+    {
+        TESTS_DIR / "test_claude_settings_git_env.py",
+        TESTS_DIR / "subprocess_guard.py",
+    }
+)
 
 SHELL_NAMES = {"ash", "bash", "dash", "ksh", "sh", "zsh"}
 SUBPROCESS_FUNCTIONS = {
@@ -242,6 +250,8 @@ def shell_launches(source: str, scripts: Collection[str] = frozenset()) -> list[
                         found.append((node.lineno, f"passes {keyword.arg}= to run_bash"))
             if owner == "subprocess" and function in SUBPROCESS_FUNCTIONS:
                 argv = node.args[0] if node.args else None
+                if function in {"getoutput", "getstatusoutput"}:
+                    found.append((node.lineno, f"calls subprocess.{function}, which starts /bin/sh"))
                 for keyword in node.keywords:
                     if keyword.arg == "args":
                         argv = keyword.value
@@ -668,6 +678,9 @@ class ScannerTests(unittest.TestCase):
             "import subprocess\nsubprocess.run(body, shell=True)",
             "import os\nos.system(body)",
             "import os\nos.popen(body)",
+            "import subprocess\nsubprocess.getoutput(body)",
+            "import subprocess\nsubprocess.getstatusoutput(body)",
+            "from subprocess import getoutput\ngetoutput(body)",
             'import shutil\nBASH = shutil.which("bash")',
             'GITHUB_BASH = ["bash", "--noprofile", "--norc", "-e"]',
             'RUNNER_SHELL: list[str] = ["bash", "-eo", "pipefail"]',
@@ -886,10 +899,11 @@ class HostPathScannerTests(unittest.TestCase):
 
 
 class OnlyTheLauncherStartsBashTests(unittest.TestCase):
-    def test_only_the_launcher_and_this_file_are_exempt_and_by_path(self) -> None:
+    def test_only_the_launcher_is_exempt_and_by_exact_path(self) -> None:
         self.assertTrue(is_exempt(TESTS_DIR / "bash_launcher.py"))
-        self.assertTrue(is_exempt(TESTS_DIR / "test_bash_launcher.py"))
         for path in (
+            TESTS_DIR / "test_bash_launcher.py",
+            TESTS_DIR / "subprocess_guard.py",
             TESTS_DIR / "e2e" / "bash_launcher.py",
             TESTS_DIR / "helpers" / "test_bash_launcher.py",
             TESTS_DIR / "test_something.py",
@@ -929,7 +943,8 @@ class OnlyTheLauncherStartsBashTests(unittest.TestCase):
         )
 
     def test_the_launcher_is_the_only_exempt_code_that_starts_a_shell(self) -> None:
-        # The exemption is for the one file that must name bash. This file starts none itself.
+        # The exemption is for the one file that must name bash. This file is scanned like the
+        # rest and starts none itself.
         own = (TESTS_DIR / "test_bash_launcher.py").read_text(encoding="utf-8")
         self.assertEqual(shell_launches(own, repo_shell_scripts(TESTS_DIR.parent)), [])
         launcher = (TESTS_DIR / "bash_launcher.py").read_text(encoding="utf-8")

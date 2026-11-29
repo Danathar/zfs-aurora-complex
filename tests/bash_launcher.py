@@ -5,7 +5,7 @@ Doing: Starts bash by absolute path with `--norc --noprofile`, closes its stdin,
 Why: A socket on stdin makes bash load `~/.bashrc`, which can put `/usr/bin` ahead of the stubs, and `/usr/bin` on `PATH` lets any tool with no stub resolve to the real one. Either runs a real `buildah`, `podman`, `skopeo` or `cosign` against a developer's own container storage and registry credentials. #371 closed that for two test files; this closes it for every test that starts bash (#373).
 Goal: Make a test that could reach a real tool fail before the step runs, and make it impossible to start bash from a test without the protections.
 
-tests/test_bash_launcher.py holds the launcher to this and fails when a test file starts bash any other way.
+tests/test_bash_launcher.py holds the launcher to this and fails when a test file starts bash any other way. That scan gives a precise error at lint time and cannot be complete, so the guarantee is the runtime hook in tests/subprocess_guard.py: it refuses every process start in the test process that the launcher did not make, and the launcher marks its own starts and registers its stub directory with it.
 
 The launcher passes nothing else through to `subprocess`: `executable=`, `shell=True` and `preexec_fn` are not parameters. A utility that cannot be found, or no bash on the machine, is an error and never a skipped step.
 
@@ -20,6 +20,8 @@ import subprocess
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
+
+from tests import subprocess_guard
 
 # Absolute, so no PATH lookup decides which bash starts.
 BASH = next((path for path in ("/usr/bin/bash", "/bin/bash") if os.access(path, os.X_OK)), None)
@@ -147,23 +149,24 @@ def refuse_unless_stubbed(
     """
 
     names = [tool for tool in GUARDED_TOOLS if tool not in real]
-    probe = subprocess.run(
-        [
-            BASH,
-            *BASH_FLAGS,
-            "-c",
-            'for tool in "$@"; do command -v "${tool}" || echo "not found: ${tool}"; done',
-            "probe",
-            *names,
-        ],
-        env=dict(environment),
-        cwd=cwd,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
+    with subprocess_guard.launcher_call():
+        probe = subprocess.run(
+            [
+                BASH,
+                *BASH_FLAGS,
+                "-c",
+                'for tool in "$@"; do command -v "${tool}" || echo "not found: ${tool}"; done',
+                "probe",
+                *names,
+            ],
+            env=dict(environment),
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
     expected = [f"{stub_directory}/{tool}" for tool in names]
     resolved = probe.stdout.splitlines()
     if probe.returncode != 0 or resolved != expected:
@@ -249,16 +252,20 @@ def run_bash(
         environment.update(environment_extra)
 
         working_directory = Path(cwd) if cwd is not None else home
-        refuse_unless_stubbed(stub_directory, environment, working_directory, real=real)
-
         stdin = {"stdin": subprocess.DEVNULL} if input is None else {"input": input}
-        return subprocess.run(
-            [BASH, *BASH_FLAGS, *options, *args],
-            capture_output=True,
-            text=text,
-            check=False,
-            env=environment,
-            cwd=working_directory,
-            timeout=timeout,
-            **stdin,
-        )
+        # The runtime guard (tests/subprocess_guard.py) refuses any process start that is not
+        # marked as the launcher's, so the probe and the step are the only places bash starts,
+        # and only guarded tools inside this stub directory may run.
+        with subprocess_guard.launcher_stub_directory(stub_directory):
+            refuse_unless_stubbed(stub_directory, environment, working_directory, real=real)
+            with subprocess_guard.launcher_call():
+                return subprocess.run(
+                    [BASH, *BASH_FLAGS, *options, *args],
+                    capture_output=True,
+                    text=text,
+                    check=False,
+                    env=environment,
+                    cwd=working_directory,
+                    timeout=timeout,
+                    **stdin,
+                )
