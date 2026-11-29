@@ -69,6 +69,87 @@ class ConfigureSigningPolicyTests(unittest.TestCase):
             self.assertIn("ghcr.io/example/zfs-aurora-complex", registry_text)
             self.assertIn("use-sigstore-attachments: true", registry_text)
 
+    def test_main_merges_into_existing_policy_and_keeps_other_rules(self) -> None:
+        # Inside the image the base layer already ships policy.json, so the
+        # merge path is the one a booted machine gets. A rule for another
+        # registry and the default must survive; a stale rule for this
+        # repository must be replaced, not appended to.
+        module = load_module()
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            policy_file = temp_root / "policy.json"
+            registries_dir = temp_root / "registries.d"
+            key_path = temp_root / "keys" / "zfs-aurora-complex.pub"
+            key_path.parent.mkdir(parents=True, exist_ok=True)
+            key_path.write_text("public-key", encoding="utf-8")
+            image_repo = "ghcr.io/example/zfs-aurora-complex"
+            other_rule = [{"type": "sigstoreSigned", "keyPath": "/etc/pki/containers/other.pub"}]
+            policy_file.write_text(
+                json.dumps(
+                    {
+                        "default": [{"type": "reject"}],
+                        "transports": {
+                            "docker": {
+                                "ghcr.io/other/image": other_rule,
+                                image_repo: [{"type": "insecureAcceptAnything"}],
+                            },
+                            "docker-daemon": {"": [{"type": "insecureAcceptAnything"}]},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with patch.dict(
+                os.environ,
+                {
+                    "IMAGE_REPO": image_repo,
+                    "SIGNING_KEY_FILENAME": "zfs-aurora-complex.pub",
+                    "POLICY_FILE": str(policy_file),
+                    "REGISTRIES_DIR": str(registries_dir),
+                    "KEY_PATH": str(key_path),
+                },
+                clear=False,
+            ):
+                module.main()
+
+            policy_data = json.loads(policy_file.read_text(encoding="utf-8"))
+            self.assertEqual(policy_data["default"], [{"type": "reject"}])
+            self.assertEqual(policy_data["transports"]["docker"]["ghcr.io/other/image"], other_rule)
+            self.assertEqual(
+                policy_data["transports"]["docker-daemon"],
+                {"": [{"type": "insecureAcceptAnything"}]},
+            )
+            self.assertEqual(
+                policy_data["transports"]["docker"][image_repo],
+                [
+                    {
+                        "type": "sigstoreSigned",
+                        "keyPath": str(key_path),
+                        "signedIdentity": {"type": "matchRepository"},
+                    }
+                ],
+            )
+            self.assertEqual(policy_file.stat().st_mode & 0o777, 0o644)
+
+    def test_main_refuses_when_a_required_variable_is_blank(self) -> None:
+        module = load_module()
+
+        for name in ("IMAGE_REPO", "SIGNING_KEY_FILENAME"):
+            with self.subTest(name=name):
+                env = {
+                    "IMAGE_REPO": "ghcr.io/example/zfs-aurora-complex",
+                    "SIGNING_KEY_FILENAME": "zfs-aurora-complex.pub",
+                    name: "   ",
+                }
+                with patch.dict(os.environ, env, clear=False), self.assertRaises(SystemExit) as ctx:
+                    module.main()
+                self.assertEqual(
+                    str(ctx.exception),
+                    f"Missing required environment variable: {name}",
+                )
+
     def test_registry_file_path_uses_full_repo_path(self) -> None:
         module = load_module()
         registries_dir = Path("/tmp/registries.d")
