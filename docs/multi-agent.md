@@ -211,7 +211,8 @@ the work has to keep:
 
 ### A pull request does not have to be up to date before it merges
 
-The required check is `Python Unit Tests`. The ruleset in
+The required checks are `Python Unit Tests` and `Mutation check (advisory)`.
+The ruleset in
 [`.github/rulesets/main-checks.json`](../.github/rulesets/main-checks.json)
 sets `strict_required_status_checks_policy` to `false`. In plain terms: a pull
 request whose check passed on its own head commit can merge even when `main`
@@ -263,12 +264,13 @@ gh pr list --state merged --limit 1000 --json mergedBy \
 ```
 
 A merge to `main` builds, signs and promotes the image, so the required checks are
-the gate. The rulesets require a pull request and a passing `Python Unit Tests`;
+the gate. The rulesets require a pull request and a passing `Python Unit Tests`
+and mutation check;
 they require no approving review, code owner review included (owner decision
 2026-11-23), and the only bypass actor is the Renovate app, which may merge its
 own non-major updates but cannot skip the required check. They apply to the
-Hive app as to anyone else. What keeps image signing, workflows, the rulesets
-and `CODEOWNERS` behind a person is the Hive's own `human_merge_paths` gate, which
+Hive app as to anyone else. What keeps the files that hold or reach the image-signing
+key behind a person is the Hive's own `human_merge_paths` gate, which
 labels such a pull request `needs-owner-merge` and does not merge it
 ([`branch-protection.md`](./branch-protection.md#the-ruleset)).
 
@@ -291,13 +293,13 @@ button for anything in Tier 3" among the things standing in place of an in-repo
 agent, and nothing enforced it then. The maintainer chose to enforce it (#177):
 `CODEOWNERS` listed the Tier 3 paths, and the ruleset required the code owner's
 approval for them. On 2026-11-23 the owner narrowed that: code owner review is
-off, most of Tier 3 merges on the required check and the Hive's AI reviewer,
-and only the paths [`.github/CODEOWNERS`](../.github/CODEOWNERS) now lists
-(image signing, workflows, the rulesets and `CODEOWNERS`) wait for a person,
-held by the Hive's `human_merge_paths` gate. Workflows stay on the list because
-the `production-signing` environment has a branch policy but no required
-reviewer, so any workflow on `main` can ask for it and be handed the cosign
-key. That makes every workflow part of the signing path. To list the Tier 3
+off, most of Tier 3 merges on the required checks and the Hive's AI reviewer,
+and only the paths [`.github/CODEOWNERS`](../.github/CODEOWNERS) now lists wait
+for a person, held by the Hive's `human_merge_paths` gate. On 2026-11-29 the
+owner cut that list to the files that hold or reach the image-signing key
+(image signing, `build.yml` and the test that keeps the key out of the other
+workflows); the other workflows, the promotion code, the rulesets and
+`CODEOWNERS` came off it. To list the Tier 3
 pull requests the Hive app has merged:
 
 ```bash

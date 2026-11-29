@@ -107,8 +107,10 @@ class RulesetClaimTests(unittest.TestCase):
     def test_the_required_check_is_the_one_the_page_names(self) -> None:
         params = ruleset_rule("required_status_checks")["parameters"]
         contexts = [c["context"] for c in params["required_status_checks"]]
-        self.assertEqual(contexts, ["Python Unit Tests"])
-        self.assertIn("The required check is `Python Unit Tests`", doc_text())
+        self.assertEqual(contexts, ["Python Unit Tests", "Mutation check (advisory)"])
+        self.assertIn(
+            "The required checks are `Python Unit Tests` and `Mutation check (advisory)`", doc_text()
+        )
 
     def test_no_approval_not_even_the_code_owners_and_only_renovate_bypasses(self) -> None:
         params = ruleset_rule("pull_request")["parameters"]

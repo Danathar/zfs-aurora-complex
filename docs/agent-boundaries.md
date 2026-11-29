@@ -25,8 +25,8 @@ much review a change needs is [`risk-tiers.md`](./risk-tiers.md).
 | Gate | What it stops | Holds for | Explained in |
 | --- | --- | --- | --- |
 | [`.github/rulesets/main.json`](../.github/rulesets/main.json) | Any change reaching `main` except as a pull request merge. Deleting or rewriting `main`. Its one bypass actor, the Renovate app, may only merge a pull request past its rules; nothing may bypass the required check in [`main-checks.json`](../.github/rulesets/main-checks.json). | every agent and every person | [branch-protection.md](./branch-protection.md#the-ruleset) |
-| The Hive's `human_merge_paths` setting, mirrored by [`.github/CODEOWNERS`](../.github/CODEOWNERS) | The Hive merging a pull request that touches image signing, a workflow, the rulesets or `CODEOWNERS`: it labels it `needs-owner-merge` and leaves it for a person. | the Hive only: GitHub does not enforce it, since the ruleset's `require_code_owner_review` is `false`, so a person or Renovate merging is not held | [branch-protection.md](./branch-protection.md#the-ruleset) |
-| The required `Python Unit Tests` check in [`test.yml`](../.github/workflows/test.yml) | Merging a pull request whose unit suite or `ruff check` fails. | every agent and every person | [branch-protection.md](./branch-protection.md#the-ruleset) |
+| The Hive's `human_merge_paths` setting, mirrored by [`.github/CODEOWNERS`](../.github/CODEOWNERS) | The Hive merging a pull request that touches a file that holds or reaches the image-signing key (the signing files, `build.yml` and the test that keeps the key out of other workflows): it labels it `needs-owner-merge` and leaves it for a person. | the Hive only: GitHub does not enforce it, since the ruleset's `require_code_owner_review` is `false`, so a person or Renovate merging is not held | [branch-protection.md](./branch-protection.md#the-ruleset) |
+| The required `Python Unit Tests` and `Mutation check (advisory)` checks in [`test.yml`](../.github/workflows/test.yml) | Merging a pull request whose unit suite or `ruff check` fails, or whose changed lines leave a mutant no test kills and `.mutation-survivors.json` does not accept (the mutation job still has `continue-on-error`, so until it is removed a failing run reports success). | every agent and every person | [branch-protection.md](./branch-protection.md#the-ruleset) |
 | [`.github/policies/workflow-permissions.json`](../.github/policies/workflow-permissions.json) | A workflow's `GITHUB_TOKEN` gaining a scope the policy file does not grant: the unit suite fails until the same pull request changes both. | every agent | [SECURITY-AI.md](./SECURITY-AI.md#what-an-agent-may-do-unattended) |
 | [`.claude/settings.json`](../.claude/settings.json) | Signing, registry pushes and deletes, merging, dispatching a workflow, releases, secrets, labels, the force-push and delete spellings a prefix rule can see, `git reset --hard`, `git clean`, destructive `zpool` and `zfs` commands, and reading `cosign.key`, `cosign.key.*`, `.env`, `.pem`/`.p12` files or SSH keys named `id_rsa`/`id_ed25519` (a key under another name is not denied). It asks before an ordinary push, commit or pull request. | Claude Code sessions only | [SECURITY-AI.md](./SECURITY-AI.md#the-agent-permission-boundary) |
 | [`.claude/hooks/gate-git-diff.sh`](../.claude/hooks/gate-git-diff.sh) | An allow-listed command, such as `git diff` or `gh pr view --jq`, spelled so it reads or writes a file the deny rules protect, or prints the environment, whether it stands alone, behind another program, or in a string handed to a shell. | Claude Code sessions only | [SECURITY-AI.md](./SECURITY-AI.md#the-agent-permission-boundary) |
@@ -75,11 +75,13 @@ Review is what catches it.
 ## Why CODEOWNERS lists only the owner-merge paths
 
 Owner decision 2026-11-23 (Danathar): ordinary changes merge without the
-owner's review; only image signing, workflows, the rulesets and `CODEOWNERS`
-still need the owner. Workflows are on the list because the
-`production-signing` environment has a branch policy but no required reviewer,
-so any workflow on `main` can ask for it and be handed the cosign key. That
-makes every workflow part of the signing path. The ruleset sets
+owner's review. Owner decision 2026-11-29 (Danathar) cut what still needs the
+owner to the files that hold or reach the image-signing key: `cosign.pub`, the
+signing script and policy, the two signing actions, `build.yml` (the one
+workflow that reads the key) and `tests/test_security_ai_doc.py` (the test that
+fails when another workflow does). Every other workflow, the promotion code, the
+rulesets and `CODEOWNERS` are merged by the Hive once its reviewer approves and
+the required checks pass. The ruleset sets
 `require_code_owner_review` to `false` and needs no other approval, so
 `CODEOWNERS` no longer blocks a merge.
 [`.github/CODEOWNERS`](../.github/CODEOWNERS) lists the paths the Hive's

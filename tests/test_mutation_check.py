@@ -942,7 +942,6 @@ class DumpTests(unittest.TestCase):
                     dump_row("core/NumberReplacer", 1, "killed"),
                     dump_row("core/ReplaceComparisonOperator_Eq_NotEq", 2, "survived"),
                     dump_row("core/NumberReplacer", 1, "survived"),
-                    dump_row("core/AddNot", 2, None),
                     dump_row("core/AddNot", 2, None, worker="skipped"),
                 ]
             )
@@ -963,6 +962,36 @@ class DumpTests(unittest.TestCase):
                     },
                 ],
             )
+
+    def test_a_mutant_no_test_result_exists_for_is_reported(self) -> None:
+        # cosmic-ray 8.7 raises inside its worker when ExceptionReplacer meets
+        # a dotted name such as `http.client.HTTPException`, so that mutant is
+        # never tested. Passing it would read as clean.
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "m.py").write_text("a = 1\n")
+            for worker, outcome in (
+                ("exception", "incompetent"),
+                ("abnormal", None),
+                ("no-test", None),
+                ("normal", "incompetent"),
+                ("normal", None),
+            ):
+                with self.subTest(worker=worker, outcome=outcome):
+                    found = survivors(
+                        dump_row("core/ExceptionReplacer", 1, outcome, worker=worker), Path(tmp)
+                    )
+                    self.assertEqual([s["operator"] for s in found], ["core/ExceptionReplacer"])
+
+    def test_only_a_killed_or_skipped_mutant_is_left_out(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "m.py").write_text("a = 1\n")
+            dump = "\n".join(
+                [
+                    dump_row("core/NumberReplacer", 1, "killed"),
+                    dump_row("core/NumberReplacer", 1, None, worker="skipped"),
+                ]
+            )
+            self.assertEqual(survivors(dump, Path(tmp)), [])
 
     def test_counts_each_outcome(self) -> None:
         dump = "\n".join(

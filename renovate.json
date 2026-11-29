@@ -102,13 +102,20 @@
       "matchManagers": ["dockerfile"]
     },
     {
-      "description": "Never automerge an OpenZFS minor-line bump. A new minor line can introduce new on-disk pool feature flags, and once those are activated on a pool the previous image can no longer import it -- which would break this repo's rollback-to-previous-image recovery path. Changing the configured line must stay a deliberate decision; the build moves to a newer line on its own only when the newest upstream kernel needs it (x.y.1 or later, never back, with an informational issue).",
+      "description": "Label routine updates `hive-review`, the hive's opt-in label (owner decision 2026-11-29), so the hive merges a green one right away instead of waiting for the scanner agent. Major updates match nothing here and get no label. This rule comes before the OpenZFS and cosign rules below because `labels` replaces rather than adds: their `hold` label takes over for those two dependencies, so neither ever carries `hive-review`.",
+      "labels": ["hive-review"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"]
+    },
+    {
+      "description": "Never automerge an OpenZFS minor-line bump. A new minor line can introduce new on-disk pool feature flags, and once those are activated on a pool the previous image can no longer import it -- which would break this repo's rollback-to-previous-image recovery path. Changing the configured line must stay a deliberate decision; the build moves to a newer line on its own only when the newest upstream kernel needs it (x.y.1 or later, never back, with an informational issue). The `hold` label is what keeps the hive from merging this PR: `automerge: false` only governs Renovate, and the hive's own merge path for trusted bots does not read it. The hive never merges a PR carrying `hold`, so only the owner can lift it (AGENTS.md section 9 lets the owner do so when :latest already runs exactly the new line).",
       "automerge": false,
+      "labels": ["hold"],
       "matchPackageNames": ["openzfs/zfs"]
     },
     {
-      "description": "Never automerge a cosign version bump. docs/architecture-overview.md carries version-specific compatibility claims (legacy signature format, the --new-bundle-format flag the akmods build container's preinstalled cosign does not recognize) checked against the currently pinned version and that preinstalled cosign; a new pin needs those claims re-verified, not just installed. The weekly group below leaves cosign out, so a cosign bump waits for the owner in its own PR instead of holding back the whole week's group: Renovate automerges a group only when every update in it may automerge.",
+      "description": "Never automerge a cosign version bump. docs/architecture-overview.md carries version-specific compatibility claims (legacy signature format, the --new-bundle-format flag the akmods build container's preinstalled cosign does not recognize) checked against the currently pinned version and that preinstalled cosign; a new pin needs those claims re-verified, not just installed. The weekly group below leaves cosign out, so a cosign bump waits for the owner in its own PR instead of holding back the whole week's group: Renovate automerges a group only when every update in it may automerge. The `hold` label is what keeps the hive from merging this PR: `automerge: false` only governs Renovate, and the hive's own merge path for trusted bots does not read it.",
       "automerge": false,
+      "labels": ["hold"],
       "matchPackageNames": ["sigstore/cosign"]
     },
     {

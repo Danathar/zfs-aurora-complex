@@ -172,9 +172,11 @@ class RulesetRowTests(unittest.TestCase):
         ruleset = json.loads(CHECKS_RULESET.read_text(encoding="utf-8"))
         (checks,) = [r for r in ruleset["rules"] if r["type"] == "required_status_checks"]
         contexts = [c["context"] for c in checks["parameters"]["required_status_checks"]]
-        self.assertEqual(contexts, ["Python Unit Tests"])
+        self.assertEqual(contexts, ["Python Unit Tests", "Mutation check (advisory)"])
+        self.assertIn("`Mutation check (advisory)`", row)
         workflow = (REPO_ROOT / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
         self.assertRegex(workflow, r"(?m)^    name: Python Unit Tests$")
+        self.assertRegex(workflow, r"(?m)^    name: Mutation check \(advisory\)$")
 
     def test_the_policy_file_the_row_names_is_the_one_the_test_reads(self) -> None:
         test_source = (REPO_ROOT / "tests" / "test_workflow_permissions_policy.py").read_text(
