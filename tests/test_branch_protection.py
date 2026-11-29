@@ -42,6 +42,9 @@ GITHUB_ACTIONS_APP_ID = 15368
 RENOVATE_BYPASS = {"actor_id": 2740, "actor_type": "Integration", "bypass_mode": "pull_request"}
 REPO_SLUG = "Danathar/zfs-aurora-complex"
 RULE_TYPES = {"deletion", "non_fast_forward", "pull_request", "required_status_checks"}
+# The mutation job is a required check since 2026-11-29. Its `if:` is true for every pull request.
+MUTATION_CONTEXT = "Mutation check (advisory)"
+MUTATION_IF = "github.event_name == 'pull_request'"
 NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4}
 
 BACKTICKED_RE = re.compile(r"`([^`]+)`")
@@ -170,6 +173,11 @@ class RulesetKeepsMainBehindAPullRequest(unittest.TestCase):
         # repository means nothing can merge, including the change that relaxes this.
         self.assertEqual(self.rules["pull_request"]["required_approving_review_count"], 0)
 
+    def test_the_mutation_check_is_required_beside_the_unit_tests(self) -> None:
+        # Owner decision 2026-11-29: a hive pull request merged with the mutation check red.
+        contexts = [check["context"] for check in required_checks(self.ruleset)]
+        self.assertEqual(contexts, ["Python Unit Tests", MUTATION_CONTEXT])
+
     def test_every_required_check_is_pinned_to_github_actions(self) -> None:
         checks = required_checks(self.ruleset)
         self.assertTrue(checks, "the ruleset requires no check")
@@ -207,7 +215,16 @@ class EveryPullRequestGetsTheRequiredCheck(unittest.TestCase):
             for job_id, block in job_blocks(self.text).items():
                 if re.search(rf"^    name:\s*{re.escape(context)}\s*$", block, re.MULTILINE):
                     with self.subTest(job=job_id):
-                        for key in ("if:", "needs:", "strategy:"):
+                        # A required check that is skipped is never reported, and the pull request
+                        # waits forever. The one `if:` allowed is the mutation job's, which is true
+                        # for every pull request; it keeps the job off the push to main, where
+                        # there is no base branch to diff against.
+                        ifs = re.findall(r"(?m)^    if:.*$", block)
+                        if context == MUTATION_CONTEXT:
+                            self.assertEqual(ifs, [f"    if: {MUTATION_IF}"])
+                        else:
+                            self.assertEqual(ifs, [])
+                        for key in ("needs:", "strategy:"):
                             self.assertNotRegex(block, rf"(?m)^    {re.escape(key)}")
 
 
@@ -366,7 +383,7 @@ class TheBumpSectionsMatchTheFiles(unittest.TestCase):
     def test_the_bypass_and_the_separate_check_ruleset_are_as_the_page_says(self) -> None:
         self.assertIn("`protect main` lists the Renovate app as a bypass actor in `pull_request` mode", self.renovate)
         self.assertEqual(load_ruleset()["bypass_actors"], [RENOVATE_BYPASS])
-        self.assertIn("The required check lives in `required checks`, a ruleset with no bypass actors.", self.renovate)
+        self.assertIn("The required checks live in `required checks`, a ruleset with no bypass actors.", self.renovate)
         self.assertEqual(load_checks_ruleset()["bypass_actors"], [])
         self.assertEqual(load_checks_ruleset()["name"], "required checks")
 

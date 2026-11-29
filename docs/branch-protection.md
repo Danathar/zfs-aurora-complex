@@ -9,10 +9,10 @@ there, and how to check that GitHub is really enforcing it.
 
 The ruleset `protect main` is active on `main` as ruleset `24901134`, created
 2026-10-11 by applying [`.github/rulesets/main.json`](../.github/rulesets/main.json).
-A second ruleset, `required checks`, holds the required check on its own,
+A second ruleset, `required checks`, holds the required checks on their own,
 applied from [`.github/rulesets/main-checks.json`](../.github/rulesets/main-checks.json).
 It was split out of `protect main` so that Renovate's bypass cannot skip the
-check; see
+checks; see
 [Renovate merges its own non-major updates](#renovate-merges-its-own-non-major-updates).
 Check them yourself; neither call needs admin rights:
 
@@ -24,7 +24,7 @@ gh api repos/Danathar/zfs-aurora-complex/rulesets
 The first prints `true` and the second lists `protect main` and
 `required checks`. `false` and `[]` mean someone has removed them, and `main`
 is unprotected again. If the second call lists only `protect main`, the split
-has not been applied yet: the check is then still inside `protect main`, which
+has not been applied yet: the checks are then still inside `protect main`, which
 then has no bypass either.
 
 Before the ruleset, `main` had no protection at all (the calls above printed
@@ -66,7 +66,8 @@ on every change to `main`. What each rule does:
   is. It still cannot push to
   `main` directly, delete it or rewrite it. A bypass only skips the rules of
   the ruleset that lists it, and `required checks` lists no bypass actors, so
-  Renovate's pull request still has to pass `Python Unit Tests`. No other app,
+  Renovate's pull request still has to pass `Python Unit Tests` and the mutation
+  check. No other app,
   and not Actions, may bypass: that would hand back the direct push this
   exists to stop.
 - **`deletion` and `non_fast_forward`** stop `main` being deleted or rewritten.
@@ -76,30 +77,35 @@ on every change to `main`. What each rule does:
   ever merge, including the change that relaxes the rule. What 0 still enforces
   is that every change arrives as a pull request and is merged through one.
   `require_code_owner_review` is `false`. Owner decision 2026-11-23
-  (Danathar): ordinary changes merge without the owner's review; only image
-  signing, workflows, the rulesets and `CODEOWNERS` still need the owner.
-  Before that it was `true`, and every Tier 3 pull request from anyone but the
-  owner waited for the owner's approval on GitHub.
+  (Danathar): ordinary changes merge without the owner's review. Owner
+  decision 2026-11-29 (Danathar) narrowed what still needs the owner to the
+  files that hold or reach the image-signing key.
+  Before 2026-11-23 it was `true`, and every Tier 3 pull request from anyone
+  but the owner waited for the owner's approval on GitHub.
 
   **What holds the owner-merge paths now is the Hive, not GitHub.** The Hive's
   merge gate (its `auto_merge.human_merge_paths` setting, kept on the Hive and
   not in this repository) lists `cosign.pub`, `ci_tools/sign_image.py`,
-  `ci_tools/promote_stable.py`, `files/scripts/configure_signing_policy.py`,
+  `files/scripts/configure_signing_policy.py`,
   `.github/actions/install-signing-tools/**`,
-  `.github/actions/publish-native-image/**`, `.github/workflows/**`,
-  `.github/rulesets/**` and `.github/CODEOWNERS`. Workflows are on the list
-  because the `production-signing` environment has a branch policy but no
-  required reviewer, so any workflow on `main` can ask for it and be handed the
-  cosign key. That makes every workflow part of the signing path. The Hive
-  labels a pull request that touches one of them `needs-owner-merge` and leaves
-  it for a person to merge. [`.github/CODEOWNERS`](../.github/CODEOWNERS) lists
-  the same paths, so GitHub asks the owner to review such a pull request; it no
-  longer blocks the merge. Every other pull request, Tier 3 ones included
-  (`.claude/`, the rest of `files/`, `ci/defaults.json`, the akmods cache
-  scripts, `tests/run_tests.py`), merges on the required check and the Hive's
-  AI reviewer, with no owner review. `CODEOWNERS` has no catch-all `*` line,
-  and `tests/test_codeowners.py` fails if one comes back or if the list stops
-  matching those nine paths.
+  `.github/actions/publish-native-image/**`, `.github/workflows/build.yml` and
+  `tests/test_security_ai_doc.py`. These are the files that hold or reach the
+  signing key: the public key, the code that signs and the policy that verifies,
+  the actions that install the tool the key is handed to and push the image that
+  is signed, `build.yml`, the one workflow that reads the key, and the test that
+  fails when any other workflow reads it. The Hive labels a pull request that
+  touches one of them `needs-owner-merge` and leaves it for a person to merge.
+  [`.github/CODEOWNERS`](../.github/CODEOWNERS) lists the same paths, so GitHub
+  asks the owner to review such a pull request; it no longer blocks the merge.
+  Every other pull request, Tier 3 ones included (`.claude/`, the rest of
+  `files/`, `ci/defaults.json`, the other workflows, `ci_tools/promote_stable.py`,
+  the rulesets, `CODEOWNERS`, the akmods cache scripts, `tests/run_tests.py`),
+  is merged by the Hive once its reviewer approves, `Python Unit Tests` and the
+  mutation check are green, and the owner has no "changes requested" open on
+  it. Before 2026-11-29 the list also held every workflow, the promotion code,
+  the rulesets and `CODEOWNERS`. `CODEOWNERS` has no catch-all `*` line, and
+  `tests/test_codeowners.py` fails if one comes back or if the list stops
+  matching those seven paths.
 
   The Hive's gate binds what the Hive merges. GitHub does not enforce it, so a
   person, or Renovate merging its own patch, minor, digest and pin updates, is
@@ -110,10 +116,26 @@ on every change to `main`. What each rule does:
   `required_reviewers: []` and `require_extra_approval_for_unattributed_changes: true`,
   both as GitHub reported them on the live ruleset, so the file and the live
   ruleset agree.
-- **One required check, `Python Unit Tests`, in its own ruleset.** It is the
-  only rule in `main-checks.json`, so the Renovate bypass in `main.json` does
-  not reach it. It is the only check every pull request gets. `test.yml` runs it on every pull request, with no path filter
-  and no `if:`. `Build PR Image (No Push)` in `build-pr.yml` is not required,
+- **Two required checks, `Python Unit Tests` and `Mutation check (advisory)`,
+  in their own ruleset.** They are the only rules in `main-checks.json`, so the
+  Renovate bypass in `main.json` does not reach them. `test.yml` runs
+  `Python Unit Tests` on every pull request, with no path filter and no `if:`.
+  It runs the mutation check on every pull request too, with no path filter:
+  its only `if:` is `github.event_name == 'pull_request'`, which is true for
+  every pull request, so a docs-only pull request still gets it (it reports no
+  changed measured line and passes). The mutation check is required since
+  2026-11-29 (Danathar). While it was advisory, hive pull requests merged with
+  it red, and that let regressions into the test backstop and the command gate
+  (#393, #394). A survivor, a changed line that no test notices breaking, now
+  has to be killed with a test, or accepted in `.mutation-survivors.json` with a
+  reason, before the pull request can merge
+  ([`CONTRIBUTING.md`](../CONTRIBUTING.md#mutation-check-would-a-test-notice-the-change-breaking)).
+  The job still carries `continue-on-error: true` and the `(advisory)` in its
+  name, and the required context is that name, so for now a failing run still
+  reports success; renaming it to `Mutation check` and dropping
+  `continue-on-error` is a separate change that waits for the live ruleset to
+  be switched to the new name first.
+  `Build PR Image (No Push)` in `build-pr.yml` is not required,
   because `build-pr.yml` ignores Markdown and `docs/**`, so a docs-only pull
   request never gets it and would wait forever.
   `Check the agent signature line` in `agent-signature.yml` runs only on Hive
@@ -123,12 +145,12 @@ on every change to `main`. What each rule does:
   posted by anything else does not count.
   Strict mode is off (`strict_required_status_checks_policy` is `false`): a
   pull request does not have to be up to date with `main` before it merges,
-  but the check must pass on its own head commit. See
+  but each check must pass on its own head commit. See
   [Pull requests do not have to be up to date](#pull-requests-do-not-have-to-be-up-to-date)
   and [`multi-agent.md`](./multi-agent.md#a-pull-request-does-not-have-to-be-up-to-date-before-it-merges).
 
-The check is a unit-test and lint gate. It is not a build gate: a green
-`Python Unit Tests` says the Python tools and their tests pass, not that the
+`Python Unit Tests` is a unit-test and lint gate. It is not a build gate: a green
+run says the Python tools and their tests pass, not that the
 image builds ([`CLAUDE.md`](../CLAUDE.md) section 0 rule 4).
 
 Renovate merges only through a pull request (`"automergeType": "pr"`), never
@@ -149,8 +171,8 @@ them by hand, although
 [AGENTS.md section 9, "Owner's standing decisions"](../AGENTS.md#9-owners-standing-decisions)
 already approves routine patch and minor updates with green CI.
 
-What still holds: `Python Unit Tests` must pass on the pull request's own head
-commit before anything merges. What is given up: two pull requests that each
+What still holds: `Python Unit Tests` and the mutation check must pass on the
+pull request's own head commit before anything merges. What is given up: two pull requests that each
 pass on their own can still break `main` together, because neither was tested
 on top of the other. `test.yml` also runs `Python Unit Tests` on every push to
 `main`, so such a pair shows red there, but only after the merge, and
@@ -159,7 +181,7 @@ on top of the other. `test.yml` also runs `Python Unit Tests` on every push to
 ## Renovate merges its own non-major updates
 
 Renovate now merges its own patch, minor, digest and pin updates once the
-required check passes, without the owner's approval. This is AGENTS.md's
+required checks pass, without the owner's approval. This is AGENTS.md's
 standing decision for routine updates, applied by the bot instead of by hand.
 Three settings set it up:
 
@@ -172,7 +194,7 @@ Three settings set it up:
 - `protect main` lists the Renovate app as a bypass actor in `pull_request`
   mode. It was added so its merge would not wait for code owner review on
   Tier 3 paths; that review is off now, and the bypass is unchanged.
-- The required check lives in `required checks`, a ruleset with no bypass
+- The required checks live in `required checks`, a ruleset with no bypass
   actors. A bypass skips only the rules of the ruleset that lists it, so CI is
   still enforced on Renovate's pull requests by GitHub, not only by Renovate's
   own wait for green checks.
@@ -201,8 +223,8 @@ pull request and Renovate regenerates the branch from scratch.
 GitHub's merge queue is unavailable on a repository owned by a personal account,
 so the Hive criterion `acmm:merge-queue` is not credited by a file here. Hive
 credits it when the repository's `merge_strategy` is `hive-serialized` and the
-default branch has a known, non-empty set of required checks. The required check
-is `Python Unit Tests`, in the `required checks` ruleset. `merge_strategy` is a setting on the Hive
+default branch has a known, non-empty set of required checks. The required checks
+are `Python Unit Tests` and `Mutation check (advisory)`, in the `required checks` ruleset. `merge_strategy` is a setting on the Hive
 dashboard that only the repository owner can change; it is not stored in this
 repository, so nothing here can make it true. Until the owner sets it, that
 criterion stays open.
@@ -246,9 +268,11 @@ gh api --method PUT repos/Danathar/zfs-aurora-complex/rulesets/$id \
   --input .github/rulesets/main-checks.json
 ```
 
-Renaming the `Python Unit Tests` job, adding a path filter or an `if:` to it, or
-putting it in a matrix fails `tests/test_branch_protection.py`. Change the
-ruleset in the same pull request, and `PUT` it straight after the merge.
+Renaming either required job, adding a path filter to `test.yml`'s trigger,
+adding an `if:` to either job (the mutation job's
+`github.event_name == 'pull_request'` is the one allowed), or putting one in a
+matrix fails `tests/test_branch_protection.py`. Change the ruleset in the same
+pull request, and `PUT` it straight after the merge.
 
 ## When there is a second reviewer
 
