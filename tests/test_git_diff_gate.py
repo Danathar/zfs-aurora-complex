@@ -4124,6 +4124,18 @@ CORPUS: tuple[Row, ...] = (
         "allowed",
         "a later git word does not turn git log's -C into env's directory option",
     ),
+    Row(
+        "directory change",
+        "flock /tmp/l -C git log -1",
+        "allowed",
+        "a -C with no env in front of it is not env's directory option, in the first command",
+    ),
+    Row(
+        "directory change",
+        "flock /tmp/l env; flock /tmp/l -C git log -1",
+        "allowed",
+        "an env left open at the end of one command does not read the next command's -C as its own",
+    ),
     # --- comments and here-documents ---------------------------------------
     #
     # Bash drops a comment through the end of its line and reads a
