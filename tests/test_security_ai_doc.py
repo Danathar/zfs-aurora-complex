@@ -1,7 +1,7 @@
 """
 Script: tests/test_security_ai_doc.py
 What: Joins docs/SECURITY-AI.md to the workflows, actions and tools its claims about secrets, workflow triggers and the safety-critical file list rest on.
-Doing: Reads the workflows as text (no YAML parser). Checks that the seven files the page lists as needing a human decision are the ones AGENTS.md section 0 rule 2 names, that `SIGNING_SECRET` is read only by build.yml jobs that declare the `production-signing` environment, that no secret other than `SIGNING_SECRET` and `GITHUB_TOKEN` is referenced anywhere, and that each workflow's trigger is what the trigger table says.
+Doing: Reads the workflows as text (no YAML parser). Checks that the seven files the page lists as needing a human decision are the ones AGENTS.md section 0 rule 2 names, that `SIGNING_SECRET` is read only by build.yml jobs that declare the `production-signing` environment, that no secret other than `SIGNING_SECRET` and `GITHUB_TOKEN` is referenced anywhere, and that each workflow's trigger is what the trigger table says. A workflow or composite action other than build.yml may not reach the key by any spelling: it names an environment only as a plain literal that is not `production-signing` (an expression such as `${{ format(...) }}` or `${{ vars.X }}` can build that name without writing it), it uses the `secrets` context only as `secrets.NAME` (not `secrets[...]`, `toJSON(secrets)` or the bare context), it calls only local reusable workflows (a remote one is never scanned here), and it passes `secrets: inherit` only to a local workflow that is itself scanned.
 Why: The page is the statement of what an agent may touch and what a branch can cause. Its secret inventory and trigger table are copies of workflow facts; a second secret, a signing step outside the protected environment, or a changed trigger makes the page understate the blast radius.
 Goal: Make a new secret, an unprotected use of the signing secret or a changed trigger fail here until the page says so.
 
@@ -21,7 +21,7 @@ DOC = REPO_ROOT / "docs" / "SECURITY-AI.md"
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 ACTIONS = REPO_ROOT / ".github" / "actions"
 
-SECRET_REF_RE = re.compile(r"secrets\.([A-Za-z0-9_]+)")
+SECRET_REF_RE = re.compile(r"secrets\.([A-Za-z0-9_]+)", re.IGNORECASE)
 # Secrets the page's inventory lists.
 INVENTORY = {"SIGNING_SECRET", "GITHUB_TOKEN"}
 
@@ -46,6 +46,112 @@ def jobs(text: str) -> dict[str, str]:
     body = text.split("\njobs:\n", 1)[1]
     parts = re.split(r"(?m)^  ([\w-]+):\n", body)
     return dict(zip(parts[1::2], parts[2::2]))
+
+
+BUILD_KEY = "workflows/build.yml"
+SIGNING_ENV = "production-signing"
+# `secrets` as a word that is not the start of `secrets.NAME`: `secrets[`, `toJSON(secrets)`, `secrets ` and so on.
+# A leading dot is a property of something else (`needs.x.outputs.secrets`), not the context.
+SECRETS_CONTEXT_MISUSE_RE = re.compile(r"(?<![.\w])secrets\b(?!\.[A-Za-z_])", re.IGNORECASE)
+EXPRESSION_RE = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+PLAIN_LITERAL_RE = re.compile(r"""^(["']?)([\w. -]+)\1\s*(?:#.*)?$""")
+JOB_USES_RE = re.compile(r"""(?m)^    ["']?uses["']?\s*:[ \t]*(.*)$""")
+JOB_INHERIT_RE = re.compile(r"""(?m)^    ["']?secrets["']?\s*:\s*["']?inherit\b""")
+
+
+def ci_texts() -> dict[str, str]:
+    """Every workflow and composite action, keyed by its path under .github, comment lines removed."""
+
+    texts = {
+        f"workflows/{path.name}": uncommented(path.read_text(encoding="utf-8"))
+        for pattern in ("*.yml", "*.yaml")
+        for path in sorted(WORKFLOWS.glob(pattern))
+    }
+    for pattern in ("*/action.yml", "*/action.yaml"):
+        for path in sorted(ACTIONS.glob(pattern)):
+            texts[f"actions/{path.parent.name}/{path.name}"] = uncommented(path.read_text(encoding="utf-8"))
+    return texts
+
+
+def key_values(text: str, key: str) -> list[tuple[str, list[str]]]:
+    """Each `key:` line of the text -> (what follows the colon, the more-indented lines under it)."""
+
+    pattern = re.compile(rf"""^(\s*)(?:-\s+)?\{{?\s*["']?{key}["']?\s*:[ \t]*(.*)$""")
+    lines = text.splitlines()
+    found = []
+    for number, line in enumerate(lines):
+        match = pattern.match(line)
+        if not match:
+            continue
+        indent = len(match.group(1))
+        children = []
+        for later in lines[number + 1 :]:
+            if later.strip() and len(later) - len(later.lstrip()) <= indent:
+                break
+            children.append(later)
+        found.append((match.group(2), children))
+    return found
+
+
+def environment_values(text: str) -> list[str]:
+    """What each `environment:` names: the short form's value, or the `name:` under the mapping form."""
+
+    values = []
+    for value, children in key_values(text, "environment"):
+        if value.strip():
+            values.append(value.strip())
+            continue
+        names = [m.group(1).strip() for m in (re.match(r"^\s*name\s*:[ \t]*(.*)$", c) for c in children) if m]
+        values.extend(names or ["<no name>"])
+    return values
+
+
+def secrets_context_misuses(text: str) -> list[str]:
+    """The `${{ }}` bodies and bare `if:` conditions that use the secrets context other than as `secrets.NAME`."""
+
+    bodies = EXPRESSION_RE.findall(text)
+    bodies += [" ".join([value, *children]) for value, children in key_values(text, "if")]
+    return [body.strip() for body in bodies if SECRETS_CONTEXT_MISUSE_RE.search(body)]
+
+
+def signing_boundary_violations(texts: dict[str, str]) -> list[str]:
+    """What keeps a file other than build.yml from reaching the signing key, as `path: reason` lines.
+
+    The secrets-context rule covers build.yml too, so the inventory check sees every read there.
+    """
+
+    found = []
+    for key, text in sorted(texts.items()):
+        for body in secrets_context_misuses(text):
+            found.append(f"{key}: secrets used other than as secrets.NAME: {body}")
+        if key == BUILD_KEY:
+            continue
+        lowered = text.lower()
+        for word in (SIGNING_ENV, "cosign_private_key", "signing_secret"):
+            if word in lowered:
+                found.append(f"{key}: names {word}")
+        for value in environment_values(text):
+            literal = PLAIN_LITERAL_RE.match(value)
+            if not literal:
+                found.append(f"{key}: environment is not a plain literal: {value}")
+            elif literal.group(2).strip().lower() == SIGNING_ENV:
+                found.append(f"{key}: environment names {SIGNING_ENV}")
+        if not key.startswith("workflows/"):
+            continue
+        for value in JOB_USES_RE.findall(text):
+            if not value.strip().strip("\"'").startswith("./"):
+                found.append(f"{key}: job calls a reusable workflow that is not local: {value.strip()}")
+        if "\njobs:\n" not in text:
+            continue
+        for name, block in jobs(text).items():
+            if not JOB_INHERIT_RE.search(block):
+                continue
+            called = JOB_USES_RE.search(block)
+            target = called.group(1).strip().strip("\"'") if called else ""
+            callee = "workflows/" + target.removeprefix("./.github/workflows/")
+            if not target.startswith("./.github/workflows/") or callee == BUILD_KEY or callee not in texts:
+                found.append(f"{key}: job {name} passes secrets: inherit to {target or 'no local workflow'}")
+    return found
 
 
 class SafetyCriticalListTests(unittest.TestCase):
@@ -97,16 +203,137 @@ class SecretInventoryTests(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertRegex(block, r"(?m)^    environment: production-signing$")
 
-    def test_pr_runs_never_name_the_signing_environment_or_key(self) -> None:
-        for name in ("build-pr.yml",):
-            with self.subTest(workflow=name):
-                text = uncommented(workflow(name))
-                self.assertNotIn("production-signing", text)
-                self.assertNotIn("COSIGN_PRIVATE_KEY", text)
-                self.assertNotIn("SIGNING_SECRET", text)
+    def test_no_file_other_than_build_yml_reaches_the_signing_key_by_any_spelling(self) -> None:
+        self.assertEqual(signing_boundary_violations(ci_texts()), [])
 
     def test_the_secret_command_the_page_calls_good_names_this_repository(self) -> None:
         self.assertIn("gh secret set SIGNING_SECRET -R Danathar/zfs-aurora-complex < cosign.key", doc_text())
+
+
+class SigningSecretBoundaryNegativeTests(unittest.TestCase):
+    """The boundary check fails on each spelling that reaches the key from a file other than build.yml."""
+
+    BUILD = (
+        "name: Build\non:\n  push:\n\njobs:\n  sign:\n    runs-on: x\n    environment: production-signing\n"
+        "    steps:\n      - run: echo ${{ secrets.SIGNING_SECRET }}\n"
+    )
+    CLEAN = "name: Other\non:\n  push:\n\njobs:\n  ok:\n    runs-on: x\n    steps:\n      - run: echo hi\n"
+
+    def tree(self, other: str) -> dict[str, str]:
+        return {BUILD_KEY: self.BUILD, "workflows/other.yml": other}
+
+    def job(self, extra: str) -> str:
+        return "name: Other\non:\n  push:\n\njobs:\n  leak:\n" + extra
+
+    def refused(self, other: str) -> list[str]:
+        return signing_boundary_violations(self.tree(other))
+
+    def test_the_synthetic_tree_without_a_leak_passes(self) -> None:
+        self.assertEqual(self.refused(self.CLEAN), [])
+        self.assertEqual(signing_boundary_violations({BUILD_KEY: self.BUILD}), [])
+
+    def test_the_environment_built_by_an_expression_is_refused(self) -> None:
+        for value in (
+            "${{ format('production-{0}', 'signing') }}",
+            "production-${{ 'signing' }}",
+            "${{ vars.X }}",
+            "'${{ vars.X }}'",
+            "{ name: ${{ vars.X }} }",
+            "*alias",
+            "|",
+        ):
+            with self.subTest(short=value):
+                other = self.job(f"    runs-on: x\n    environment: {value}\n    steps:\n      - run: echo hi\n")
+                self.assertTrue(self.refused(other))
+            with self.subTest(named=value):
+                body = f"    environment:\n      name: {value}\n"
+                self.assertTrue(self.refused(self.job(f"    runs-on: x\n{body}    steps:\n      - run: echo hi\n")))
+
+    def test_the_environment_named_literally_is_refused_in_both_forms(self) -> None:
+        for body in (
+            "    environment: production-signing\n",
+            "    environment: 'production-signing'  # why\n",
+            "    environment: Production-Signing\n",
+            "    environment:\n      name: production-signing\n",
+            "    environment:\n      url: https://example.invalid\n      name: \"production-signing\"\n",
+        ):
+            with self.subTest(body=body):
+                self.assertTrue(self.refused(self.job(f"    runs-on: x\n{body}    steps:\n      - run: echo hi\n")))
+
+    def test_another_literal_environment_is_not_refused(self) -> None:
+        for body in (
+            "    environment: github-pages\n",
+            "    environment:\n      name: github-pages\n      url: ${{ steps.d.outputs.page_url }}\n",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.refused(self.job(f"    runs-on: x\n{body}    steps:\n      - run: echo hi\n")), [])
+
+    def test_the_secrets_context_read_without_dot_name_is_refused(self) -> None:
+        for expression in (
+            "${{ secrets['SIGNING_SECRET'] }}",
+            "${{ secrets[format('SIGNING_{0}', 'SECRET')] }}",
+            "${{ toJSON(secrets) }}",
+            "${{ tojson(SECRETS) }}",
+            "${{ format('{0}', secrets) }}",
+            "${{ secrets == '' }}",
+            "${{ secrets . X }}",
+            "${{ secrets.* }}",
+        ):
+            with self.subTest(expression=expression):
+                other = self.job(f"    runs-on: x\n    steps:\n      - run: echo {expression}\n")
+                self.assertTrue(self.refused(other))
+        multiline = self.job("    runs-on: x\n    steps:\n      - run: echo ${{\n          toJSON(secrets)\n          }}\n")
+        self.assertTrue(self.refused(multiline))
+
+    def test_the_secrets_context_in_a_bare_if_condition_is_refused(self) -> None:
+        other = self.job("    runs-on: x\n    steps:\n      - if: toJSON(secrets) != ''\n        run: echo hi\n")
+        self.assertTrue(self.refused(other))
+
+    def test_the_secrets_context_is_refused_in_build_yml_and_a_composite_action_too(self) -> None:
+        leaky = self.BUILD + "      - run: echo ${{ toJSON(secrets) }}\n"
+        self.assertTrue(signing_boundary_violations({BUILD_KEY: leaky}))
+        action = "runs:\n  using: composite\n  steps:\n    - run: echo ${{ secrets['X'] }}\n      shell: bash\n"
+        self.assertTrue(signing_boundary_violations({BUILD_KEY: self.BUILD, "actions/x/action.yml": action}))
+
+    def test_the_plain_secret_forms_and_look_alikes_are_not_refused(self) -> None:
+        other = self.job(
+            "    runs-on: x\n    steps:\n      - run: echo ${{ secrets.GITHUB_TOKEN }} ${{ needs.a.outputs.secrets }}"
+            " ${{ github.token != '' }}\n"
+        )
+        self.assertEqual(self.refused(other), [])
+
+    def test_a_reusable_workflow_from_another_repository_is_refused(self) -> None:
+        for target in ("owner/repo/.github/workflows/x.yml@main", "'owner/repo/.github/workflows/x.yml@v1'", "../x.yml"):
+            with self.subTest(target=target):
+                self.assertTrue(self.refused(self.job(f"    uses: {target}\n")))
+
+    def test_a_local_reusable_workflow_is_not_refused(self) -> None:
+        self.assertEqual(self.refused(self.job("    uses: ./.github/workflows/other.yml\n")), [])
+
+    def test_a_step_level_remote_action_is_not_a_reusable_workflow(self) -> None:
+        other = self.job("    runs-on: x\n    steps:\n      - uses: actions/checkout@abc\n")
+        self.assertEqual(self.refused(other), [])
+
+    def test_secrets_inherit_is_refused_unless_the_callee_is_a_scanned_local_workflow(self) -> None:
+        local = "    uses: ./.github/workflows/called.yml\n    secrets: inherit\n"
+        called = {"workflows/called.yml": self.CLEAN}
+        self.assertEqual(signing_boundary_violations({**self.tree(self.job(local)), **called}), [])
+        self.assertTrue(signing_boundary_violations(self.tree(self.job(local))), "callee not in the scanned tree")
+        for target in ("./.github/workflows/build.yml", "owner/repo/.github/workflows/x.yml@main", "./x.yml"):
+            with self.subTest(target=target):
+                leaky = self.tree(self.job(f"    uses: {target}\n    secrets: inherit\n"))
+                self.assertTrue(signing_boundary_violations({**leaky, **called}))
+        self.assertTrue(self.refused(self.job("    runs-on: x\n    secrets: inherit\n")))
+
+    def test_a_comment_naming_none_of_this_is_not_a_violation(self) -> None:
+        text = uncommented("# environment: ${{ vars.X }}\n# secrets['X']\n# uses: owner/repo/x.yml@main\n" + self.CLEAN)
+        self.assertEqual(self.refused(text), [])
+
+    def test_the_old_literal_checks_still_fire(self) -> None:
+        for word in ("production-signing", "COSIGN_PRIVATE_KEY", "SIGNING_SECRET"):
+            with self.subTest(word=word):
+                other = self.job(f"    runs-on: x\n    steps:\n      - run: echo {word}\n")
+                self.assertTrue(self.refused(other))
 
 
 class TriggerTableTests(unittest.TestCase):

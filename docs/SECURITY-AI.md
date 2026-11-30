@@ -147,6 +147,18 @@ than `build.yml` reads `SIGNING_SECRET` (`tests/test_security_ai_doc.py`) or a
 token gains a scope the policy file does not grant
 (`tests/test_workflow_permissions_policy.py`).
 
+That test refuses more than the literal spelling. In a workflow or composite
+action other than `build.yml`, an `environment:` (short form or `name:` under
+it) must be a plain literal other than `production-signing`, because
+GitHub evaluates expressions there and `${{ format('production-{0}', 'signing') }}`
+or `${{ vars.X }}` can name that environment without the text appearing. The
+`secrets` context may be used only as `secrets.NAME`, never as `secrets['X']`,
+`toJSON(secrets)` or the bare context. A job may call only a local reusable
+workflow (`./`), because a workflow from another repository is never scanned
+here and could name this repository's environment. `secrets: inherit` is
+allowed only toward a local workflow other than `build.yml`, which is scanned
+by the same test.
+
 ## Labels carry authority — automation must not apply them
 
 Hive treats some ordinary-looking labels as an approval to auto-merge on green
