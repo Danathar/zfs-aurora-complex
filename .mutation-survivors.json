@@ -10,6 +10,12 @@
     {
       "module": ".claude/hooks/gate-git-diff.sh",
       "operator": "bash/FlipFlag_0_1",
+      "line": "cmd_names_gated=0 # those words name git or a gated prefix anywhere",
+      "reason": "cmd_names_gated is set to 0 on the line before it is read, in the check that runs for every command, so its starting value is never read."
+    },
+    {
+      "module": ".claude/hooks/gate-git-diff.sh",
+      "operator": "bash/FlipFlag_0_1",
       "line": "redirect_at=0      # where the redirection operator being read starts",
       "reason": "redirect_at is read only in heredoc_context_check, which runs once redirect_op is `<<`. The `<` that starts that operator reaches `[[ -n \"${redirect_op}\" ]] || redirect_at=${i}` with redirect_op empty and sets redirect_at first, so its starting value is never read."
     },

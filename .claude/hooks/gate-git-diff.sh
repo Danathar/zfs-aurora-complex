@@ -1331,6 +1331,25 @@ cd_may_leave() {
   return 0
 }
 
+# Whether the words of one command, space-joined, name git or an allow-listed
+# prefix anywhere, not only where the name scan reads the command's name. A
+# program the wrapper walk does not step over (`flock /tmp/l git diff`, `watch
+# git diff`, `setsid git diff`, `ionice -c3 git diff`, `chrt -o 0 git diff`,
+# `taskset 1 git diff`, `unshare git diff`) hands the words after it to a
+# command of its own, so git stands in no name position there, yet it runs in
+# whatever directory the command was moved to. A literal word `git` is one
+# with no letter, digit, `_`, `.` or `-` on either side, so `.git` and
+# `git-dir` are not. Reading every word can only refuse more.
+git_name_re='(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.-]|$)'
+joined_names_gated() {
+  local joined="$1" prefix
+  [[ "${joined}" =~ ${git_name_re} ]] && return 0
+  for prefix in "${GATED_PREFIXES[@]}"; do
+    [[ "${joined}" == *"${prefix}"* ]] && return 0
+  done
+  return 1
+}
+
 command_is_gated() {
   local joined="$1" prefix
   for prefix in "${GATED_PREFIXES[@]}"; do
@@ -1377,7 +1396,11 @@ check_gated_command() {
   ((cmd_git && cmd_assign)) && refuse "${GATED_ENV_MSG}"
   # A directory change that may leave the checkout, earlier in the string,
   # moves this command out from under every operand check above.
-  if [[ -n "${left_dir}" ]] && ((cmd_gated || cmd_git)); then
+  # Git or an allow-listed prefix anywhere in this command's words counts, as
+  # it does behind `flock` or `setsid`, where no name position holds it.
+  cmd_names_gated=0
+  joined_names_gated "${cmd_joined}" && cmd_names_gated=1
+  if [[ -n "${left_dir}" ]] && ((cmd_gated || cmd_git || cmd_names_gated)); then
     refuse "blocked: \`${left_dir}\` may move the shell out of this checkout before this command runs. ${CHDIR_MSG#blocked: }"
   fi
   if ((cmd_cd)) && [[ -z "${left_dir}" ]] && cd_may_leave; then
@@ -1463,6 +1486,7 @@ reset_command() {
   cd_args=()
   cd_raws=()
   cmd_env_chdir=0
+  cmd_joined=''
 }
 
 # The words of a command from its *name* onward: a leading assignment
@@ -1488,6 +1512,9 @@ cd_args=()     # the operands of that command, quotes removed
 cd_raws=()     # the same operands as typed
 left_dir=''    # the first directory change that may leave the checkout, as typed
 cmd_env_chdir=0 # an env -C / --chdir option before the name moves the command
+cmd_joined=''   # every word of this command, space-joined, wherever the name is
+cmd_names_gated=0 # those words name git or a gated prefix anywhere
+joined_stack=() # the outer command's words, while a `$(...)` is being read
 saw_env_chdir=0 # some git or allow-listed command of this string runs behind env -C
 export_idx=-1 # the first word that an export-family command assigns
 allexport=0   # `set -a`/`set -o allexport` ran: every later bare assignment exports
@@ -1520,6 +1547,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
       fi
       cmd_cd=0
       cmd_stack+=("${cmd_writes} ${cmd_cosign} ${cmd_skopeo} ${cmd_assign} ${cmd_named} ${cmd_gated} ${cmd_git} ${cmd_export} ${cmd_xargs} ${cmd_env_chdir} ${cmd_prefix}")
+      joined_stack+=("${cmd_joined}")
       reset_command
       continue
     fi
@@ -1527,6 +1555,8 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
       check_gated_command
       read -r cmd_writes cmd_cosign cmd_skopeo cmd_assign cmd_named cmd_gated cmd_git cmd_export cmd_xargs cmd_env_chdir cmd_prefix <<<"${cmd_stack[-1]}"
       unset 'cmd_stack[-1]'
+      cmd_joined="${joined_stack[-1]-}"
+      unset 'joined_stack[-1]'
       cmd_cd=0
       cd_args=()
       cd_raws=()
@@ -1560,6 +1590,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   # Like an assignment it is decided when the command ends, once its name --
   # git, a gated prefix, or anything else -- is known.
   ((${xargs_words[idx]:-0})) && cmd_xargs=1
+  cmd_joined+=" ${words[idx]}"
   # An env option that moves the command to another directory, before the
   # name git or a gated prefix (see `chdir_words` above).
   ((${chdir_words[idx]:-0})) && ((cmd_gated == 0 && cmd_git == 0)) && cmd_env_chdir=1
@@ -2835,14 +2866,37 @@ string_context() {
 # ran here, and passed while it ran in /tmp, outside any repository, and
 # printed /tmp/.env. So a checked command behind such a word is refused
 # rather than read (see `read_on_its_own`).
+env_short_chdir_re='^-[0iv]*C' # env -C, alone, attached or in a cluster
 note_dir_move() {
-  local word="$1"
+  local word="$1" opt
   ((${chdir_words[$2]:-0})) && moves_dir=1
   [[ "${word##*/}" == unshare ]] && cmd_unshare=1
   if ((cmd_unshare)) && [[ "${word}" =~ ^-[^-]*[wR] || "${word}" == --w* || "${word}" == --ro* ]]; then
     moves_dir=1
   fi
   [[ "${word}" == -execdir || "${word}" == -okdir ]] && moves_dir=1
+  # An env that stands behind a program the wrapper walk does not step over
+  # (`flock /tmp/l env -C /tmp git diff -- x .env`, `setsid env --chdir=/tmp
+  # git diff ...`) was never read as a wrapper, so its -C was never marked
+  # in `chdir_words`. Read here, from the env word on, with the same
+  # spellings the walk reads: -C (alone, attached, or in a cluster of the
+  # letters that take no value) and any prefix of --chdir from --c. The words
+  # after a git word are git's own (`env git log -C -1` copies nothing from
+  # env), so the reading ends there; any other word that looks like the
+  # option is taken as it, which can only refuse more.
+  if ((program_idx >= 0 && !skip_command)); then
+    if [[ "${word##*/}" == env ]]; then
+      cmd_env=1
+    elif [[ "${word##*/}" == git ]]; then
+      cmd_env=0
+    elif ((cmd_env)); then
+      opt="${word%%=*}"
+      if [[ "${word}" =~ ${env_short_chdir_re} ]] ||
+        { ((${#opt} >= 3)) && [[ "${opt}" == --c* && --chdir == "${opt}"* ]]; }; then
+        moves_dir=1
+      fi
+    fi
+  fi
   return 0
 }
 
@@ -2852,13 +2906,14 @@ program_idx=-1    # its name, once seen
 skip_command=0    # its name is checked above, or only prints its arguments
 moves_dir=0       # a word of it starts what it runs in another directory
 cmd_unshare=0     # a word of it is unshare, whose -w and -R move what it runs
+cmd_env=0         # an env stands behind its program, so its -C is read there
 command_stack=()  # the outer command's state, while a nested one is read
 for ((idx = 0; idx < ${#words[@]}; idx++)); do
   if [[ "${kinds[idx]}" == sep ]]; then
     if [[ "${roles[idx]}" == open ]]; then
-      command_stack+=("${cmd_start} ${cmd_first} ${program_idx} ${skip_command} ${moves_dir} ${cmd_unshare}")
+      command_stack+=("${cmd_start} ${cmd_first} ${program_idx} ${skip_command} ${moves_dir} ${cmd_unshare} ${cmd_env}")
     elif [[ "${roles[idx]}" == close ]] && ((${#command_stack[@]})); then
-      read -r cmd_start cmd_first program_idx skip_command moves_dir cmd_unshare <<<"${command_stack[-1]}"
+      read -r cmd_start cmd_first program_idx skip_command moves_dir cmd_unshare cmd_env <<<"${command_stack[-1]}"
       unset 'command_stack[-1]'
       continue
     fi
@@ -2868,6 +2923,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     skip_command=0
     moves_dir=0
     cmd_unshare=0
+    cmd_env=0
     continue
   fi
   [[ "${kinds[idx]}" == word ]] || continue
