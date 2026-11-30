@@ -203,11 +203,16 @@ What still waits for the owner: major updates, an OpenZFS minor-line bump
 (new on-disk pool features can break rollback to the previous image; the Hive
 may merge one only when `:latest` already runs exactly that line, per
 `AGENTS.md` section 9), and a
-cosign bump (`docs/architecture-overview.md` makes version-specific claims
-about it). `renovate.json` keeps `automerge` off for each of those, and
+cosign minor or major bump (`docs/architecture-overview.md` makes version-specific
+claims about it). A cosign patch bump goes to the hive instead: it carries
+`hive-review` and the hive merges it once CI is green (owner decision,
+2026-11-30). `renovate.json` keeps `automerge` off for each of those, and
 `tests/test_renovate_config.py` checks that. A new GitHub Actions release also waits three days
 (`minimumReleaseAge`) before Renovate takes it, so a compromised action release
-has time to be found and pulled before it can merge into a signing workflow. Renovate pull requests that
+has time to be found and pulled before it can merge into a signing workflow. A
+new `sigstore/cosign` or `sigstore/cosign-installer` release waits seven days,
+because this repository is production and `zfs-kinoite-complex`, the test box,
+takes it sooner (owner decision, 2026-11-30). Renovate pull requests that
 change no Tier 3 path, and every pull request from anyone else, are unchanged.
 
 `renovate.json` deliberately does not list the Hive app in
