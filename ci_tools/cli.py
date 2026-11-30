@@ -23,6 +23,7 @@ def command_map() -> dict[str, Callable[[], None]]:
     """
 
     from ci_tools.akmods_build_and_publish import main as akmods_build_and_publish
+    from ci_tools.akmods_build_and_publish import smoke_main as akmods_podman_smoke
     from ci_tools.akmods_clone_pinned import main as akmods_clone_pinned
     from ci_tools.akmods_configure_zfs_target import main as akmods_configure_zfs_target
     from ci_tools.boot_test import main as boot_test
@@ -57,6 +58,7 @@ def command_map() -> dict[str, Callable[[], None]]:
         "akmods-clone-pinned": akmods_clone_pinned,
         "akmods-configure-zfs-target": akmods_configure_zfs_target,
         "akmods-build-and-publish": akmods_build_and_publish,
+        "akmods-podman-smoke": akmods_podman_smoke,
         "classify-akmods-failure": classify_akmods_failure,
         "write-akmods-badge": write_akmods_badge,
         "write-last-good-build-badge": write_last_good_build_badge,

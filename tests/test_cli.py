@@ -36,6 +36,7 @@ class CliTests(unittest.TestCase):
             "akmods-clone-pinned",
             "akmods-configure-zfs-target",
             "akmods-build-and-publish",
+            "akmods-podman-smoke",
         }
         self.assertTrue(expected.issubset(set(commands.keys())))
 
