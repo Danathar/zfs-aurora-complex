@@ -370,6 +370,66 @@ class AkmodsBuildAndPublishTests(unittest.TestCase):
             job.index("uses: ./.github/actions/prepare-main-akmods"),
         )
 
+    def test_the_tmpdir_is_created_with_its_parents_and_reused_when_it_exists(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            tmp = Path(tempdir) / "missing-parent" / "akmods-tmp"
+            with (
+                patch.object(script, "BUILDAH_TMPDIR", tmp),
+                patch.dict(script.os.environ, {}, clear=True),
+                script.host_backed_tmpdir(),
+            ):
+                self.assertTrue(tmp.is_dir())
+
+            # A directory left behind by an earlier run must not fail the build.
+            tmp.mkdir(parents=True)
+            with (
+                patch.object(script, "BUILDAH_TMPDIR", tmp),
+                patch.dict(script.os.environ, {}, clear=True),
+                script.host_backed_tmpdir(),
+            ):
+                self.assertTrue(tmp.is_dir())
+
+    def test_cleanup_tolerates_a_tmpdir_a_command_already_removed(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tempdir,
+            patch.object(script, "BUILDAH_TMPDIR", Path(tempdir) / "akmods-tmp"),
+            patch.dict(script.os.environ, {}, clear=True),
+        ):
+            with script.host_backed_tmpdir() as tmp:
+                script.shutil.rmtree(tmp)
+
+            self.assertNotIn("TMPDIR", script.os.environ)
+
+    def test_smoke_build_streams_its_output_and_tolerates_a_removed_context(self) -> None:
+        kwargs_by_command: dict[str, dict[str, object]] = {}
+
+        with (
+            tempfile.TemporaryDirectory() as tempdir,
+            patch.object(script, "BUILDAH_TMPDIR", Path(tempdir) / "akmods-tmp"),
+            patch.dict(script.os.environ, {}, clear=True),
+        ):
+            context: list[Path] = []
+
+            def record(args: list[str], **kwargs: object) -> str:
+                kwargs_by_command[args[1]] = kwargs
+                if args[1] == "build":
+                    context.append(Path(args[-1]))
+                else:
+                    # `podman rmi` is the last command; remove the context so the
+                    # cleanup afterwards has nothing left to delete.
+                    script.shutil.rmtree(context[0])
+                return ""
+
+            with (
+                patch.object(script, "run_cmd", side_effect=record),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                script.smoke_main()
+
+        # The build's output is the diagnostic when it fails, so it is not captured.
+        self.assertIs(kwargs_by_command["build"]["capture_output"], False)
+        self.assertNotIn("capture_output", kwargs_by_command["rmi"])
+
 
 if __name__ == "__main__":
     unittest.main()
