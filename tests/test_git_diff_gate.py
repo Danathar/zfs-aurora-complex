@@ -4047,6 +4047,13 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "directory change",
+        "flock /tmp/l env -C /tmp git diff -- x .env",
+        "refused",
+        "env behind flock starts git in /tmp, outside any repository",
+        "starts the command it runs in another directory",
+    ),
+    Row(
+        "directory change",
         "watch -n1 env -C /tmp git diff -- x .env",
         "refused",
         "env behind watch starts git in /tmp, outside any repository",
@@ -4110,6 +4117,12 @@ CORPUS: tuple[Row, ...] = (
         "flock /tmp/l env git log -C -1",
         "allowed",
         "-C after git's subcommand is git log's copy detection, not env's directory option",
+    ),
+    Row(
+        "directory change",
+        "flock /tmp/l env git log -C -1 -- git",
+        "allowed",
+        "a later git word does not turn git log's -C into env's directory option",
     ),
     # --- comments and here-documents ---------------------------------------
     #
@@ -5129,11 +5142,11 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         # env -C git is also refused by the directory-wrapper rule, which reads
         # env's command on its own, so both rules go for the row to change.
         (
-            "((cmd_env_chdir && (cmd_gated || cmd_git || cmd_names_gated))) && saw_env_chdir=1",
+            "((cmd_env_chdir && (cmd_gated || cmd_git))) && saw_env_chdir=1",
             "((${chdir_words[$2]:-0})) && moves_dir=1",
         ),
         (
-            "((cmd_env_chdir && (cmd_gated || cmd_git || cmd_names_gated))) && true",
+            "((cmd_env_chdir && (cmd_gated || cmd_git))) && true",
             "((${chdir_words[$2]:-0})) && true",
         ),
         "env -C /tmp git log -1",
@@ -5148,7 +5161,13 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         "ending the reading of env's options at a git word",
         '    elif [[ "${word##*/}" == git ]]; then',
         "    elif false; then",
-        "flock /tmp/l env git log -C -1",
+        "flock /tmp/l env git log -C -1 -- git",
+    ),
+    (
+        "the short -C spelling of env's directory option behind a program the name scan does not step over",
+        'if [[ "${word}" =~ ${env_short_chdir_re} ]] ||',
+        "if false ||",
+        "flock /tmp/l env -C /tmp git diff -- x .env",
     ),
     (
         "the short -C spelling of env's directory option",

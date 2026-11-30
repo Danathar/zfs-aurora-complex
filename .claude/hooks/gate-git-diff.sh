@@ -1412,7 +1412,7 @@ check_gated_command() {
   # Only latched here and refused after the settings-environment scan, so
   # `env --chdir /tmp -i git log -p` still names the emptied environment it
   # carries as well.
-  ((cmd_env_chdir && (cmd_gated || cmd_git || cmd_names_gated))) && saw_env_chdir=1
+  ((cmd_env_chdir && (cmd_gated || cmd_git))) && saw_env_chdir=1
   return 0
 }
 
@@ -2866,6 +2866,7 @@ string_context() {
 # ran here, and passed while it ran in /tmp, outside any repository, and
 # printed /tmp/.env. So a checked command behind such a word is refused
 # rather than read (see `read_on_its_own`).
+env_short_chdir_re='^-[0iv]*C' # env -C, alone, attached or in a cluster
 note_dir_move() {
   local word="$1" opt
   ((${chdir_words[$2]:-0})) && moves_dir=1
@@ -2890,7 +2891,7 @@ note_dir_move() {
       cmd_env=0
     elif ((cmd_env)); then
       opt="${word%%=*}"
-      if [[ "${word}" =~ ^-[0iv]*C ]] ||
+      if [[ "${word}" =~ ${env_short_chdir_re} ]] ||
         { ((${#opt} >= 3)) && [[ "${opt}" == --c* && --chdir == "${opt}"* ]]; }; then
         moves_dir=1
       fi
