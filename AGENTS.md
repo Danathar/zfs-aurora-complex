@@ -242,6 +242,8 @@ still apply to the pull request; this section only removes the question.
 - **Fixing a red scheduled run.** When a scheduled or nightly run fails and
   the cause is in this repository (a script, a test, a pin, a timeout), fix
   it. File for the owner only when the fix needs something in the list below.
+- **cosign updates (2026-11-30).** cosign patch updates go to the hive; minor
+  and major updates wait for the owner.
 
 **OpenZFS line bumps are the exception.** This overrides every case above,
 "Routine updates", "Repeating an earlier decision" and "Fixing a red scheduled
