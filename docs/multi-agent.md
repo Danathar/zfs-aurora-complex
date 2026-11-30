@@ -255,6 +255,9 @@ three of Renovate's (#75, #78 and #123). Since November 2026 Renovate also
 merges its own patch, minor, digest and pin updates once `Python Unit Tests`
 passes: `renovate.json` turns `automerge` on for those, and keeps it `false`
 for major updates, OpenZFS minor-line bumps and cosign bumps
+(Renovate does not merge a cosign patch bump either: it carries `hive-review` and
+the hive merges it once CI is green; cosign minor and major bumps wait for the
+owner)
 ([`branch-protection.md`](./branch-protection.md#renovate-merges-its-own-non-major-updates)).
 Check:
 
