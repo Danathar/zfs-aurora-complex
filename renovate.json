@@ -97,6 +97,11 @@
       "minimumReleaseAge": "3 days"
     },
     {
+      "description": "Aurora is production, so it takes a new cosign or cosign-installer release 7 days after it ships, while zfs-kinoite-complex (the test box) takes it sooner. A bad release shows up on Kinoite first (owner decision, 2026-11-30).",
+      "matchPackageNames": ["sigstore/cosign", "sigstore/cosign-installer"],
+      "minimumReleaseAge": "7 days"
+    },
+    {
       "description": "Containerfile base-image ARGs are resolved at build time by this repo's own CI input resolution (ci_tools/resolve_build_inputs.py), not hand-pinned versions Renovate should track.",
       "enabled": false,
       "matchManagers": ["dockerfile"]
@@ -113,10 +118,18 @@
       "matchPackageNames": ["openzfs/zfs"]
     },
     {
-      "description": "Never automerge a cosign version bump. docs/architecture-overview.md carries version-specific compatibility claims (legacy signature format, the --new-bundle-format flag the akmods build container's preinstalled cosign does not recognize) checked against the currently pinned version and that preinstalled cosign; a new pin needs those claims re-verified, not just installed. The weekly group below leaves cosign out, so a cosign bump waits for the owner in its own PR instead of holding back the whole week's group: Renovate automerges a group only when every update in it may automerge. The `hold` label is what keeps the hive from merging this PR: `automerge: false` only governs Renovate, and the hive's own merge path for trusted bots does not read it.",
+      "description": "Never automerge a cosign minor or major bump. docs/architecture-overview.md carries version-specific compatibility claims (legacy signature format, the --new-bundle-format flag the akmods build container's preinstalled cosign does not recognize) checked against the currently pinned version and that preinstalled cosign; a new minor or major pin needs those claims re-verified, not just installed, so it waits for the owner. A cosign patch bump does not wait for the owner; the rule below sends it to the hive. The weekly group below leaves cosign out, so a cosign bump gets its own PR instead of holding back the whole week's group: Renovate automerges a group only when every update in it may automerge. The `hold` label is what keeps the hive from merging this PR: `automerge: false` only governs Renovate, and the hive's own merge path for trusted bots does not read it.",
       "automerge": false,
       "labels": ["hold"],
-      "matchPackageNames": ["sigstore/cosign"]
+      "matchPackageNames": ["sigstore/cosign"],
+      "matchUpdateTypes": ["minor", "major"]
+    },
+    {
+      "description": "A cosign patch update goes to the hive (owner decision, 2026-11-30). automerge stays false so Renovate does not merge it on its own; the hive-review label lets the hive merge it once CI is green. It stays out of the weekly group (rule below), so it gets its own PR.",
+      "automerge": false,
+      "labels": ["hive-review"],
+      "matchPackageNames": ["sigstore/cosign"],
+      "matchUpdateTypes": ["patch"]
     },
     {
       "description": "The privileged akmods build container is pinned by digest in two places: the `container: image:` literal in build.yml (tracked by Renovate's github-actions manager) and DEFAULT_BUILD_CONTAINER_IMAGE in ci/defaults.json (tracked by the custom regex manager above). tests/test_workflow_build_container.py::test_container_literals_match_the_checked_in_default requires both to be identical. The two managers report different currentValue values, so without grouping Renovate opens two PRs for one digest bump and each fails that test on its own, so neither can merge. A shared groupName puts both updates on one branch and in one PR.",

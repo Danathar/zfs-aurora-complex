@@ -156,8 +156,9 @@ WEEKLY_DEPENDENCIES = (
     ),
 )
 
-# A cosign bump waits for the owner, and Renovate automerges a group only when every update in it
-# may automerge, so cosign gets its own PR instead of holding back the week's group. It comes from
+# A cosign minor or major bump waits for the owner and a patch bump goes to the hive (owner decision,
+# 2026-11-30). Renovate automerges a group only when every update in it may automerge, so cosign
+# gets its own PR instead of holding back the week's group. It comes from
 # the github-actions manager reading cosign-installer's `cosign-release` input, which it reports as
 # depType "uses-with".
 COSIGN_DEPENDENCIES = (
@@ -172,6 +173,10 @@ COSIGN_DEPENDENCIES = (
         "updateType": "patch",
     },
 )
+
+# The cosign update types that have their own rule: minor and major wait for the owner, patch goes
+# to the hive.
+COSIGN_UPDATE_TYPES = ("major", "minor", "patch")
 
 UNGROUPED_DEPENDENCIES = (
     *COSIGN_DEPENDENCIES,
@@ -522,10 +527,18 @@ class PackageRuleTests(unittest.TestCase):
                 self.assertIsNot(resolve_package_rules(self.rules, major).get("automerge"), True)
 
     def test_openzfs_and_cosign_updates_never_automerge(self) -> None:
+        """Renovate itself never merges these; cosign patch goes to the hive by label instead."""
         openzfs = [dep for dep in UNGROUPED_DEPENDENCIES if dep["packageName"] == "openzfs/zfs"]
         self.assertEqual(len(openzfs), 1)
-        for dependency in (*COSIGN_DEPENDENCIES, *openzfs):
+        for dependency in openzfs:
             for update_type in ("minor", "patch", "digest", "pin", "pinDigest"):
+                with self.subTest(dependency=dependency["packageName"], update_type=update_type):
+                    settings = resolve_package_rules(
+                        self.rules, {**dependency, "updateType": update_type}
+                    )
+                    self.assertIs(settings.get("automerge"), False)
+        for dependency in COSIGN_DEPENDENCIES:
+            for update_type in COSIGN_UPDATE_TYPES:
                 with self.subTest(dependency=dependency["packageName"], update_type=update_type):
                     settings = resolve_package_rules(
                         self.rules, {**dependency, "updateType": update_type}
@@ -534,11 +547,47 @@ class PackageRuleTests(unittest.TestCase):
 
     def test_github_actions_releases_wait_three_days(self) -> None:
         """Non-major action updates merge without the owner; the wait is the window to catch a bad release."""
-        ages = [rule for rule in self.rules if "minimumReleaseAge" in rule]
+        ages = [
+            rule
+            for rule in self.rules
+            if "minimumReleaseAge" in rule and "matchManagers" in rule
+        ]
         self.assertEqual(len(ages), 1)
         self.assertEqual(ages[0].get("matchManagers"), ["github-actions"])
         self.assertEqual(ages[0]["minimumReleaseAge"], "3 days")
         self.assertNotIn("minimumReleaseAge", self.config)
+
+    def test_cosign_and_its_installer_wait_seven_days(self) -> None:
+        """Aurora is production and takes a new cosign release a week after it ships.
+
+        zfs-kinoite-complex is the test box and takes it sooner, so a bad release shows up there
+        first (owner decision, 2026-11-30). The rule comes after the three-day GitHub Actions
+        rule so it wins for the installer action, which that rule also matches.
+        """
+        installer = {
+            "manager": "github-actions",
+            "fileName": ".github/actions/install-signing-tools/action.yml",
+            "packageName": "sigstore/cosign-installer",
+            "depName": "sigstore/cosign-installer",
+            "datasource": "github-tags",
+            "depType": "action",
+            "currentValue": "v4.1.2",
+            "updateType": "patch",
+        }
+        for dependency in (*COSIGN_DEPENDENCIES, installer):
+            for update_type in ("major", "minor", "patch", "digest", "pin", "pinDigest"):
+                with self.subTest(dependency=dependency["packageName"], update_type=update_type):
+                    settings = resolve_package_rules(
+                        self.rules, {**dependency, "updateType": update_type}
+                    )
+                    self.assertEqual(settings.get("minimumReleaseAge"), "7 days")
+
+    def test_the_build_container_has_no_release_age_wait(self) -> None:
+        """Its digest updates have no release date, so a wait would stop the PR ever opening."""
+        for dependency in DEVCONTAINER_DEPENDENCIES:
+            with self.subTest(fileName=dependency["fileName"]):
+                settings = resolve_package_rules(self.rules, dependency)
+                self.assertNotIn("minimumReleaseAge", settings)
 
     def test_no_other_identity_can_ride_renovates_bypass(self) -> None:
         """A commit listed here would merge under Renovate's bypass without owner review."""
@@ -565,7 +614,9 @@ class PackageRuleTests(unittest.TestCase):
         matching = [
             rule
             for rule in self.rules
-            if "matchPackageNames" in rule and rule.get("groupName") != WEEKLY_GROUP
+            if "matchPackageNames" in rule
+            and rule.get("groupName") != WEEKLY_GROUP
+            and "minimumReleaseAge" not in rule
         ]
         expected = {"openzfs/zfs", "sigstore/cosign", "ghcr.io/ublue-os/devcontainer"}
         seen = {tuple(rule["matchPackageNames"]) for rule in matching}
@@ -582,13 +633,23 @@ class PackageRuleTests(unittest.TestCase):
         self.assertIs(matching[0]["automerge"], False)
 
     def test_a_cosign_bump_is_never_automerged(self) -> None:
-        """The doc's compatibility claims were checked against the pinned version."""
+        """The doc's compatibility claims were checked against the pinned version.
+
+        Renovate never merges a cosign bump of any size. A minor or major bump waits for the
+        owner (`hold`); a patch bump goes to the hive (`hive-review`).
+        """
         matching = [
-            rule for rule in self.rules if rule.get("matchPackageNames") == ["sigstore/cosign"]
+            rule
+            for rule in self.rules
+            if rule.get("matchPackageNames") == ["sigstore/cosign"] and "automerge" in rule
         ]
-        self.assertEqual(len(matching), 1)
-        self.assertIn("automerge", matching[0])
-        self.assertIs(matching[0]["automerge"], False)
+        self.assertEqual(len(matching), 2)
+        for rule in matching:
+            self.assertIs(rule["automerge"], False)
+        self.assertEqual(
+            [(rule["matchUpdateTypes"], rule["labels"]) for rule in matching],
+            [(["minor", "major"], ["hold"]), (["patch"], ["hive-review"])],
+        )
 
     def test_every_rule_that_turns_automerge_off_also_holds_the_pr(self) -> None:
         """`automerge: false` only governs Renovate; the hive's own merge path never reads it.
@@ -603,19 +664,22 @@ class PackageRuleTests(unittest.TestCase):
             {tuple(rule["matchPackageNames"]) for rule in off},
             {("openzfs/zfs",), ("sigstore/cosign",)},
         )
+        # The one exception is a cosign patch bump, which the owner sent to the hive on
+        # 2026-11-30: `hive-review` lets the hive merge it once CI is green.
         for rule in off:
             with self.subTest(rule=rule["description"][:60]):
-                self.assertEqual(rule.get("labels"), ["hold"])
-                self.assertIn("hold", rule["description"])
+                if rule.get("matchUpdateTypes") == ["patch"]:
+                    self.assertEqual(rule["matchPackageNames"], ["sigstore/cosign"])
+                    self.assertEqual(rule.get("labels"), ["hive-review"])
+                    self.assertIn("hive", rule["description"])
+                else:
+                    self.assertEqual(rule.get("labels"), ["hold"])
+                    self.assertIn("hold", rule["description"])
 
-    def test_openzfs_and_cosign_prs_carry_hold_and_never_hive_review(self) -> None:
+    def test_openzfs_prs_carry_hold_and_never_hive_review(self) -> None:
         """Every update type, major included: only the owner lifts the hold."""
-        dependencies = [
-            dep
-            for dep in UNGROUPED_DEPENDENCIES
-            if dep["packageName"] in {"openzfs/zfs", "sigstore/cosign"}
-        ]
-        self.assertEqual(len(dependencies), 2)
+        dependencies = [dep for dep in UNGROUPED_DEPENDENCIES if dep["packageName"] == "openzfs/zfs"]
+        self.assertEqual(len(dependencies), 1)
         for dependency in dependencies:
             for update_type in ("major", "minor", "patch", "digest", "pin", "pinDigest"):
                 with self.subTest(dependency=dependency["packageName"], update_type=update_type):
@@ -623,6 +687,26 @@ class PackageRuleTests(unittest.TestCase):
                         self.rules, {**dependency, "updateType": update_type}
                     )
                     self.assertEqual(settings.get("labels"), ["hold"])
+
+    def test_cosign_minor_and_major_prs_carry_hold_and_never_hive_review(self) -> None:
+        """Only the owner lifts the hold on a cosign minor or major bump."""
+        for dependency in COSIGN_DEPENDENCIES:
+            for update_type in ("minor", "major"):
+                with self.subTest(update_type=update_type):
+                    settings = resolve_package_rules(
+                        self.rules, {**dependency, "updateType": update_type}
+                    )
+                    self.assertIs(settings.get("automerge"), False)
+                    self.assertEqual(settings.get("labels"), ["hold"])
+
+    def test_a_cosign_patch_pr_goes_to_the_hive_and_carries_no_hold(self) -> None:
+        """Owner decision, 2026-11-30: Renovate does not merge it, the hive does once CI is green."""
+        for dependency in COSIGN_DEPENDENCIES:
+            settings = resolve_package_rules(self.rules, {**dependency, "updateType": "patch"})
+            self.assertIs(settings.get("automerge"), False)
+            self.assertEqual(settings.get("labels"), ["hive-review"])
+            self.assertNotIn("hold", settings.get("labels", []))
+            self.assertNotEqual(settings.get("groupName"), WEEKLY_GROUP)
 
     def test_routine_updates_carry_hive_review(self) -> None:
         """The hive's opt-in label, so it merges a green routine update right away."""
@@ -652,13 +736,14 @@ class PackageRuleTests(unittest.TestCase):
                 labels = resolve_package_rules(self.rules, major).get("labels") or []
                 self.assertNotIn("hive-review", labels)
 
-    def test_labels_are_set_only_by_the_routine_rule_and_the_two_hold_rules(self) -> None:
+    def test_labels_are_set_only_by_the_routine_rule_and_the_openzfs_and_cosign_rules(self) -> None:
         """`labels` replaces, so the routine rule must come first for `hold` to win."""
         labelled = [(index, rule) for index, rule in enumerate(self.rules) if "labels" in rule]
         self.assertNotIn("labels", self.config)
         self.assertNotIn("addLabels", self.config)
         self.assertEqual(
-            [rule["labels"] for _, rule in labelled], [["hive-review"], ["hold"], ["hold"]]
+            [rule["labels"] for _, rule in labelled],
+            [["hive-review"], ["hold"], ["hold"], ["hive-review"]],
         )
         routine = labelled[0][1]
         self.assertEqual(
@@ -669,7 +754,7 @@ class PackageRuleTests(unittest.TestCase):
         )
         self.assertEqual(
             [rule.get("matchPackageNames") for _, rule in labelled[1:]],
-            [["openzfs/zfs"], ["sigstore/cosign"]],
+            [["openzfs/zfs"], ["sigstore/cosign"], ["sigstore/cosign"]],
         )
         for rule in self.rules:
             self.assertNotIn("addLabels", rule, "addLabels would stack a label onto hold")
@@ -712,8 +797,8 @@ class PackageRuleTests(unittest.TestCase):
                 self.assertIs(settings.get("automerge"), True)
 
     def test_the_weekly_group_leaves_out_the_updates_that_stay_on_their_own(self) -> None:
-        """An OpenZFS line is a decision, cosign waits for the owner, Chunkah needs no owner, and a
-        major stays apart."""
+        """An OpenZFS line is a decision, a cosign bump gets its own PR (the owner for minor and
+        major, the hive for patch), Chunkah needs no owner, and a major stays apart."""
         for dependency in UNGROUPED_DEPENDENCIES:
             with self.subTest(dependency=f"{dependency['packageName']} {dependency['updateType']}"):
                 settings = resolve_package_rules(self.rules, dependency)
