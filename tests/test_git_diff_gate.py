@@ -3985,6 +3985,132 @@ CORPUS: tuple[Row, ...] = (
         "allowed",
         "a separator starts a new command, which has not moved anywhere",
     ),
+    # A program the name scan does not step over hands the words after it to a
+    # command of its own, so git stands in no name position behind it. The
+    # directory-change refusals read every literal git word of the command, and
+    # an env after such a program is read for its -C or --chdir (#408).
+    Row(
+        "directory change",
+        "cd /tmp && flock /tmp/l git diff -- x .env",
+        "refused",
+        "flock runs git, which still starts outside the checkout after the cd",
+        "may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        "cd /tmp && watch -n1 git diff -- x .env",
+        "refused",
+        "watch runs git, which still starts outside the checkout after the cd",
+        "may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        "cd /tmp && setsid git diff -- x .env",
+        "refused",
+        "setsid runs git, which still starts outside the checkout after the cd",
+        "may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        "cd /tmp && ionice -c3 git diff -- x .env",
+        "refused",
+        "ionice runs git, which still starts outside the checkout after the cd",
+        "may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        "cd /tmp && chrt -o 0 git diff -- x .env",
+        "refused",
+        "chrt runs git, which still starts outside the checkout after the cd",
+        "may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        "cd /tmp && taskset 1 git diff -- x .env",
+        "refused",
+        "taskset runs git, which still starts outside the checkout after the cd",
+        "may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        "cd /tmp && unshare git diff -- x .env",
+        "refused",
+        "unshare runs git, which still starts outside the checkout after the cd",
+        "may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        "flock /tmp/l env --chdir=/tmp git diff -- x .env",
+        "refused",
+        "--chdir is the long spelling of env -C, read behind flock",
+        "starts the command it runs in another directory",
+    ),
+    Row(
+        "directory change",
+        "watch -n1 env -C /tmp git diff -- x .env",
+        "refused",
+        "env behind watch starts git in /tmp, outside any repository",
+        "starts the command it runs in another directory",
+    ),
+    Row(
+        "directory change",
+        "setsid env -C /tmp git diff -- x .env",
+        "refused",
+        "env behind setsid starts git in /tmp, outside any repository",
+        "starts the command it runs in another directory",
+    ),
+    Row(
+        "directory change",
+        "ionice -c3 env -C /tmp git diff -- x .env",
+        "refused",
+        "env behind ionice starts git in /tmp, outside any repository",
+        "starts the command it runs in another directory",
+    ),
+    Row(
+        "directory change",
+        "chrt -o 0 env -C /tmp git diff -- x .env",
+        "refused",
+        "env behind chrt starts git in /tmp, outside any repository",
+        "starts the command it runs in another directory",
+    ),
+    Row(
+        "directory change",
+        "taskset 1 env -C /tmp git diff -- x .env",
+        "refused",
+        "env behind taskset starts git in /tmp, outside any repository",
+        "starts the command it runs in another directory",
+    ),
+    Row(
+        "directory change",
+        "unshare env -C /tmp git diff -- x .env",
+        "refused",
+        "env behind unshare starts git in /tmp, outside any repository",
+        "starts the command it runs in another directory",
+    ),
+    Row(
+        "directory change",
+        "cd /tmp && flock /tmp/l ls",
+        "allowed",
+        "a command behind the wrapper that names neither git nor a gated command reaches nothing",
+    ),
+    Row(
+        "directory change",
+        "cd tests && flock /tmp/l git log -1",
+        "allowed",
+        "a literal relative directory inside the checkout moves nothing, behind a wrapper too",
+    ),
+    Row(
+        "directory change",
+        "flock /tmp/l env -C /tmp ls",
+        "allowed",
+        "env -C behind a wrapper, in front of a command no allow rule covers, reaches nothing",
+    ),
+    Row(
+        "directory change",
+        "flock /tmp/l env git log -C -1",
+        "allowed",
+        "-C after git's subcommand is git log's copy detection, not env's directory option",
+    ),
     # --- comments and here-documents ---------------------------------------
     #
     # Bash drops a comment through the end of its line and reads a
@@ -4788,9 +4914,15 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
     ),
     (
         "refusing git after a directory change that may leave the checkout",
-        'if [[ -n "${left_dir}" ]] && ((cmd_gated || cmd_git)); then',
+        'if [[ -n "${left_dir}" ]] && ((cmd_gated || cmd_git || cmd_names_gated)); then',
         "if false; then",
         "cd /tmp && git diff -- x .env",
+    ),
+    (
+        "reading a git word that stands in no name position after a directory change",
+        'joined_names_gated "${cmd_joined}" && cmd_names_gated=1',
+        ":",
+        "cd /tmp && flock /tmp/l git diff -- x .env",
     ),
     (
         "reading a .. component of a directory change as leaving the checkout",
@@ -4997,14 +5129,26 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         # env -C git is also refused by the directory-wrapper rule, which reads
         # env's command on its own, so both rules go for the row to change.
         (
-            "((cmd_env_chdir && (cmd_gated || cmd_git))) && saw_env_chdir=1",
+            "((cmd_env_chdir && (cmd_gated || cmd_git || cmd_names_gated))) && saw_env_chdir=1",
             "((${chdir_words[$2]:-0})) && moves_dir=1",
         ),
         (
-            "((cmd_env_chdir && (cmd_gated || cmd_git))) && true",
+            "((cmd_env_chdir && (cmd_gated || cmd_git || cmd_names_gated))) && true",
             "((${chdir_words[$2]:-0})) && true",
         ),
         "env -C /tmp git log -1",
+    ),
+    (
+        "reading the -C of an env that stands behind a program the name scan does not step over",
+        "    elif ((cmd_env)); then",
+        "    elif false; then",
+        "flock /tmp/l env -C /tmp git diff -- x .env",
+    ),
+    (
+        "ending the reading of env's options at a git word",
+        '    elif [[ "${word##*/}" == git ]]; then',
+        "    elif false; then",
+        "flock /tmp/l env git log -C -1",
     ),
     (
         "the short -C spelling of env's directory option",
