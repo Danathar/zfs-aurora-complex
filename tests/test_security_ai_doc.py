@@ -467,8 +467,10 @@ class DecodedYamlNegativeTests(unittest.TestCase):
 
     def test_a_remote_reusable_workflow_spelled_with_an_escape_or_a_line_continuation_is_refused(self) -> None:
         expected = [
-            f"{self.OTHER}: decoded YAML calls a workflow from another repository:"
-            " 'owner/repo/.github/workflows/x.yml@main'"
+            (
+                f"{self.OTHER}: decoded YAML calls a workflow from another repository:"
+                " 'owner/repo/.github/workflows/x.yml@main'"
+            )
         ]
         for value in (
             '"owner/repo/\\x2egithub/workflows/x.yml@main"',
