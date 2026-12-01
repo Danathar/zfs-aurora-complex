@@ -326,6 +326,79 @@ class EvaluateStableSignalGateTests(unittest.TestCase):
         self.assertTrue(decision.should_build)
         self.assertEqual(decision.reason, "current-latest-missing-stable-signal-labels")
 
+    def test_a_changed_stable_signal_image_builds_before_the_unshipped_check(self) -> None:
+        # `:latest` was built from a different upstream image than the one now
+        # configured, so its recorded digest says nothing about the new image.
+        # The digests match on purpose: only the image change can cause this build.
+        def inspect(image_ref: str, *, creds: str | None = None) -> dict:
+            del creds
+            if image_ref == "docker://ghcr.io/ublue-os/aurora-dx:stable":
+                return _stable_signal_inspect("sha256:same")
+            if image_ref == "docker://ghcr.io/danathar/zfs-aurora-complex:latest":
+                return _current_latest_inspect(
+                    signal_image="ghcr.io/ublue-os/aurora:stable",
+                    signal_digest="sha256:same",
+                    zfs_version="2.4.3",
+                )
+            raise AssertionError(image_ref)
+
+        with _patched_registry_inspect(inspect), patch(
+            "ci_tools.check_stable_signal.select_zfs_version",
+            return_value="2.4.3",
+        ), _patched_unshipped_check(shipped_commit=HEAD_SHA[:7]) as (find, _):
+            decision = evaluate_stable_signal_gate(
+                image_org="danathar",
+                image_name="zfs-aurora-complex",
+                stable_signal_image="ghcr.io/ublue-os/aurora-dx:stable",
+                zfs_minor_version="2.4",
+                creds="actor:token",
+                repository="Danathar/zfs-aurora-complex",
+                head_sha=HEAD_SHA,
+            )
+
+        self.assertEqual(
+            decision,
+            StableSignalDecision(
+                should_build=True,
+                reason="stable-signal-image-changed",
+                stable_signal_ref="ghcr.io/ublue-os/aurora-dx:stable",
+                stable_signal_digest="sha256:same",
+                zfs_version="2.4.3",
+            ),
+        )
+        find.assert_not_called()
+
+    def test_a_stable_signal_inspect_without_a_digest_fails_closed(self) -> None:
+        # Without the upstream digest there is nothing to compare `:latest`
+        # against, so the gate must stop rather than guess. The ref is already
+        # a `docker://` ref, and the error names it once, not with a second prefix.
+        def inspect(image_ref: str, *, creds: str | None = None) -> dict:
+            del creds
+            if image_ref == "docker://ghcr.io/ublue-os/aurora-dx:stable":
+                return {
+                    "Name": "ghcr.io/ublue-os/aurora-dx",
+                    "Labels": {"ostree.linux": UPSTREAM_KERNEL},
+                }
+            raise AssertionError(image_ref)
+
+        with _patched_registry_inspect(inspect), patch(
+            "ci_tools.check_stable_signal.select_zfs_version"
+        ) as select, self.assertRaisesRegex(
+            CiToolError,
+            r"^Missing digest in skopeo inspect output for "
+            r"docker://ghcr\.io/ublue-os/aurora-dx:stable$",
+        ):
+            evaluate_stable_signal_gate(
+                image_org="danathar",
+                image_name="zfs-aurora-complex",
+                stable_signal_image="docker://ghcr.io/ublue-os/aurora-dx:stable",
+                zfs_minor_version="2.4",
+                creds="actor:token",
+                repository="Danathar/zfs-aurora-complex",
+                head_sha=HEAD_SHA,
+            )
+        select.assert_not_called()
+
     def test_current_latest_registry_error_raises_instead_of_building(self) -> None:
         # An auth/rate-limit/network failure on the current-`:latest` lookup is
         # not the same as "no previous image yet" and must not be swallowed

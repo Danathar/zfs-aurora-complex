@@ -228,6 +228,20 @@ class FetchOpenzfsReleasesTests(unittest.TestCase):
         ), self.assertRaisesRegex(CiToolError, "Failed to fetch OpenZFS releases from"):
             fetch_openzfs_releases()
 
+    def test_a_payload_that_is_not_a_list_is_refused(self) -> None:
+        # The API answers an error with a JSON object, not a release list.
+        # Treating that as "no releases" would hide the failure, so it raises.
+        seen: list[Request] = []
+        with patch(
+            "ci_tools.zfs_release.urllib.request.urlopen",
+            self._fake_urlopen([{"message": "API rate limit exceeded"}], seen),
+        ), self.assertRaisesRegex(
+            CiToolError, r"^Unexpected OpenZFS releases payload from .*page=1$"
+        ):
+            fetch_openzfs_releases()
+
+        self.assertEqual(len(seen), 1)
+
 
 def _meta(minimum: str, maximum: str) -> str:
     return (
