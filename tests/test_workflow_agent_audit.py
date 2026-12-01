@@ -55,6 +55,10 @@ RENOVATE = {"login": "app/renovate", "is_bot": True}
 SIGNATURE = "— hive: agent=quality backend=claude model=claude-opus-5-5"
 # The spelling the Hive writes since 2026-11-18 (hive v5.322.0).
 CURRENT_SIGNATURE = "-- hive: agent=scanner backend=claude model=claude-sonnet-5-5 effort=high claude=2.1.327"
+# The lines that may follow a signature at the end of a description.
+FOOTER = "\U0001F916 Generated with [Claude Code](https://claude.com/claude-code)"
+CO_AUTHOR = "Co-Authored-By: Example <example@example.com>"
+SESSION = "https://claude.ai/code/session_0123abc"
 ENFORCED = "2026-10-08T12:00:00Z"
 BEFORE = "2026-10-07T12:00:00Z"
 
@@ -352,6 +356,39 @@ class AuditStepTests(unittest.TestCase):
         result = self._run([_pr(24, [_branch_commit()], body=body)])
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertTrue(self._findings()[0].startswith("#24: opened by the Hive app with no"))
+
+    def test_attribution_lines_after_the_signature_do_not_unsign_it(self) -> None:
+        tails = (
+            FOOTER,
+            CO_AUTHOR,
+            SESSION,
+            f"{FOOTER}\n\n{CO_AUTHOR}\n{SESSION}",
+            f"{SESSION}\n<!-- hive:issue-link-fixed -->\n{FOOTER}",
+        )
+        prs = [
+            _pr(50 + i, [_branch_commit()], body=f"Closes #1\n\n{CURRENT_SIGNATURE}\n\n{tail}\n")
+            for i, tail in enumerate(tails)
+        ]
+        # The maintainer's own login: the signature alone selects it as an agent's.
+        prs.append(
+            _pr(60, [_branch_commit()], author=MAINTAINER, body=f"{SIGNATURE}\r\n{FOOTER}\r\n")
+        )
+        self.assertPasses(self._run(prs))
+        summary = self.summary.read_text(encoding="utf-8")
+        self.assertIn("6 of the 6 pull requests merged", summary)
+        self.assertNotIn("**missing**", summary)
+
+    def test_attribution_lines_do_not_stand_in_for_or_move_a_signature(self) -> None:
+        bodies = {
+            61: f"Closes #1\n\n{FOOTER}\n{CO_AUTHOR}\n{SESSION}\n",
+            62: f"{CURRENT_SIGNATURE}\n\nand this closes #1.\n\n{FOOTER}\n",
+            63: f"{CURRENT_SIGNATURE}\n{FOOTER}\nand this closes #1.\n",
+        }
+        result = self._run([_pr(n, [_branch_commit()], body=b) for n, b in bodies.items()])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(
+            sorted(f.split(":")[0] for f in self._findings()), sorted(f"#{n}" for n in bodies)
+        )
 
     def test_the_current_two_hyphen_signature_signs_like_the_em_dash_one(self) -> None:
         prs = [
