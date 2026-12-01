@@ -80,6 +80,12 @@ that Hive wrote an em dash, `— hive:`, so older pull requests and issues, such
 as the examples below, carry `— hive: agent=`. Both count wherever the line is
 read.
 
+Some Hive pull requests carry attribution lines below the signature. The two
+workflows named below skip these at the end of a description: lines starting
+`🤖 Generated with [Claude Code]`, `Co-Authored-By: ` or
+`https://claude.ai/code/session_`. Any other visible line below the signature
+means the description is not signed.
+
 Hive's pull requests carry the full line. For example, #174 ends:
 
 ```text
