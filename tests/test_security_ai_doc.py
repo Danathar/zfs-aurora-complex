@@ -14,11 +14,14 @@ import re
 import unittest
 from pathlib import Path
 
-# Not behind `except ImportError`: without PyYAML the decoded check cannot run, so this file
-# must fail rather than skip. test.yml installs it.
-import yaml
-
 from tests.test_labeler_config import resolve, rule_2_paths, tracked_files
+
+# Optional to import, so the suite still loads with nothing installed. Not optional to the
+# signing-key guard: decoded_violations() fails, never skips, without it. test.yml installs it.
+try:
+    import yaml
+except ImportError:  # pragma: no cover - exercised only where PyYAML is absent
+    yaml = None
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOC = REPO_ROOT / "docs" / "SECURITY-AI.md"
@@ -127,6 +130,8 @@ def decoded_scalars(text: str) -> list[tuple[str, bool]]:
 def decoded_violations(text: str, outside_build: bool) -> list[str]:
     """What the decoded YAML of one file spells that the text checks refuse, as reasons."""
 
+    if yaml is None:
+        raise AssertionError("PyYAML is not installed, so the decoded-YAML signing-key check cannot run")
     try:
         scalars = decoded_scalars(text)
     except yaml.YAMLError as error:
