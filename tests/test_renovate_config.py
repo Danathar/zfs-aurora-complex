@@ -51,6 +51,8 @@ import subprocess
 import unittest
 from pathlib import Path
 
+from tests.test_labeler_config import AUTHORITY_LABELS, AUTHORITY_PREFIXES
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RENOVATE_JSON = REPO_ROOT / "renovate.json"
 DEFAULTS_JSON = REPO_ROOT / "ci" / "defaults.json"
@@ -1033,6 +1035,57 @@ class CosignPinTests(unittest.TestCase):
         self.assertIn("renovate.json", text)
         self.assertIn("`cosign-release`", text)
         self.assertNotRegex(text.lower(), r"manual|by hand")
+
+
+# Labels that let the hive merge a pull request.
+HIVE_MERGE_LABELS = {"hive-review"}
+SECURITY_DOC = REPO_ROOT / "docs" / "SECURITY-AI.md"
+FENCED_BLOCK_RE = re.compile(r"^[ \t]*```.*?^[ \t]*```", re.MULTILINE | re.DOTALL)
+
+
+def applied_labels(node: object) -> set[str]:
+    """Every label any `labels` or `addLabels` key in the config applies, at any depth."""
+    found: set[str] = set()
+    if isinstance(node, dict):
+        for key, value in node.items():
+            found |= set(value) if key in ("labels", "addLabels") else applied_labels(value)
+    elif isinstance(node, list):
+        for value in node:
+            found |= applied_labels(value)
+    return found
+
+
+class SecurityPageLabelTests(unittest.TestCase):
+    """docs/SECURITY-AI.md says automation must never apply a label that means approval.
+
+    renovate.json applies a label that lets the hive merge, so the "Labels carry authority"
+    section has to name it, and no other label renovate.json applies may be an approval label.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.applied = applied_labels(load_config())
+        page = SECURITY_DOC.read_text(encoding="utf-8")
+        section = page.split("\n## Labels carry authority", 1)[1].split("\n## ", 1)[0]
+        cls.prose = FENCED_BLOCK_RE.sub("", section)
+
+    def test_renovate_applies_the_label_that_lets_the_hive_merge(self) -> None:
+        """Without this the two checks below could pass on an empty scan."""
+        self.assertLessEqual(HIVE_MERGE_LABELS, self.applied)
+
+    def test_the_label_section_names_every_applied_label_that_lets_the_hive_merge(self) -> None:
+        unnamed = sorted(
+            label for label in self.applied & HIVE_MERGE_LABELS if f"`{label}`" not in self.prose
+        )
+        self.assertEqual(unnamed, [], "docs/SECURITY-AI.md, 'Labels carry authority', omits these")
+
+    def test_no_other_applied_label_is_an_approval_label(self) -> None:
+        approval = sorted(
+            label
+            for label in self.applied - HIVE_MERGE_LABELS
+            if label in AUTHORITY_LABELS or label.startswith(AUTHORITY_PREFIXES)
+        )
+        self.assertEqual(approval, [])
 
 
 if __name__ == "__main__":
