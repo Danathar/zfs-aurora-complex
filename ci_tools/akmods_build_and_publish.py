@@ -9,8 +9,12 @@ Goal: Publish the akmods cache image consumed by later build steps.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import shutil
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 from ci_tools.common import (
@@ -28,6 +32,38 @@ AKMODS_WORKTREE = Path("/tmp/akmods")
 # this workflow uses, and `pin_akmods_cache` checks the amd64 child of the
 # pushed manifest list against the ID recorded here.
 BUILT_IMAGE_ARCH = "x86_64"
+
+# Where buildah keeps its scratch files during the akmods podman commands.
+# In the job container `/tmp` and `/var/tmp` sit on the container's own overlay
+# filesystem, and the kernel refuses an overlay whose upper dir is on another
+# overlay ("mount overlay ... invalid argument", #406). build.yml bind-mounts
+# `/var/lib/containers` from the host, so a directory under it is host-backed.
+BUILDAH_TMPDIR = Path("/var/lib/containers/akmods-tmp")
+
+# Image tag the smoke build below leaves in local storage until it removes it.
+SMOKE_IMAGE_TAG = "localhost/akmods-overlay-smoke:latest"
+
+
+@contextlib.contextmanager
+def host_backed_tmpdir() -> Iterator[Path]:
+    """
+    Point TMPDIR at `BUILDAH_TMPDIR` for the commands run inside the block.
+
+    The directory is created first and removed afterwards, and the previous
+    TMPDIR is put back, so nothing outside the block sees the change. The build
+    context (`/tmp/akmods`) is not moved.
+    """
+    BUILDAH_TMPDIR.mkdir(parents=True, exist_ok=True)
+    previous = os.environ.get("TMPDIR")
+    os.environ["TMPDIR"] = str(BUILDAH_TMPDIR)
+    try:
+        yield BUILDAH_TMPDIR
+    finally:
+        if previous is None:
+            os.environ.pop("TMPDIR", None)
+        else:
+            os.environ["TMPDIR"] = previous
+        shutil.rmtree(BUILDAH_TMPDIR, ignore_errors=True)
 
 
 def kernel_name_for_flavor(kernel_flavor: str) -> str:
@@ -183,9 +219,47 @@ def main() -> None:
         "Building akmods only for the supported primary kernel. "
         "Recovery from a bad image is handled by image rollback."
     )
-    run_cmd(["just", "login"], cwd=str(AKMODS_WORKTREE), capture_output=False)
-    build_and_push_kernel_release(kernel_release)
-    run_cmd(["just", "manifest"], cwd=str(AKMODS_WORKTREE), capture_output=False)
+    with host_backed_tmpdir():
+        run_cmd(["just", "login"], cwd=str(AKMODS_WORKTREE), capture_output=False)
+        build_and_push_kernel_release(kernel_release)
+        run_cmd(["just", "manifest"], cwd=str(AKMODS_WORKTREE), capture_output=False)
+
+
+def smoke_main() -> None:
+    """
+    Prove `podman build` works in this container before anything depends on it.
+
+    Runs on every akmods job, cache hit or not, so a build container change
+    that breaks `podman build` fails the next run instead of waiting for the
+    next cache rebuild. It builds a two-line context in `/tmp` with the same
+    `--volume ...:ro,z` form the akmods Justfile uses, under the same TMPDIR
+    as the real build, and pushes nothing.
+    """
+    context = Path(tempfile.mkdtemp(prefix="akmods-smoke-", dir="/tmp"))
+    try:
+        (context / "x").write_text("smoke\n", encoding="utf-8")
+        (context / "Containerfile").write_text("FROM scratch\nCOPY x /x\n", encoding="utf-8")
+        volume = context / "volume"
+        volume.mkdir()
+        with host_backed_tmpdir():
+            run_cmd(
+                [
+                    "podman",
+                    "build",
+                    "-f",
+                    str(context / "Containerfile"),
+                    "--volume",
+                    f"{volume}:/tmp/kernel_cache:ro,z",
+                    "--tag",
+                    SMOKE_IMAGE_TAG,
+                    str(context),
+                ],
+                capture_output=False,
+            )
+            run_cmd(["podman", "rmi", SMOKE_IMAGE_TAG])
+    finally:
+        shutil.rmtree(context, ignore_errors=True)
+    print("podman build smoke test passed in the akmods build container")
 
 
 if __name__ == "__main__":

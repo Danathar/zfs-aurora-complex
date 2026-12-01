@@ -172,6 +172,7 @@ class AkmodsBuildAndPublishTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tempdir,
             patch.object(script, "AKMODS_WORKTREE", Path(tempdir)),
+            patch.object(script, "BUILDAH_TMPDIR", Path(tempdir) / "akmods-tmp"),
             patch.object(script, "build_and_push_kernel_release") as build_release,
             patch.object(script, "run_cmd") as run_cmd,
             patch.dict(
@@ -215,6 +216,219 @@ class AkmodsBuildAndPublishTests(unittest.TestCase):
             script.main()
 
         run_cmd.assert_not_called()
+
+
+    def test_main_runs_every_podman_command_with_a_host_backed_tmpdir(self) -> None:
+        # #406: with TMPDIR left on the job container's overlay `/var/tmp`,
+        # buildah's overlay over the build context fails with "invalid
+        # argument". Every akmods command must see the host-backed directory,
+        # and the directory and the old TMPDIR must be cleaned up afterwards.
+        seen: list[tuple[str, str | None, bool]] = []
+
+        with (
+            tempfile.TemporaryDirectory() as tempdir,
+            patch.object(script, "AKMODS_WORKTREE", Path(tempdir)),
+            patch.object(script, "BUILDAH_TMPDIR", Path(tempdir) / "akmods-tmp"),
+            patch.dict(
+                script.os.environ,
+                {"KERNEL_RELEASE": "6.18.16-200.fc43.x86_64", "TMPDIR": "/previous"},
+                clear=True,
+            ),
+        ):
+            tmp = Path(tempdir) / "akmods-tmp"
+
+            def record(args: list[str], **_kwargs: object) -> str:
+                seen.append((args[-1], script.os.environ.get("TMPDIR"), tmp.is_dir()))
+                return ""
+
+            def build(_release: str) -> None:
+                record(["build-and-push"])
+
+            with (
+                patch.object(script, "run_cmd", side_effect=record),
+                patch.object(script, "build_and_push_kernel_release", side_effect=build),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                script.main()
+
+            self.assertEqual(
+                seen,
+                [
+                    ("login", str(tmp), True),
+                    ("build-and-push", str(tmp), True),
+                    ("manifest", str(tmp), True),
+                ],
+            )
+            self.assertFalse(tmp.exists())
+            self.assertEqual(script.os.environ["TMPDIR"], "/previous")
+
+    def test_the_tmpdir_is_host_backed_and_not_the_build_context(self) -> None:
+        # build.yml bind-mounts /var/lib/containers from the host; /tmp/akmods
+        # is the build context and must stay where it is.
+        self.assertEqual(script.BUILDAH_TMPDIR.parent, Path("/var/lib/containers"))
+        self.assertEqual(script.AKMODS_WORKTREE, Path("/tmp/akmods"))
+        build = (
+            Path(__file__).resolve().parent.parent / ".github" / "workflows" / "build.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("--volume /var/lib/containers:/var/lib/containers", build)
+
+    def test_the_tmpdir_is_cleaned_up_and_restored_when_a_command_fails(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tempdir,
+            patch.object(script, "BUILDAH_TMPDIR", Path(tempdir) / "akmods-tmp"),
+            patch.dict(script.os.environ, {}, clear=True),
+        ):
+            with self.assertRaises(script.CiToolError), script.host_backed_tmpdir():
+                raise script.CiToolError("podman build failed")
+
+            self.assertFalse((Path(tempdir) / "akmods-tmp").exists())
+            self.assertNotIn("TMPDIR", script.os.environ)
+
+    def test_smoke_build_uses_the_real_builds_volume_form_and_tmpdir(self) -> None:
+        calls: list[tuple[list[str], str | None]] = []
+        contexts: list[Path] = []
+
+        with (
+            tempfile.TemporaryDirectory() as tempdir,
+            patch.object(script, "BUILDAH_TMPDIR", Path(tempdir) / "akmods-tmp"),
+            patch.dict(script.os.environ, {}, clear=True),
+        ):
+
+            def record(args: list[str], **_kwargs: object) -> str:
+                calls.append((list(args), script.os.environ.get("TMPDIR")))
+                if args[1] == "build":
+                    context = Path(args[-1])
+                    contexts.append(context)
+                    self.assertEqual(context.parent, Path("/tmp"))
+                    self.assertEqual(
+                        (context / "Containerfile").read_text(encoding="utf-8"),
+                        "FROM scratch\nCOPY x /x\n",
+                    )
+                    self.assertTrue((context / "x").is_file())
+                return ""
+
+            with (
+                patch.object(script, "run_cmd", side_effect=record),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                script.smoke_main()
+
+            tmp = str(Path(tempdir) / "akmods-tmp")
+            context = contexts[0]
+            self.assertEqual(
+                calls,
+                [
+                    (
+                        [
+                            "podman",
+                            "build",
+                            "-f",
+                            str(context / "Containerfile"),
+                            "--volume",
+                            f"{context / 'volume'}:/tmp/kernel_cache:ro,z",
+                            "--tag",
+                            script.SMOKE_IMAGE_TAG,
+                            str(context),
+                        ],
+                        tmp,
+                    ),
+                    (["podman", "rmi", script.SMOKE_IMAGE_TAG], tmp),
+                ],
+            )
+            self.assertFalse(context.exists())
+
+    def test_a_failed_smoke_build_fails_and_cleans_up(self) -> None:
+        contexts: list[Path] = []
+
+        def fail(args: list[str], **_kwargs: object) -> str:
+            contexts.append(Path(args[-1]))
+            raise script.CiToolError("mounting an overlay over build context directory")
+
+        with (
+            tempfile.TemporaryDirectory() as tempdir,
+            patch.object(script, "BUILDAH_TMPDIR", Path(tempdir) / "akmods-tmp"),
+            patch.dict(script.os.environ, {}, clear=True),
+            patch.object(script, "run_cmd", side_effect=fail),
+            self.assertRaisesRegex(script.CiToolError, "overlay over build context"),
+        ):
+            script.smoke_main()
+
+        self.assertFalse(contexts[0].exists())
+
+    def test_the_akmods_job_runs_the_smoke_test_on_every_run_before_the_cache_check(self) -> None:
+        text = (
+            Path(__file__).resolve().parent.parent / ".github" / "workflows" / "build.yml"
+        ).read_text(encoding="utf-8")
+        job = text.split("\n  build-zfs-akmods:\n", 1)[1].split("\n  sign-akmods-cache:\n", 1)[0]
+        step = job.split("- name: Smoke-test podman build in the akmods build container\n", 1)[1]
+        step = step.split("\n\n", 1)[0]
+        self.assertIn("python3 -m ci_tools.cli akmods-podman-smoke", step)
+        # No condition: it must run on a cache hit too.
+        self.assertNotIn("if:", step)
+        self.assertLess(
+            job.index("akmods-podman-smoke"),
+            job.index("uses: ./.github/actions/prepare-main-akmods"),
+        )
+
+    def test_the_tmpdir_is_created_with_its_parents_and_reused_when_it_exists(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            tmp = Path(tempdir) / "missing-parent" / "akmods-tmp"
+            with (
+                patch.object(script, "BUILDAH_TMPDIR", tmp),
+                patch.dict(script.os.environ, {}, clear=True),
+                script.host_backed_tmpdir(),
+            ):
+                self.assertTrue(tmp.is_dir())
+
+            # A directory left behind by an earlier run must not fail the build.
+            tmp.mkdir(parents=True)
+            with (
+                patch.object(script, "BUILDAH_TMPDIR", tmp),
+                patch.dict(script.os.environ, {}, clear=True),
+                script.host_backed_tmpdir(),
+            ):
+                self.assertTrue(tmp.is_dir())
+
+    def test_cleanup_tolerates_a_tmpdir_a_command_already_removed(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tempdir,
+            patch.object(script, "BUILDAH_TMPDIR", Path(tempdir) / "akmods-tmp"),
+            patch.dict(script.os.environ, {}, clear=True),
+        ):
+            with script.host_backed_tmpdir() as tmp:
+                script.shutil.rmtree(tmp)
+
+            self.assertNotIn("TMPDIR", script.os.environ)
+
+    def test_smoke_build_streams_its_output_and_tolerates_a_removed_context(self) -> None:
+        kwargs_by_command: dict[str, dict[str, object]] = {}
+
+        with (
+            tempfile.TemporaryDirectory() as tempdir,
+            patch.object(script, "BUILDAH_TMPDIR", Path(tempdir) / "akmods-tmp"),
+            patch.dict(script.os.environ, {}, clear=True),
+        ):
+            context: list[Path] = []
+
+            def record(args: list[str], **kwargs: object) -> str:
+                kwargs_by_command[args[1]] = kwargs
+                if args[1] == "build":
+                    context.append(Path(args[-1]))
+                else:
+                    # `podman rmi` is the last command; remove the context so the
+                    # cleanup afterwards has nothing left to delete.
+                    script.shutil.rmtree(context[0])
+                return ""
+
+            with (
+                patch.object(script, "run_cmd", side_effect=record),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                script.smoke_main()
+
+        # The build's output is the diagnostic when it fails, so it is not captured.
+        self.assertIs(kwargs_by_command["build"]["capture_output"], False)
+        self.assertNotIn("capture_output", kwargs_by_command["rmi"])
 
 
 if __name__ == "__main__":

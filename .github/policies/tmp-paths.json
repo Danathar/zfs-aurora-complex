@@ -27,6 +27,11 @@
       "why": "CI-only helper run on GitHub-hosted runners, which have a single user and are discarded after the job (run from .github/actions/prepare-main-akmods in build.yml on ubuntu-26.04)"
     },
     {
+      "file": "ci_tools/akmods_build_and_publish.py",
+      "tmp_path": "/tmp/kernel_cache",
+      "why": "mount target inside the throwaway podman build container (the `--volume <dir>:/tmp/kernel_cache:ro,z` form the akmods Justfile uses), not a path on the host's shared /tmp; the host side is a mktemp -d directory"
+    },
+    {
       "file": "ci_tools/akmods_configure_zfs_target.py",
       "tmp_path": "/tmp/akmods",
       "why": "CI-only helper run on GitHub-hosted runners, which have a single user and are discarded after the job (run from .github/actions/prepare-main-akmods in build.yml on ubuntu-26.04)"

@@ -190,6 +190,15 @@ jobs:
         name: Load repository defaults
         uses: ./.github/actions/load-ci-defaults
 
+      # Runs on every run, cache hit or not. The real `podman build` only runs
+      # when the cache needs rebuilding, so without this a build container
+      # update that breaks `podman build` (#406) stays hidden until the next
+      # rebuild. Builds a two-line image locally and pushes nothing.
+      - name: Smoke-test podman build in the akmods build container
+        shell: bash
+        run: |
+          python3 -m ci_tools.cli akmods-podman-smoke
+
       # This action handles the preparation work that would otherwise dominate
       # the workflow file: resolve moving inputs, save a manifest artifact,
       # verify the current shared cache, and rebuild that cache only when needed.
