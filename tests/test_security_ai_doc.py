@@ -1,7 +1,7 @@
 """
 Script: tests/test_security_ai_doc.py
 What: Joins docs/SECURITY-AI.md to the workflows, actions and tools its claims about secrets, workflow triggers and the safety-critical file list rest on.
-Doing: Reads the workflows as text (no YAML parser). Checks that the seven files the page lists as needing a human decision are the ones AGENTS.md section 0 rule 2 names, that `SIGNING_SECRET` is read only by build.yml jobs that declare the `production-signing` environment, that no secret other than `SIGNING_SECRET` and `GITHUB_TOKEN` is referenced anywhere, and that each workflow's trigger is what the trigger table says. A workflow or composite action other than build.yml may not reach the key by any spelling, and the checks parse no YAML structure: it may not contain an `environment` key at all (any indent, quoted or not, block or flow mapping), the word `inherit` (`secrets: inherit`), or a reusable workflow from another repository (`owner/repo/.github/workflows/`); it uses the `secrets` context only as `secrets.NAME` (not `secrets[...]`, `toJSON(secrets)` or the bare context). Each of the first three is a whole-line match on any line that is not comment-only, so a trailing comment such as `# environment: x` is refused too: reword it. A workflow that really needs an environment is a change to this test, which the owner makes.
+Doing: Reads the workflows as text, and for the signing-key guard also as decoded YAML. Checks that the seven files the page lists as needing a human decision are the ones AGENTS.md section 0 rule 2 names, that `SIGNING_SECRET` is read only by build.yml jobs that declare the `production-signing` environment, that no secret other than `SIGNING_SECRET` and `GITHUB_TOKEN` is referenced anywhere, and that each workflow's trigger is what the trigger table says. A workflow or composite action other than build.yml may not reach the key by any spelling: it may not contain an `environment` key at all (any indent, quoted or not, block or flow mapping), the word `inherit` (`secrets: inherit`), or a reusable workflow from another repository (`owner/repo/.github/workflows/`); every file, build.yml included, uses the `secrets` context only as `secrets.NAME` (not `secrets[...]`, `toJSON(secrets)` or the bare context) anywhere in its text, a `secrets:` key that opens its line aside. Each of the first three is a whole-line match on any line that is not comment-only, so a trailing comment such as `# environment: x` is refused too: reword it. The same rules then run on the file as PyYAML's BaseLoader decodes it, so an escape (`"\\x65nvironment"`), an explicit `? key`, an alias used as a key or a double-quoted line continuation cannot spell a forbidden word the text checks do not see; a file that does not parse is refused. A workflow that really needs an environment is a change to this test, which the owner makes.
 Why: The page is the statement of what an agent may touch and what a branch can cause. Its secret inventory and trigger table are copies of workflow facts; a second secret, a signing step outside the protected environment, or a changed trigger makes the page understate the blast radius.
 Goal: Make a new secret, an unprotected use of the signing secret or a changed trigger fail here until the page says so.
 
@@ -13,6 +13,10 @@ from __future__ import annotations
 import re
 import unittest
 from pathlib import Path
+
+# Not behind `except ImportError`: without PyYAML the decoded check cannot run, so this file
+# must fail rather than skip. test.yml installs it.
+import yaml
 
 from tests.test_labeler_config import resolve, rule_2_paths, tracked_files
 
@@ -53,7 +57,6 @@ SIGNING_ENV = "production-signing"
 # `secrets` as a word that is not the start of `secrets.NAME`: `secrets[`, `toJSON(secrets)`, `secrets ` and so on.
 # A leading dot is a property of something else (`needs.x.outputs.secrets`), not the context.
 SECRETS_CONTEXT_MISUSE_RE = re.compile(r"(?<![.\w])secrets\b(?!\.[A-Za-z_])", re.IGNORECASE)
-EXPRESSION_RE = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
 # Whole-line checks, applied to every line that is not comment-only; no YAML structure is parsed.
 ENVIRONMENT_KEY_RE = re.compile(r"""["']?\benvironment\b["']?\s*:""")
 INHERIT_RE = re.compile(r"\binherit\b")
@@ -61,45 +64,90 @@ REMOTE_WORKFLOW_RE = re.compile(r"[\w.-]+/[\w.-]+/\.github/workflows/")
 
 
 def ci_texts() -> dict[str, str]:
-    """Every workflow and composite action, keyed by its path under .github, comment lines removed."""
+    """Every workflow and composite action, keyed by its path under .github, as written.
+
+    Comment lines stay in: the YAML check must parse the file GitHub parses, and dropping a line
+    that starts with `#` inside a quoted string changes what the rest of the file decodes to.
+    signing_boundary_violations() drops them for the text checks itself.
+    """
 
     texts = {
-        f"workflows/{path.name}": uncommented(path.read_text(encoding="utf-8"))
+        f"workflows/{path.name}": path.read_text(encoding="utf-8")
         for pattern in ("*.yml", "*.yaml")
         for path in sorted(WORKFLOWS.glob(pattern))
     }
     for pattern in ("*/action.yml", "*/action.yaml"):
         for path in sorted(ACTIONS.glob(pattern)):
-            texts[f"actions/{path.parent.name}/{path.name}"] = uncommented(path.read_text(encoding="utf-8"))
+            texts[f"actions/{path.parent.name}/{path.name}"] = path.read_text(encoding="utf-8")
     return texts
 
 
-def key_values(text: str, key: str) -> list[tuple[str, list[str]]]:
-    """Each `key:` line of the text -> (what follows the colon, the more-indented lines under it)."""
+def secrets_context_misuses(text: str) -> list[str]:
+    """Each line that uses the secrets context other than as `secrets.NAME`, anywhere in the text.
 
-    pattern = re.compile(rf"""^(\s*)(?:-\s+)?\{{?\s*["']?{key}["']?\s*:[ \t]*(.*)$""")
-    lines = text.splitlines()
+    The whole text, not only `${{ }}` bodies: a bare `if:` condition is an expression too, in a block
+    or a flow mapping. A `secrets:` key that opens its line (a `workflow_call` declaration, a job's
+    `secrets:` block) is not a read; the inherit check refuses `secrets: inherit`.
+    """
+
     found = []
-    for number, line in enumerate(lines):
-        match = pattern.match(line)
-        if not match:
+    for match in SECRETS_CONTEXT_MISUSE_RE.finditer(text):
+        start = text.rfind("\n", 0, match.start()) + 1
+        if text[match.end() : match.end() + 1] == ":" and not text[start : match.start()].strip():
             continue
-        indent = len(match.group(1))
-        children = []
-        for later in lines[number + 1 :]:
-            if later.strip() and len(later) - len(later.lstrip()) <= indent:
-                break
-            children.append(later)
-        found.append((match.group(2), children))
+        end = text.find("\n", match.end())
+        found.append(text[start : end if end != -1 else len(text)].strip())
     return found
 
 
-def secrets_context_misuses(text: str) -> list[str]:
-    """The `${{ }}` bodies and bare `if:` conditions that use the secrets context other than as `secrets.NAME`."""
+def decoded_scalars(text: str) -> list[tuple[str, bool]]:
+    """Each mapping key and scalar of the text as YAML decodes it -> (the string, whether it is a key).
 
-    bodies = EXPRESSION_RE.findall(text)
-    bodies += [" ".join([value, *children]) for value, children in key_values(text, "if")]
-    return [body.strip() for body in bodies if SECRETS_CONTEXT_MISUSE_RE.search(body)]
+    BaseLoader resolves escapes, explicit keys, aliases and line continuations and keeps every
+    scalar a string. A container an alias reaches twice is walked once.
+    """
+
+    found: list[tuple[str, bool]] = []
+    pending = [yaml.load(text, Loader=yaml.BaseLoader)]
+    seen: set[int] = set()
+    while pending:
+        node = pending.pop()
+        if isinstance(node, str):
+            found.append((node, False))
+        elif id(node) not in seen:
+            seen.add(id(node))
+            if isinstance(node, dict):
+                found += [(key, True) for key in node]
+                pending += node.values()
+            elif isinstance(node, list):
+                pending += node
+    return found
+
+
+def decoded_violations(text: str, outside_build: bool) -> list[str]:
+    """What the decoded YAML of one file spells that the text checks refuse, as reasons."""
+
+    try:
+        scalars = decoded_scalars(text)
+    except yaml.YAMLError as error:
+        detail = " ".join(str(error).split())
+        return [f"does not parse as YAML, so its decoded keys and values cannot be checked: {detail}"]
+    found = []
+    for scalar, is_key in scalars:
+        if SECRETS_CONTEXT_MISUSE_RE.search(scalar) and not (is_key and scalar == "secrets"):
+            found.append(f"decoded YAML uses secrets other than as secrets.NAME: {scalar!r}")
+        if not outside_build:
+            continue
+        if is_key and scalar == "environment":
+            found.append("decoded YAML has an environment key")
+        if scalar == "inherit":
+            found.append("decoded YAML uses inherit")
+        if REMOTE_WORKFLOW_RE.search(scalar):
+            found.append(f"decoded YAML calls a workflow from another repository: {scalar!r}")
+        for word in (SIGNING_ENV, "cosign_private_key", "signing_secret"):
+            if word in scalar.lower():
+                found.append(f"decoded YAML names {word}: {scalar!r}")
+    return found
 
 
 def signing_boundary_violations(texts: dict[str, str]) -> list[str]:
@@ -109,7 +157,9 @@ def signing_boundary_violations(texts: dict[str, str]) -> list[str]:
     """
 
     found = []
-    for key, text in sorted(texts.items()):
+    for key, raw in sorted(texts.items()):
+        found += [f"{key}: {reason}" for reason in decoded_violations(raw, key != BUILD_KEY)]
+        text = uncommented(raw)
         for body in secrets_context_misuses(text):
             found.append(f"{key}: secrets used other than as secrets.NAME: {body}")
         if key == BUILD_KEY:
@@ -371,6 +421,89 @@ class SigningSecretBoundaryNegativeTests(unittest.TestCase):
             with self.subTest(word=word):
                 other = self.job(f"    runs-on: x\n    steps:\n      - run: echo {word}\n")
                 self.assertTrue(self.refused(other))
+
+    def test_the_secrets_context_in_a_flow_mapping_if_condition_is_refused_by_the_text_scan(self) -> None:
+        line = "- {run: x, if: \"contains(toJSON(secrets), 'a')\"}"
+        other = self.job(f"    runs-on: x\n    steps:\n      {line}\n")
+        self.assertIn(f"workflows/other.yml: secrets used other than as secrets.NAME: {line}", self.refused(other))
+
+    def test_a_secrets_key_that_opens_its_line_is_not_a_read(self) -> None:
+        other = self.job("    uses: ./.github/workflows/called.yml\n    secrets:\n      X: ${{ secrets.GITHUB_TOKEN }}\n")
+        self.assertEqual(self.refused(other), [])
+
+
+class DecodedYamlNegativeTests(unittest.TestCase):
+    """Each spelling here is valid YAML that the text checks pass; only the decoded check refuses it.
+
+    Each test pins the exact refusal list, so it fails if the decoded rule is lost and also if the
+    text checks start catching the spelling (then the test no longer shows what the decoded check adds).
+    """
+
+    BUILD = SigningSecretBoundaryNegativeTests.BUILD
+    CLEAN = SigningSecretBoundaryNegativeTests.CLEAN
+    OTHER = "workflows/other.yml"
+
+    def refused(self, other: str) -> list[str]:
+        return signing_boundary_violations({BUILD_KEY: self.BUILD, self.OTHER: other})
+
+    def job(self, extra: str) -> str:
+        return "name: Other\non:\n  push:\n\njobs:\n  leak:\n    runs-on: x\n" + extra + "    steps:\n      - run: echo hi\n"
+
+    def test_an_environment_key_spelled_with_an_escape_is_refused(self) -> None:
+        other = self.job("    \"\\x65nvironment\": ${{ format('production-{0}','signing') }}\n")
+        self.assertEqual(self.refused(other), [f"{self.OTHER}: decoded YAML has an environment key"])
+
+    def test_an_environment_key_written_as_an_explicit_key_is_refused(self) -> None:
+        other = self.job("    ? environment\n    : ${{ vars.X }}\n")
+        self.assertEqual(self.refused(other), [f"{self.OTHER}: decoded YAML has an environment key"])
+
+    def test_an_environment_key_written_as_an_alias_is_refused(self) -> None:
+        other = self.job("    *k : ${{ vars.X }}\n").replace("name: Other\n", "name: Other\nx: &k environment\n")
+        self.assertEqual(self.refused(other), [f"{self.OTHER}: decoded YAML has an environment key"])
+
+    def test_inherit_spelled_with_an_escape_is_refused(self) -> None:
+        other = self.job("    uses: ./.github/workflows/called.yml\n    secrets: \"inh\\x65rit\"\n")
+        self.assertEqual(self.refused(other), [f"{self.OTHER}: decoded YAML uses inherit"])
+
+    def test_a_remote_reusable_workflow_spelled_with_an_escape_or_a_line_continuation_is_refused(self) -> None:
+        expected = [
+            f"{self.OTHER}: decoded YAML calls a workflow from another repository:"
+            " 'owner/repo/.github/workflows/x.yml@main'"
+        ]
+        for value in (
+            '"owner/repo/\\x2egithub/workflows/x.yml@main"',
+            '"owner/repo/.git\\\n      hub/workflows/x.yml@main"',
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(self.refused(self.job(f"    uses: {value}\n")), expected)
+
+    def test_a_signing_word_spelled_with_an_escape_is_refused(self) -> None:
+        for escaped, word, decoded in (
+            ("production\\x2dsigning", "production-signing", "production-signing"),
+            ("COSIGN\\x5fPRIVATE_KEY", "cosign_private_key", "COSIGN_PRIVATE_KEY"),
+            ("SIGNING\\x5fSECRET", "signing_secret", "SIGNING_SECRET"),
+        ):
+            with self.subTest(word=word):
+                other = self.job(f"    env:\n      X: \"echo {escaped}\"\n")
+                self.assertEqual(self.refused(other), [f"{self.OTHER}: decoded YAML names {word}: 'echo {decoded}'"])
+
+    def test_the_secrets_context_spelled_with_an_escape_is_refused_in_build_yml_too(self) -> None:
+        step = "      - run: \"echo ${{ toJSON(\\x73ecrets) }}\"\n"
+        reason = "decoded YAML uses secrets other than as secrets.NAME: 'echo ${{ toJSON(secrets) }}'"
+        self.assertEqual(self.refused(self.CLEAN + step), [f"{self.OTHER}: {reason}"])
+        self.assertEqual(signing_boundary_violations({BUILD_KEY: self.BUILD + step}), [f"{BUILD_KEY}: {reason}"])
+
+    def test_the_decoded_check_reads_the_file_before_comment_lines_are_dropped(self) -> None:
+        # Dropped, the two `#` lines would turn the alias line into part of a quoted string.
+        other = self.job('    name: "x\n      #"\n    *k : ${{ vars.X }}\n    timeout-minutes: "\n      #"\n')
+        other = other.replace("name: Other\n", "name: Other\nx: &k environment\n", 1)
+        self.assertEqual(self.refused(other), [f"{self.OTHER}: decoded YAML has an environment key"])
+        self.assertEqual(decoded_violations(uncommented(other), True), [])
+
+    def test_a_file_that_does_not_parse_is_refused(self) -> None:
+        refused = self.refused("jobs: [\n")
+        self.assertEqual(len(refused), 1, refused)
+        self.assertTrue(refused[0].startswith(f"{self.OTHER}: does not parse as YAML"), refused)
 
 
 class TriggerTableTests(unittest.TestCase):

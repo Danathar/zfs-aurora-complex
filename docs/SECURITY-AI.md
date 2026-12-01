@@ -147,9 +147,9 @@ than `build.yml` reads `SIGNING_SECRET` (`tests/test_security_ai_doc.py`) or a
 token gains a scope the policy file does not grant
 (`tests/test_workflow_permissions_policy.py`).
 
-That test refuses more than the literal spelling, and it reads each file as
-plain text rather than parsing YAML, so indentation, key quoting, flow mappings
-and trailing comments cannot hide anything. In a workflow or composite action
+That test refuses more than the literal spelling. Its first pass reads each
+file as plain text, so indentation, key quoting, flow mappings and trailing
+comments cannot hide anything. In a workflow or composite action
 other than `build.yml`, it refuses any line that is not comment-only and
 contains an `environment` key (any indent, quoted or not, including inside
 `{environment: ...}`), the word `inherit` (`secrets: inherit`), or a reusable
@@ -161,7 +161,22 @@ and a workflow from another repository is never scanned here. A trailing
 comment is not stripped, so `foo  # environment: x` is refused too: reword it.
 If a workflow other than `build.yml` ever needs an environment, the owner
 changes the test. The `secrets` context may be used only as `secrets.NAME`,
-never as `secrets['X']`, `toJSON(secrets)` or the bare context.
+never as `secrets['X']`, `toJSON(secrets)` or the bare context. That rule
+covers every file, `build.yml` included, and the whole text, not only `${{ }}`
+expressions, so an `if:` condition in a flow mapping is caught too; a
+`secrets:` key at the start of a line is a declaration, not a read.
+
+YAML can also spell a word so that the text does not contain it but the
+parsed file does: an escape such as `"\x65nvironment"`, an explicit
+`? environment` key, an alias used as a key, or a double-quoted string split
+by a `\` line continuation. So the test also loads each file with PyYAML's
+`BaseLoader`, which resolves all of those and keeps every value a string, and
+walks every key and value. Outside `build.yml` it refuses an `environment`
+key, a value equal to `inherit`, a value that names a workflow from another
+repository, and a value containing `production-signing`, `SIGNING_SECRET` or
+`COSIGN_PRIVATE_KEY`. In every file it refuses a decoded `secrets` context
+used other than as `secrets.NAME`. A file that does not parse is refused, and
+the test fails rather than skips when PyYAML is not installed.
 
 ## Labels carry authority — automation must not apply them
 
