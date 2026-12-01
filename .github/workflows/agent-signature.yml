@@ -63,7 +63,9 @@ jobs:
           # so the description is handed to it as that one field.
           signature_def='def signature:
             (.body // "") | split("\n") | map(sub("\\s+$"; "")) | map(select(length > 0))
-            | map(select(test("^\\s*<!--.*-->\\s*$") | not)) | (last // "")
+            | map(select(test("^\\s*<!--.*-->\\s*$") | not))
+            | until((last // "") | test("^(🤖 Generated with \\[Claude Code\\]|Co-Authored-By: |https://claude\\.ai/code/session_)") | not; .[:-1])
+            | (last // "")
             | if test("^(--|—) hive: [a-z_]+=") then . else null end;'
 
           found="$(printf '%s' "${PR_BODY}" | jq -Rrs "${signature_def}"'{body: .} | signature // empty')"

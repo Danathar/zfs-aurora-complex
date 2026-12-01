@@ -50,6 +50,10 @@ GITHUB_BASH_OPTIONS = ("-e",)
 SIGNATURE = "— hive: agent=quality backend=claude model=claude-opus-5-5"
 # The spelling the Hive writes since 2026-11-18 (hive v5.322.0).
 CURRENT_SIGNATURE = "-- hive: agent=scanner backend=claude model=claude-sonnet-5-5 effort=high claude=2.1.327"
+# The lines that may follow a signature at the end of a description.
+FOOTER = "\U0001F916 Generated with [Claude Code](https://claude.com/claude-code)"
+CO_AUTHOR = "Co-Authored-By: Example <example@example.com>"
+SESSION = "https://claude.ai/code/session_0123abc"
 DEFINITION_RE = re.compile(r"^signature_def='([^']*)'$", re.MULTILINE)
 
 
@@ -202,6 +206,34 @@ class SignatureStepTests(unittest.TestCase):
             "Closes #1\n\n--- hive: agent=quality\n",
             "Closes #1\n\n--hive: agent=quality\n",
             "Closes #1\n\n\u2013 hive: agent=quality\n",
+        ):
+            with self.subTest(description=description):
+                self.assertUnsigned(description)
+
+    def test_each_attribution_line_may_follow_the_signature(self) -> None:
+        for tail in (FOOTER, CO_AUTHOR, SESSION, f"{FOOTER}\n\n{CO_AUTHOR}\n{SESSION}"):
+            with self.subTest(tail=tail):
+                self.assertSigned(f"Closes #1\n\n{CURRENT_SIGNATURE}\n\n{tail}\n", CURRENT_SIGNATURE)
+
+    def test_attribution_lines_and_hidden_markers_mix_below_the_signature(self) -> None:
+        self.assertSigned(
+            f"Closes #1\r\n\r\n{SIGNATURE}\r\n{SESSION}\r\n"
+            f"<!-- hive:issue-link-fixed -->\r\n{FOOTER}\r\n"
+        )
+
+    def test_attribution_lines_without_a_signature_fail(self) -> None:
+        for description in (FOOTER, f"Closes #1\n\n{FOOTER}\n{CO_AUTHOR}\n{SESSION}\n"):
+            with self.subTest(description=description):
+                self.assertUnsigned(description)
+
+    def test_a_signature_above_prose_still_fails_with_attribution_lines(self) -> None:
+        for description in (
+            f"{CURRENT_SIGNATURE}\n\nand this closes #1.\n\n{FOOTER}\n",
+            f"{CURRENT_SIGNATURE}\n{FOOTER}\nand this closes #1.\n",
+            # An attribution string counts only at the start of its line.
+            f"{CURRENT_SIGNATURE}\nSee {FOOTER}\n",
+            f"{CURRENT_SIGNATURE}\nSee the {CO_AUTHOR}\n",
+            f"{CURRENT_SIGNATURE}\nSee {SESSION}\n",
         ):
             with self.subTest(description=description):
                 self.assertUnsigned(description)
