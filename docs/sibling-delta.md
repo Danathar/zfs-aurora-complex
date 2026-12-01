@@ -13,14 +13,17 @@ own, and that has already let safety fixes land in one and not the other.
 This page is the record of where the two copies differ, and whether each
 difference is meant. It has one row per `ci_tools/*.py` module in this
 repository, one row per shared build step (`.github/actions/<name>/action.yml`),
-one row per test tool (a `tests/*.py` file that is not a test module), and one
-row per image build file (the code that runs inside the image build, listed
-below). `tests/test_sibling_delta_doc.py` fails when a module, build step, test
-tool or image build file has no row, when a row names one that no longer
+one row per test tool (a `tests/*.py` file that is not a test module), one row
+per safety-critical test module (a `tests/test_*.py` that `.github/labeler.yml`
+lists under `area/safety-critical`), and one row per image build file (the code
+that runs inside the image build, listed below). `tests/test_sibling_delta_doc.py`
+fails when a module, build step, test tool, safety-critical test module or image
+build file has no row, when a row names one that no longer
 exists, or when a status is not one of the forms below.
 
 **When to update it:** in the same pull request that changes a `ci_tools/`
-module, a `.github/actions/` build step, a test tool or an image build file,
+module, a `.github/actions/` build step, a test tool, a safety-critical test
+module or an image build file,
 and whenever you compare the two repositories. If the change applies
 to the sister repository too, open a port issue there and mark the row
 `port pending`. If it does not, say why in the row.
@@ -99,6 +102,30 @@ same names, and keep them in step by hand, except where a row says `only here`.
 | `mutation_check.py` | differs on purpose: comments and docstrings only, where each names its own issues and this copy says it is a copy of the sister's and why line coverage leaves the hook out; this copy's `HOOK_TESTS` also lists `tests/test_claude_settings_git_env.py`, and it also finds the tests that join a workflow's file name to a constant for its directory | Added here in #244. Both mutate the changed lines of the git guard hook (#329; sister's #590), put a mutated file back when the run is stopped (#332; sister's #592) and mutate the workflow and action YAML wiring (sister f73fee3). |
 | `run_tests.py` | differs on purpose: each forwards the typeguard options of the typeguard on its own CI runner (this copy the four typeguard 4.4.4 offers; the sister also forwards `--typeguard-packages-ignore`); this copy also refuses `--noconftest` and runs the pytest-less fallback only over the whole `tests/` directory, because either would skip the runtime process guard's install (#393); otherwise comment wording and the layout of one line | Both refuse the other pytest options the same way and run git with `core.fsmonitor` switched off. Each lists every other option it forwards in `FORWARDED`, which `tests/test_run_tests.py` holds against the installed pytest; compare the two sets when either side changes one. The sister still forwards `--noconftest`; its process guard follow-up to #385 is where it takes the same refusal. |
 | `subprocess_guard.py` | only here: the sister has the same runtime backstop under another name, `tests/process_guard.py`. Both refuse, in the whole test process, a real container or network tool, a shell or a shell script the launcher did not start; both raise a `BaseException`, refuse a guarded tool that resolves to nothing, judge a stub directory by the real path of the file, refuse a wrapper option they cannot read and a chain deeper than `MAX_WRAPPER_DEPTH` (8), give the launcher a mark that allows only the one bash it names, and install from `conftest.py` and `tests/_guard/__init__.py` (#385, #393) | Where this copy is stricter, on purpose until the sister takes the same choice: it also follows `env -C`/`--chdir`, `ionice` and `setsid`; refuses the starters it cannot follow (`xargs`, `flock`, `unshare`, `busybox`, `su`, `pkexec`, `host-spawn` and the rest of `OPAQUE_STARTERS`); refuses a guarded tool found in the process-wide stub directory rather than letting the stub run; refuses a repository script whatever its interpreter; and only `tests/bash_launcher.py` may name the launcher's mark (`tests/test_bash_launcher.py`). `tests/test_00_subprocess_guard.py` records at import whether the hook was already on, as the sister's `tests/test_process_guard_probe.py` does, and proves it is on under `pytest`, `run_tests.py` and `unittest discover`. |
+
+## Safety-critical tests
+
+The test modules `.github/labeler.yml` lists under `area/safety-critical`, which
+the Hive holds for the owner to merge. They are what keeps a workflow away from
+the signing key and the token narrow, and both copies stay green when one is
+behind, because each only tests its own repository. The list is read from the
+labeler, so a test module newly marked safety-critical needs a row here with no
+other edit. `same` rows are compared byte for byte, as in the other tables.
+
+| Test module | Status | Note |
+|---|---|---|
+| `test_security_ai_doc.py` | port pending: #420 | The sister's port is Danathar/zfs-kinoite-complex#693, open at the time of writing. This copy refuses a use of the `secrets` context other than `secrets.NAME` (`secrets['X']`, `toJSON(secrets)`, the bare context) in `build.yml` as well as in every other file, so the secret inventory, which reads only `secrets.NAME`, sees every read; the sister runs `odd_secrets_contexts()` only on files other than `build.yml`, so a `build.yml` that read `secrets['OTHER']` passes its inventory and boundary checks. The row stays `port pending` until the sister's copy checks `build.yml` too. The other differences are by design of each copy: this copy joins the seven-file safety-critical list in `docs/SECURITY-AI.md` to AGENTS.md section 0 rule 2 and the four boundary files the page links, and joins the trigger table to the workflows; the sister joins the whole Secret inventory table to the workflows and the signing section to the jobs of `build.yml` (it reads them with PyYAML), and has a `workflow_paths()` helper from `tests/test_docs_consistency.py`. |
+
+`tests/test_workflow_permissions_policy.py`, the test that makes every widening
+of a workflow's token an edit to `.github/policies/workflow-permissions.json`,
+is not in the labeler's list, so it has no row above. It differs from the
+sister's copy on purpose, in wording only: the sister imports `workflow_paths()`
+from `tests/test_docs_consistency.py` where this copy globs both workflow
+suffixes itself, the docstring names a different test for the guarded-import
+rule, a comment in the sister names the review that found a case, and the
+synthetic workflow's runner label is `ubuntu-26.04` here and `ubuntu-24.04`
+there. Checked against the sister at `dd28d4f2b804f9d50dcea8b6617691ae2803aadf`;
+the check on what the test covers is the same.
 
 ## Image build files
 
