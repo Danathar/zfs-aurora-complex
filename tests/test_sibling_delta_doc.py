@@ -1,9 +1,9 @@
 """
 Script: tests/test_sibling_delta_doc.py
-What: Joins docs/sibling-delta.md's tables to the `ci_tools/*.py` modules, the `.github/actions/*/action.yml` build steps, the `tests/*.py` test tools and the image build files in the tree.
-Doing: Reads each table's rows, set-compares their names to the files on disk, and checks each status is one of the forms the page defines.
+What: Joins docs/sibling-delta.md's tables to the `ci_tools/*.py` modules, the `.github/actions/*/action.yml` build steps, the `tests/*.py` test tools, the test modules `.github/labeler.yml` marks `area/safety-critical` and the image build files in the tree.
+Doing: Reads each table's rows, set-compares their names to the files on disk (for the safety-critical test modules, to the list in `.github/labeler.yml`), and checks each status is one of the forms the page defines.
 Why: Most of `ci_tools/`, every build step in `.github/actions/`, the test tools in `tests/` and the code that runs inside the image build are shared with the sister repository, and fixes made to one copy have repeatedly not reached the other. The page is the only record of which differences are meant, and a record that misses a file records nothing about it.
-Goal: Make a new module, build step, test tool or image build file with no row, a row for a removed one, or a `port pending` row that names no issue fail here.
+Goal: Make a new module, build step, test tool, safety-critical test module or image build file with no row, a row for a removed or unlisted one, or a `port pending` row that names no issue fail here.
 
 Whether a difference really is deliberate is a review question. Whether a
 `same` row is true is not: given a checkout of the sister repository in
@@ -14,6 +14,7 @@ runs offline; this file never fetches the sister itself.
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import tempfile
@@ -25,6 +26,8 @@ LEDGER = REPO_ROOT / "docs" / "sibling-delta.md"
 CI_TOOLS = REPO_ROOT / "ci_tools"
 ACTIONS = REPO_ROOT / ".github" / "actions"
 TESTS = REPO_ROOT / "tests"
+LABELER = REPO_ROOT / ".github" / "labeler.yml"
+SAFETY_LABEL = "area/safety-critical"
 # The code that runs inside the image build. Data files under files/usr/ are
 # left out on purpose; docs/sibling-delta.md says why.
 IMAGE_BUILD_GLOBS = (
@@ -85,6 +88,44 @@ def image_build_rows() -> dict[str, str]:
     return section_rows("Image build files")
 
 
+def safety_critical_rows() -> dict[str, str]:
+    """{file name: status} for each row of the table under `## Safety-critical tests`."""
+
+    return section_rows("Safety-critical tests")
+
+
+def labeler_globs(text: str, label: str = SAFETY_LABEL) -> list[str]:
+    """The quoted globs under `label` in a labeler.yml's text, comments skipped.
+
+    The file is read as text, as the sibling tests read workflows, so the check
+    never skips for want of PyYAML. A label's block ends at the next line that
+    starts in column 0.
+    """
+
+    globs: list[str] = []
+    inside = False
+    for line in text.splitlines():
+        if line and not line[0].isspace() and not line.startswith("#"):
+            inside = line.rstrip().rstrip(":").strip("'\"") == label
+            continue
+        if not inside:
+            continue
+        match = re.match(r"^\s*-\s+'([^']+)'\s*(?:#.*)?$", line)
+        if match:
+            globs.append(match.group(1))
+    return globs
+
+
+def safety_critical_tests(globs: list[str], tests_dir: Path) -> set[str]:
+    """Names of the `test_*.py` modules in `tests_dir` that any of `globs` matches."""
+
+    return {
+        path.name
+        for path in tests_dir.glob("test_*.py")
+        if any(fnmatch.fnmatchcase(f"tests/{path.name}", glob) for glob in globs)
+    }
+
+
 def image_build_files() -> set[str]:
     """Repository-relative paths of the image build files in the tree."""
 
@@ -117,6 +158,7 @@ SECTION_PATHS = {
     "Modules": "ci_tools/{}",
     "Shared build steps": ".github/actions/{}/action.yml",
     "Test tools": "tests/{}",
+    "Safety-critical tests": "tests/{}",
     "Image build files": "{}",
 }
 SISTER_ENV = "SIBLING_DELTA_SISTER_CHECKOUT"
@@ -225,6 +267,32 @@ class SiblingDeltaTests(unittest.TestCase):
                 problem = status_problem(status)
                 self.assertIsNone(problem, f"{tool}: status {status!r} {problem}")
 
+    def test_every_safety_critical_test_has_a_row_and_every_row_a_listed_test(self) -> None:
+        # The list is the labeler's, so a test newly marked safety-critical
+        # needs a row with no further edit here.
+        globs = labeler_globs(LABELER.read_text(encoding="utf-8"))
+        listed = safety_critical_tests(globs, TESTS)
+        rows = safety_critical_rows()
+        self.assertIn("test_security_ai_doc.py", listed)
+        self.assertEqual(
+            sorted(listed - set(rows)),
+            [],
+            "tests/test_*.py modules .github/labeler.yml lists as area/safety-critical "
+            "that docs/sibling-delta.md has no row for",
+        )
+        self.assertEqual(
+            sorted(set(rows) - listed),
+            [],
+            "docs/sibling-delta.md safety-critical test rows for files .github/labeler.yml "
+            "does not list as area/safety-critical",
+        )
+
+    def test_every_safety_critical_test_status_is_an_allowed_form(self) -> None:
+        for name, status in sorted(safety_critical_rows().items()):
+            with self.subTest(test=name):
+                problem = status_problem(status)
+                self.assertIsNone(problem, f"{name}: status {status!r} {problem}")
+
     def test_every_image_build_file_has_a_row_and_every_row_a_file(self) -> None:
         files = image_build_files()
         rows = image_build_rows()
@@ -288,6 +356,46 @@ class SameRowCompareTests(unittest.TestCase):
                     ["changed.py", "missing.py", "same.py"], here_root, sister_root
                 ),
                 ["changed.py", "missing.py"],
+            )
+
+
+class LabelerGlobTests(unittest.TestCase):
+    """The labeler reader takes one label's globs and ignores the rest."""
+
+    TEXT = """---
+# header
+'area/safety-critical':
+  - changed-files:
+      - any-glob-to-any-file:
+          # a comment
+          - 'ci/defaults.json'
+          - 'tests/test_one.py'  # trailing
+          - 'tests/test_dir/**'
+
+'area/tests':
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'tests/test_other.py'
+"""
+
+    def test_reads_only_the_named_labels_globs(self) -> None:
+        self.assertEqual(
+            labeler_globs(self.TEXT),
+            ["ci/defaults.json", "tests/test_one.py", "tests/test_dir/**"],
+        )
+        self.assertEqual(labeler_globs(self.TEXT, "area/tests"), ["tests/test_other.py"])
+        self.assertEqual(labeler_globs(self.TEXT, "area/none"), [])
+
+    def test_keeps_only_the_test_modules_a_glob_matches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tests_dir = Path(tmp)
+            for name in ("test_one.py", "test_other.py", "run_tests.py"):
+                (tests_dir / name).write_text("", encoding="utf-8")
+            self.assertEqual(
+                safety_critical_tests(labeler_globs(self.TEXT), tests_dir), {"test_one.py"}
+            )
+            self.assertEqual(
+                safety_critical_tests(["tests/**"], tests_dir), {"test_one.py", "test_other.py"}
             )
 
 
