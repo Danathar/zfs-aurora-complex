@@ -1293,6 +1293,10 @@ words_only_step_over_builtins() {
 # be a relative path with no `..` component whose real path, symlinks
 # resolved, is inside the checkout, or the checkout itself. A path that does
 # not exist yet is read lexically, as a cd to it fails and moves nothing.
+# That disk read is made before the string runs, so once an earlier command of
+# the string has run that is neither a directory change nor a plain git read
+# (`ran_other`), a relative path leaves too: `ln -s / t && cd t` makes the
+# link the read could not see yet (#413).
 cd_may_leave() {
   local target raw root resolved cur next rest part
   [[ "${cmd_cd_name}" == popd ]] && return 0
@@ -1311,6 +1315,7 @@ cd_may_leave() {
     return 0
   fi
   [[ "/${target}/" == */../* ]] && return 0
+  ((ran_other)) && return 0
   if [[ -n "${CDPATH-}" || "${command_string}" == *CDPATH* ]] && [[ "${target}" != ./* ]]; then
     return 0
   fi
@@ -1405,6 +1410,15 @@ check_gated_command() {
   fi
   if ((cmd_cd)) && [[ -z "${left_dir}" ]] && cd_may_leave; then
     left_dir="${cmd_cd_name}${cd_args[@]+" ${cd_args[*]}"}"
+  fi
+  # A command other than a directory change or a plain git status, diff, log
+  # or show may make, rename or replace a directory a later cd names, so the
+  # disk read in cd_may_leave no longer holds after it. Git behind a global
+  # option or another subcommand (`git checkout` writes a committed link)
+  # counts as one that may.
+  if [[ -n "${cmd_joined}" ]] && ((cmd_cd == 0)) &&
+    [[ ! "${cmd_joined}" =~ ^[[:space:]]git[[:space:]](status|diff|log|show)([[:space:]]|$) ]]; then
+    ran_other=1
   fi
   # `env -C DIR` in front of git or an allow-listed command: the same move
   # made by the wrapper rather than by an earlier command. Refused wherever
@@ -1511,6 +1525,7 @@ cmd_cd_name='' # which of the three
 cd_args=()     # the operands of that command, quotes removed
 cd_raws=()     # the same operands as typed
 left_dir=''    # the first directory change that may leave the checkout, as typed
+ran_other=0    # a command other than a cd or a plain git read has ended (see cd_may_leave)
 cmd_env_chdir=0 # an env -C / --chdir option before the name moves the command
 cmd_joined=''   # every word of this command, space-joined, wherever the name is
 cmd_names_gated=0 # those words name git or a gated prefix anywhere
@@ -2871,7 +2886,7 @@ note_dir_move() {
   local word="$1" opt
   ((${chdir_words[$2]:-0})) && moves_dir=1
   [[ "${word##*/}" == unshare ]] && cmd_unshare=1
-  if ((cmd_unshare)) && [[ "${word}" =~ ^-[^-]*[wR] || "${word}" == --w* || "${word}" == --ro* ]]; then
+  if ((cmd_unshare)) && [[ "${word}" =~ ^-[^-]*[wR] || "${word}" == --w* || "${word}" == --r* ]]; then
     moves_dir=1
   fi
   [[ "${word}" == -execdir || "${word}" == -okdir ]] && moves_dir=1
