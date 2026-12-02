@@ -218,6 +218,24 @@ class AkmodsBuildAndPublishTests(unittest.TestCase):
         run_cmd.assert_not_called()
 
 
+    def test_main_without_the_akmods_checkout_stops_before_any_command(self) -> None:
+        # Every akmods command runs from the clone step's checkout. If it is
+        # missing, nothing may run, not even `just login`, and the refusal must
+        # come before the KERNEL_RELEASE check so it names the real cause.
+        with (
+            tempfile.TemporaryDirectory() as tempdir,
+            patch.object(script, "AKMODS_WORKTREE", Path(tempdir) / "akmods"),
+            patch.object(script, "run_cmd") as run_cmd,
+            patch.dict(script.os.environ, {}, clear=True),
+            self.assertRaisesRegex(
+                script.CiToolError,
+                f"^Expected akmods checkout at {Path(tempdir) / 'akmods'}$",
+            ),
+        ):
+            script.main()
+
+        run_cmd.assert_not_called()
+
     def test_main_runs_every_podman_command_with_a_host_backed_tmpdir(self) -> None:
         # #406: with TMPDIR left on the job container's overlay `/var/tmp`,
         # buildah's overlay over the build context fails with "invalid

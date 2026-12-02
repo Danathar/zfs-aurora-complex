@@ -127,6 +127,33 @@ class ChooseBaseImageTagTests(unittest.TestCase):
             )
 
 
+    def test_refuses_when_no_derived_tag_resolves_to_the_expected_digest(self) -> None:
+        # The digest match is the safety check: a tag whose text looks right but
+        # resolves to another image must never be returned as the stable base.
+        # Every candidate here resolves to some other digest, so the build must
+        # stop with the full list of tags it tried rather than pick one.
+        looked_up: list[str] = []
+
+        def lookup(tag: str) -> str:
+            looked_up.append(tag)
+            return "sha256:other"
+
+        with self.assertRaisesRegex(
+            CiToolError,
+            "^Failed to map digest sha256:match to an immutable tag\\. "
+            "Tried candidate tags: 43\\.20260227\\.1 latest-20260227\\.1 "
+            "43-20260227\\.1$",
+        ):
+            choose_base_image_tag(
+                source_tag="latest",
+                version_label="43.20260227.1",
+                fedora_version="43",
+                expected_digest="sha256:match",
+                digest_lookup=lookup,
+            )
+        self.assertEqual(looked_up, ["43.20260227.1", "latest-20260227.1", "43-20260227.1"])
+
+
 class SortKernelReleasesTests(unittest.TestCase):
     def test_sorts_kernel_releases_naturally(self) -> None:
         releases = sort_kernel_releases(
