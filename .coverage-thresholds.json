@@ -30,7 +30,7 @@
     "shared/oci_layout.py": 26
   },
   "ceilings": {
-    "ci_tools/akmods_build_and_publish.py": 2,
+    "ci_tools/akmods_build_and_publish.py": 1,
     "ci_tools/akmods_clone_pinned.py": 1,
     "ci_tools/akmods_configure_zfs_target.py": 1,
     "ci_tools/boot_test.py": 1,
@@ -43,7 +43,7 @@
     "ci_tools/pin_akmods_cache.py": 1,
     "ci_tools/prepare_validation_build.py": 1,
     "ci_tools/promote_stable.py": 1,
-    "ci_tools/resolve_build_inputs.py": 2,
+    "ci_tools/resolve_build_inputs.py": 1,
     "ci_tools/sign_image.py": 1,
     "ci_tools/write_akmods_badge.py": 1,
     "ci_tools/write_build_inputs_manifest.py": 1,
