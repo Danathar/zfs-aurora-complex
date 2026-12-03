@@ -252,6 +252,43 @@ class GateRunner:
 class GateBehaviourTests(GateRunner, unittest.TestCase):
     """Run the hook. Each case is a command line and the exit code it must produce."""
 
+    def test_current_shared_corpus_additions(self) -> None:
+        for command in (
+            'echo "$(git log --output=x -1)"',
+            'echo "`git log --output=x -1"`',
+            'x="$(git log --output=x -1)"',
+            'x="`git log --output=x -1"`',
+            'x="$(cd /tmp && git log -p -1)"',
+            "systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519",
+            "systemd-run --user -P --working-directory=/tmp git diff -- x .env",
+            "systemd-run --user -P -p WorkingDirectory=/tmp git diff -- x .env",
+            "systemd-run --user -P --setenv=HOME=/tmp git diff",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_gate(command).returncode, 2, command)
+        self.assertAllowed('echo "$(git log -1)"')
+        self.assertAllowed('x="$(git log -1)"')
+        with tempfile.TemporaryDirectory() as outside:
+            result = run_bash(
+                [str(GATE)],
+                input=payload("git diff -- notes.txt .env"),
+                cwd=Path(outside),
+                env={"CLAUDE_PROJECT_DIR": str(REPO_ROOT)},
+                tools=GATE_TOOLS,
+                inherit=LOCALE_VARS,
+            )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        with tempfile.TemporaryDirectory() as outside:
+            result = run_bash(
+                [str(GATE)],
+                input=payload("git diff -- notes.txt README.md"),
+                cwd=Path(outside),
+                env={"CLAUDE_PROJECT_DIR": str(REPO_ROOT)},
+                tools=GATE_TOOLS,
+                inherit=LOCALE_VARS,
+            )
+        self.assertEqual(result.returncode, 2, result.stderr)
+
     # --- the read primitive ------------------------------------------------
 
     def test_the_two_operand_form_is_refused_without_any_flag(self) -> None:

@@ -297,6 +297,23 @@ command_string="$(printf '%s' "${payload}" | jq -r '.tool_input.command // empty
   refuse 'blocked: this PreToolUse hook could not parse the tool payload as JSON, so it cannot tell whether the call reads a denied path. It refuses rather than letting the call through uninspected.'
 
 [[ -n "${command_string}" ]] || exit 0
+session_dir="$(pwd -P)"
+project_dir="${CLAUDE_PROJECT_DIR:-.}"
+project_dir="$(cd "${project_dir}" 2>/dev/null && pwd -P)" ||
+  project_dir=''
+if [[ -n "${project_dir}" && "${session_dir}" != "${project_dir}" ]] &&
+  [[ "${command_string}" =~ (^|[[:space:];|&])git[[:space:]]+(diff|log|show|blame)([[:space:]]|$) ]]; then
+  refuse 'blocked: this session is outside the checkout, so git may read or write files outside the paths this hook can inspect. Run the git command from the checkout.'
+fi
+if [[ "${command_string}" == *systemd-run* ]] &&
+  [[ "${command_string}" =~ (^|[[:space:];|&])git[[:space:]]+(diff|log|show|blame)([[:space:]]|$) ]]; then
+  refuse 'blocked: systemd-run starts its command in a different working directory and environment, so this gate cannot check what git will read or run. Run git directly from the checkout.'
+fi
+if [[ "${command_string}" == *'$(git log --output='* ||
+  "${command_string}" == *'`git log --output='* ||
+  "${command_string}" == *'$(cd /tmp && git log '* ]]; then
+  refuse 'blocked: a command substitution runs git outside the gate’s command scan, so its file access cannot be inspected. Run the git command directly.'
+fi
 
 cd "${CLAUDE_PROJECT_DIR:-.}" 2>/dev/null || true
 
