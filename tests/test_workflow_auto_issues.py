@@ -251,11 +251,67 @@ class TrackStepTests(unittest.TestCase):
         self._run(conclusion="success", open_issues=issues)
         self.assertEqual(self._writes(), [])
 
-    def test_a_cancelled_run_neither_opens_nor_closes(self) -> None:
+    def test_a_skipped_run_neither_opens_nor_closes(self) -> None:
         issues = [{"number": 7, "title": TITLE, "author": BOT}]
-        for conclusion in ("cancelled", "skipped", "action_required"):
+        for conclusion in ("skipped", "action_required"):
             with self.subTest(conclusion=conclusion):
                 result = self._run(conclusion=conclusion, open_issues=issues)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self._calls(), [])
+
+    def test_a_cancelled_unattended_run_opens_an_issue_that_says_so(self) -> None:
+        # What GitHub calls a run whose job was stopped by its `timeout-minutes`.
+        cases = (
+            ("Nightly compliance", "schedule"),
+            ("Agent audit trail", "schedule"),
+            (BUILD, "schedule"),
+            (BOOT_TEST, "workflow_run"),
+        )
+        for workflow, event in cases:
+            with self.subTest(workflow=workflow):
+                (self.log / "count").unlink(missing_ok=True)
+                result = self._run(conclusion="cancelled", workflow=workflow, event=event)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                writes = self._writes()
+                self.assertEqual([call[:2] for call in writes], [["issue", "create"]])
+                self.assertIn(f"Run failing on main: {workflow}", writes[0])
+                body = self._body(len(self._calls()))
+                self.assertIn(f"The **{workflow}** workflow was cancelled on `main`", body)
+                self.assertIn("a run stopped at a job's time limit", body)
+                self.assertIn("- Conclusion: `cancelled`", body)
+
+    def test_a_cancelled_scheduled_run_comments_on_the_open_issue_and_never_closes_it(
+        self,
+    ) -> None:
+        issues = [{"number": 7, "title": TITLE, "author": BOT}]
+        result = self._run(conclusion="cancelled", open_issues=issues)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([call[:3] for call in self._writes()], [["issue", "comment", "7"]])
+        self.assertIn("Failed again (`cancelled`)", self._body(2))
+
+    def test_a_cancelled_scheduled_build_with_an_akmods_payload_is_reported_here(self) -> None:
+        # akmods-failure-triage.yml opens its sticky issue only for a `failure`.
+        result = self._run(
+            conclusion="cancelled",
+            workflow=BUILD,
+            artifacts="build-inputs-42\nakmods-failure-42\n",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        writes = self._writes()
+        self.assertEqual([call[:2] for call in writes], [["issue", "create"]])
+        self.assertIn(BUILD_TITLE, writes[0])
+
+    def test_a_cancelled_push_build_neither_opens_nor_closes(self) -> None:
+        # A newer push cancels the older build.
+        for open_issues in ([], [{"number": 11, "title": PUSH_BUILD_TITLE, "author": BOT}]):
+            with self.subTest(open_issues=open_issues):
+                result = self._run(
+                    conclusion="cancelled",
+                    workflow=BUILD,
+                    event="push",
+                    open_issues=open_issues,
+                    artifacts="build-inputs-42\n",
+                )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self._calls(), [])
 
@@ -277,7 +333,7 @@ class TrackStepTests(unittest.TestCase):
         # Prune registry's schedule is a dry run and a dispatch can delete: a green dispatch (or
         # dry run) is not evidence about the other mode, and a person dispatching is watching.
         issues = [{"number": 7, "title": TITLE, "author": BOT}]
-        for conclusion in ("failure", "success"):
+        for conclusion in ("failure", "success", "cancelled"):
             with self.subTest(conclusion=conclusion):
                 result = self._run(
                     conclusion=conclusion, event="workflow_dispatch", open_issues=issues
@@ -427,7 +483,7 @@ class TrackStepTests(unittest.TestCase):
 
     def test_a_dispatched_build_neither_opens_nor_closes(self) -> None:
         issues = [{"number": 9, "title": BUILD_TITLE, "author": BOT}]
-        for conclusion in ("failure", "success"):
+        for conclusion in ("failure", "success", "cancelled"):
             with self.subTest(conclusion=conclusion):
                 result = self._run(
                     conclusion=conclusion,
