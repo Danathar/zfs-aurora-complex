@@ -324,6 +324,70 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             with self.subTest(command=command):
                 self.assertAllowed(command)
 
+    def test_a_quoted_substitution_ends_where_bash_ends_it(self) -> None:
+        # Each command puts a `)` or a line where the scan for the end of a
+        # `$(...)` in double quotes could stop early or late: after a
+        # comment, a backtick, a nested quote, an ANSI-C quote or a
+        # here-document. Ended in the wrong place, the git command is left
+        # out of the body that is read, or text bash never runs is read.
+        write = "git log --output=x -1"
+        for command in (
+            f'echo "$(true;\\\n# )\n{write})"',
+            f'echo "$(true\t# )\n{write})"',
+            f'echo "$(true&# )\n{write})"',
+            f'echo "$(true|# )\n{write})"',
+            f'echo "$(true\n# )\n{write})"',
+            f'echo "$(echo $(#)\ntrue); {write})"',
+            f'echo "$( (#))\n{write})"',
+            f'echo "$(`true`; (true); {write})"',
+            f'echo "$(echo "x"; (true); {write})"',
+            f"""echo "$(echo $'x)'; {write})\"""",
+            f"""echo "$(echo $'a'')'; {write})\"""",
+            f'echo "$(cat <<EOF\n)\nEOF\n{write})"',
+            f'echo "$(cat <<EOF\nOF\n)\nEOF\n{write})"',
+            f'echo "$(cat <<EOF\n\tEOF\n)\nEOF\n{write})"',
+            f'echo "$(cat <<EOF\nabc)\nEOF\n{write})"',
+            f'echo "$(cat <<EOF\nx\n)\nEOF\n{write})"',
+            f'echo "$(({write}) )"',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_gate(command).returncode, 2, command)
+        for command in (
+            # `#` inside a word is no comment, so the `)` after it ends the
+            # substitution and the git line is text inside the quotes.
+            f'echo "$( \\a#)\n{write})"',
+            # `$((...))` is arithmetic, not a command.
+            f'echo "$(({write}))"',
+            # A long tail after a substitution that closed in quotes is
+            # read once, not once per character.
+            'echo "$(date)"; git log -1 --format=%H --abbrev-commit',
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
+    def test_a_backtick_body_in_double_quotes_drops_the_backslashes_bash_drops(self) -> None:
+        # Inside "`...`" a backslash before `, ", $ or \ is removed and any
+        # other is kept; the body read must be the command bash runs.
+        write = "git log --output=x -1"
+        for command in (
+            f'echo "`echo \\`{write}\\``"',
+            f'echo "`echo \\"\\$({write})\\"`"',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_gate(command).returncode, 2, command)
+        for command in (
+            f'echo "`echo \\"; {write}; echo \\"`"',
+            'echo "`git log -1 \\\\>x`"',
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
+    def test_quoted_substitution_readings_count_toward_max_readings(self) -> None:
+        self.assertRefused(
+            "; ".join(['echo "$(git log -1)"'] * 17),
+            "each one has to be read on its own",
+        )
+
     def test_systemd_run_is_refused_in_front_of_any_git(self) -> None:
         for command in (
             "systemd-run --user -P git --no-pager diff -- .bashrc .ssh/id_ed25519",
@@ -347,6 +411,10 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
                 "git 'diff' -- notes.txt README.md",
                 "sh -c 'git diff -- notes.txt README.md'",
                 'echo "$(git diff -- notes.txt README.md)"',
+                "git log -1",
+                "git show HEAD",
+                "git blame README.md",
+                "git annotate README.md",
             ):
                 with self.subTest(command=command):
                     result = run_bash(
