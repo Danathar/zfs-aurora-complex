@@ -68,6 +68,12 @@ name: Auto issues
 #     dispatched build can promote or not, rebuild akmods or not, so a green one
 #     is no evidence about what the scheduled run checks.
 #
+# What counts as a failure: `failure`, `timed_out`, `startup_failure` and,
+# except on a push, `cancelled`. A job that hits its `timeout-minutes` ends
+# `cancelled`, and so does its run, the same as a run stopped by hand, so both
+# are reported. So is a scheduled or Boot test run that a newer run replaced.
+# A cancelled push run is left alone: a newer push replaces the older build.
+#
 # It applies no label. Some labels mean "approved" to the external system this
 # repository is connected to (docs/SECURITY-AI.md, "Labels carry authority"), and
 # a failure report is not a request for anyone to change anything.
@@ -153,11 +159,20 @@ jobs:
               ;;
           esac
 
-          # A cancelled or skipped run is neither a pass nor a failure. Closing
-          # on one would hide a failure nobody has fixed.
+          # A run stopped at a job's time limit ends `cancelled`, so that counts
+          # as a failure, except on a push, where a newer push cancels the older
+          # build. A skipped run is neither a pass nor a failure. Closing on one
+          # would hide a failure nobody has fixed.
           case "$CONCLUSION" in
             failure|timed_out|startup_failure) failed=true ;;
             success) failed=false ;;
+            cancelled)
+              if [ "$EVENT" = push ]; then
+                echo "$WORKFLOW push run was cancelled; leaving any tracking issue as it is."
+                exit 0
+              fi
+              failed=true
+              ;;
             *)
               echo "$WORKFLOW concluded $CONCLUSION; leaving any tracking issue as it is."
               exit 0
@@ -170,7 +185,9 @@ jobs:
           if [ "$WORKFLOW" = "Build And Promote Main Image" ]; then
             artifacts="$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/artifacts" \
               --jq '.artifacts[].name')"
-            if [ "$failed" = true ] && grep -q '^akmods-failure-' <<<"$artifacts"; then
+            # The triage workflow opens its issue only for a `failure`, so a
+            # cancelled run is reported here whatever artifacts it left.
+            if [ "$failed" = true ] && [ "$CONCLUSION" != cancelled ] && grep -q '^akmods-failure-' <<<"$artifacts"; then
               echo "$WORKFLOW failed with an akmods failure payload; akmods-failure-triage.yml owns that issue."
               exit 0
             fi
@@ -218,8 +235,14 @@ jobs:
                 | gh issue comment "$number" --repo "$REPO" --body-file -
               echo "$WORKFLOW failed again; commented on #$number."
             else
+              verdict=failed
+              note=""
+              if [ "$CONCLUSION" = cancelled ]; then
+                verdict="was cancelled"
+                note=" GitHub gives \`cancelled\` to a run stopped at a job's time limit, and to one stopped by hand or replaced by a newer run, so there may be no failed step: look for the job that was stopped."
+              fi
               printf '%s\n' \
-                "The **$WORKFLOW** workflow failed on \`$DEFAULT_BRANCH\` (\`$EVENT\` run). Nobody watches these runs, so this issue is how the failure gets seen." \
+                "The **$WORKFLOW** workflow $verdict on \`$DEFAULT_BRANCH\` (\`$EVENT\` run). Nobody watches these runs, so this issue is how the failure gets seen.$note" \
                 "" \
                 "- Run: $RUN_URL" \
                 "- Conclusion: \`$CONCLUSION\`" \

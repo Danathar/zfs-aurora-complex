@@ -79,8 +79,9 @@ Every file in `.github/workflows/` has an entry here.
   digest command is in [`install-and-verify.md`](./install-and-verify.md).
 - **Not a failure:** a scheduled run where the job "Evaluate Stable Signal Gate"
   decides upstream has not moved. The build jobs are skipped and the run is green.
-- **Not a failure either:** a `cancelled` run after several quick merges. See
-  [`quality.md`](./quality.md).
+- **Not a failure either:** a `cancelled` push run after several quick merges. See
+  [`quality.md`](./quality.md). A *scheduled* run that ends `cancelled` does open
+  an issue (see `auto-issues.yml` below).
 - **Never:** dispatch it by hand to "retry", or to "test" a change. A dispatch
   defaults `promote_to_stable` to `true`, so it builds, signs and promotes in one
   run. Validate on the pull request ([`review-rubric.md`](./review-rubric.md)).
@@ -199,16 +200,21 @@ Every file in `.github/workflows/` has an entry here.
   `Run failing on main:` followed by the workflow's name, and its author is
   `app/github-actions`. It applies no label.
 - **First:** open the run linked in the issue and use that workflow's entry on this
-  page. A cancelled run, or a run dispatched by hand, neither opens nor closes the
+  page. A tracked run that ends `cancelled` counts as a failure, except a push
+  run of `build.yml`: a job stopped at its time limit ends that way, and so does
+  a run stopped by hand or replaced by a newer one, so there may be no failed
+  step. A skipped run, or a run dispatched by hand, neither opens nor closes the
   issue. An issue with the same title that someone else opened is ignored, and a
   new one is filed.
 - **For `build.yml`:** it reports a failed build only when the run left no
   `akmods-failure-*` artifact, because the sticky issue above already covers that
-  case. It closes an issue only when the run left a `build-inputs-*` artifact, so
-  a gate-skipped green run cannot close an issue about a failure nobody fixed. A
-  failed push run files a separate `Push build failing on main:` issue. A scheduled
-  build always rebuilds the akmods cache and a push build reuses it, so a green
-  push run closes only that push issue, while a green scheduled run closes both.
+  case. A cancelled scheduled build is reported either way, because no sticky
+  issue is opened for it. It closes an issue only when the run left a
+  `build-inputs-*` artifact, so a gate-skipped green run cannot close an issue
+  about a failure nobody fixed. A failed push run files a separate
+  `Push build failing on main:` issue. A scheduled build always rebuilds the
+  akmods cache and a push build reuses it, so a green push run closes only that
+  push issue, while a green scheduled run closes both.
 - **Detail:** the header of `.github/workflows/auto-issues.yml`.
 
 ### `agent-audit.yml` — "Agent audit trail"
