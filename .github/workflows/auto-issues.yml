@@ -251,6 +251,8 @@ jobs:
                 "Open the run and read the failed step's log. docs/ai-ops-runbook.md says what this workflow checks and what a failure in it means. A failed production build leaves \`:latest\` where it was, and the image people pull stays the last good one." \
                 "" \
                 "\`.github/workflows/auto-issues.yml\` opened this issue. It comments here on each further \`$EVENT\` failure, and closes the issue when a later run on \`$DEFAULT_BRANCH\` passes: a scheduled run closes any of its issues, a push run of the build closes only a push-build issue. A run you dispatch by hand neither opens nor closes it." \
+                "" \
+                "<!-- hive:closes-on-next-run -->" \
                 | gh issue create --repo "$REPO" --title "$own" --body-file -
               echo "$WORKFLOW failed; opened a tracking issue."
             fi
