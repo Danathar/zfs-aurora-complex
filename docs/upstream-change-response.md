@@ -189,7 +189,9 @@ So if `build-pr.yml` fails in `prepare-validation-build`, the repair path is:
 2. refresh the shared akmods cache from `main`: run the Build And Promote Main
    Image workflow via `workflow_dispatch` on `main` with `rebuild_akmods=true`
    (set `promote_to_stable=false` if `latest` should not move as a side effect)
-3. rerun the pull request validation
+3. rerun the pull request validation. A green `main` run that rebuilt and signed
+   the cache already re-runs the failed builds of open pull requests from this
+   repository; a fork's build needs the manual rerun
 
 There is no pull-request-side recovery path, on purpose: a pull request run has
 no signing key, so anything it published would degrade the shared cache for

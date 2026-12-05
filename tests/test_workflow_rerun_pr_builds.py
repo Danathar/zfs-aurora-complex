@@ -1,13 +1,15 @@
 """
 Script: tests/test_workflow_rerun_pr_builds.py
 What: Tests the `rerun-pr-builds` job in .github/workflows/akmods-failure-triage.yml, which
-re-runs the failed pull request image builds once a green main build clears an akmods build stop.
+re-runs the failed pull request image builds once a green main build clears an akmods build stop
+or republishes the shared akmods cache.
 Doing: Checks how the job is wired (it runs only on the triage job's `cleared` output, which only
 the close step sets, and its token holds nothing but `actions: write` and `pull-requests: read`),
 runs the close step's own script to see that it reports `cleared` only when a stop just cleared
-(it closed an open issue, or the previous build of the branch failed), then runs the job's own `script:` text under node with stand-ins for `github`, `context` and
-`core` that record every API call, against a table of open pull requests and their newest
-`build-pr.yml` run.
+(it closed an open issue, the previous build of the branch failed, or this run's cache signing job
+succeeded), then runs the job's own `script:` text under node with stand-ins for `github`,
+`context` and `core` that record every API call, against a table of open pull requests and their
+newest `build-pr.yml` run.
 Why: A pull request's image build checks the shared akmods image the main build publishes, so an
 akmods build stop fails every pull request build too, and nothing started them again once the
 stop cleared: Renovate rebases its weekly pull request only on a conflict, so it stayed red until someone
@@ -42,6 +44,7 @@ NODE = shutil.which("node")
 JOB = "rerun-pr-builds"
 STEP = "Re-run failed pull request image builds"
 CLOSE_STEP = "Close stale sticky issues on successful run"
+SIGN_JOB = "Sign Shared ZFS Akmods Cache"
 
 # Runs the step body the way actions/github-script does. `runs` maps a head SHA to the runs the
 # API lists for it, newest first; `rerun_errors` lists the run ids whose re-run is refused.
@@ -85,21 +88,28 @@ new AsyncFunction('github', 'context', 'core', input.script)(github, context, co
 """
 
 
-# Runs the close step's script with the open sticky issues it lists and the earlier runs of the
-# main build the API lists (newest first), and prints what it wrote, which run listings it asked
-# for, and which outputs it set.
+# Runs the close step's script with the open sticky issues it lists, the earlier runs of the
+# main build the API lists (newest first) and the jobs of this run, and prints what it wrote,
+# which run and job listings it asked for, and which outputs it set.
 CLOSE_HARNESS = r"""
 const fs = require('fs');
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 const writes = [];
 const listings = [];
+const jobListings = [];
+const listJobsForWorkflowRun = () => {};
 const outputs = {};
 const record = (name) => async (params) => { writes.push([name, params.issue_number]); return { data: {} }; };
 const github = {
-  paginate: async () => input.issues,
+  paginate: async (method, params) => {
+    if (method !== listJobsForWorkflowRun) return input.issues;
+    jobListings.push(params);
+    return input.jobs;
+  },
   rest: {
     issues: { listForRepo: () => {}, createComment: record('createComment'), update: record('update') },
     actions: {
+      listJobsForWorkflowRun,
       listWorkflowRuns: async (params) => {
         listings.push(params);
         return { data: { workflow_runs: input.runs.slice(0, params.per_page) } };
@@ -111,7 +121,7 @@ const context = { repo: { owner: 'o', repo: 'r' }, payload: { workflow_run: inpu
 const core = { info: () => {}, setOutput: (name, value) => { outputs[name] = value; } };
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 new AsyncFunction('github', 'context', 'core', input.script)(github, context, core).then(
-  () => process.stdout.write(JSON.stringify({ writes, listings, outputs })),
+  () => process.stdout.write(JSON.stringify({ writes, listings, jobListings, outputs })),
   (error) => { console.error(error); process.exit(1); },
 );
 """
@@ -137,6 +147,14 @@ def build(run_id: int, conclusion: str, created_at: str, repo: str = "o/r") -> d
     }
 
 
+def jobs(sign_conclusion: str) -> list[dict]:
+    """The jobs of a green main run, with the cache signing job ending as given."""
+    return [
+        {"name": "Build Shared ZFS Akmods Cache", "conclusion": "success"},
+        {"name": SIGN_JOB, "conclusion": sign_conclusion},
+    ]
+
+
 def pull(number: int, sha: str, head_repo: str | None = "o/r") -> dict:
     repo = None if head_repo is None else {"full_name": head_repo}
     return {"number": number, "head": {"sha": sha, "repo": repo}}
@@ -156,7 +174,11 @@ class RerunPrBuildsWiringTests(unittest.TestCase):
 
     def test_the_job_runs_only_when_the_triage_job_cleared_a_stop(self) -> None:
         self.assertEqual(self.job["needs"], "triage")
-        self.assertEqual(self.job["if"], "needs.triage.outputs.cleared == 'true'")
+        # Without a status function GitHub also requires `triage` to succeed, so a badge step
+        # failing after the close step would skip the re-run, and no later run repeats it.
+        self.assertEqual(
+            self.job["if"], "${{ !cancelled() && needs.triage.outputs.cleared == 'true' }}"
+        )
 
     def test_the_cleared_output_comes_from_the_close_step(self) -> None:
         triage = self.jobs["triage"]
@@ -165,6 +187,14 @@ class RerunPrBuildsWiringTests(unittest.TestCase):
         )
         by_id = {step.get("id"): step for step in triage["steps"]}
         self.assertEqual(by_id["close_sticky"]["name"], CLOSE_STEP)
+
+    def test_the_job_the_close_step_looks_for_runs_only_when_the_cache_was_rebuilt(self) -> None:
+        build = yaml.safe_load((WORKFLOWS / "build.yml").read_text(encoding="utf-8"))
+        sign = build["jobs"]["sign-akmods-cache"]
+        self.assertEqual(sign["name"], SIGN_JOB)
+        self.assertEqual(sign["if"], "needs.build-zfs-akmods.outputs.rebuilt == 'true'")
+        triage = {step.get("name"): step for step in self.jobs["triage"]["steps"]}
+        self.assertIn(f"j.name === '{SIGN_JOB}'", triage[CLOSE_STEP]["with"]["script"])
 
     def test_the_token_can_re_run_builds_and_nothing_more(self) -> None:
         # `actions: write` stays out of the triage job, whose token can already push.
@@ -184,7 +214,12 @@ class RerunPrBuildsWiringTests(unittest.TestCase):
 @unittest.skipIf(yaml is None, "PyYAML is not installed")
 @unittest.skipIf(NODE is None, "node is not installed")
 class CloseStepClearedOutputTests(unittest.TestCase):
-    def run_close(self, issues: list[dict], runs: list[dict] | None = None) -> dict:
+    def run_close(
+        self,
+        issues: list[dict],
+        runs: list[dict] | None = None,
+        jobs: list[dict] | None = None,
+    ) -> dict:
         workflow = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
         steps = {step.get("name"): step for step in workflow["jobs"]["triage"]["steps"]}
         self.assertIn(CLOSE_STEP, steps, f"no step named {CLOSE_STEP!r}; was it renamed?")
@@ -196,6 +231,7 @@ class CloseStepClearedOutputTests(unittest.TestCase):
                     "issues": issues,
                     "run": MAIN_RUN,
                     "runs": runs or [],
+                    "jobs": jobs or [],
                 }
             ),
             capture_output=True,
@@ -281,12 +317,35 @@ class CloseStepClearedOutputTests(unittest.TestCase):
     def test_no_earlier_build_at_all_is_not_a_clear(self) -> None:
         self.assertEqual(self.run_close([], runs=[])["outputs"], {"cleared": "false"})
 
+    def test_a_green_run_that_republished_the_cache_clears_after_a_green_build(self) -> None:
+        # A new kernel or ZFS release arrived between two green main runs: the pull request
+        # builds failed on the stale cache, with no issue open and no main build failed.
+        report = self.run_close(
+            [], runs=[build(4241, "success", "2026-11-14T05:00:00Z")], jobs=jobs("success")
+        )
+        self.assertEqual(report["outputs"], {"cleared": "true"})
+        self.assertEqual(report["writes"], [])
+        self.assertEqual(
+            report["jobListings"],
+            [{"owner": "o", "repo": "r", "run_id": MAIN_RUN["id"], "per_page": 100}],
+        )
+
+    def test_a_green_run_that_did_not_sign_a_new_cache_clears_nothing(self) -> None:
+        # The build job's own success says nothing: it also succeeds when it reuses the cache.
+        for conclusion in ("skipped", "failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                report = self.run_close(
+                    [], runs=[build(4241, "success", "2026-11-14T05:00:00Z")], jobs=jobs(conclusion)
+                )
+                self.assertEqual(report["outputs"], {"cleared": "false"})
+
     def test_closing_an_open_issue_clears_without_reading_the_run_history(self) -> None:
         report = self.run_close(
             [{"number": 5}], runs=[build(4241, "success", "2026-11-14T05:00:00Z")]
         )
         self.assertEqual(report["outputs"], {"cleared": "true"})
         self.assertEqual(report["listings"], [])
+        self.assertEqual(report["jobListings"], [])
 
 
 @unittest.skipIf(yaml is None, "PyYAML is not installed")
