@@ -341,6 +341,7 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             f'echo "$( (#))\n{write})"',
             f'echo "$(`true`; (true); {write})"',
             f'echo "$(echo "x"; (true); {write})"',
+            f"""echo "$(echo 'a)b'; {write})\"""",
             f"""echo "$(echo $'x)'; {write})\"""",
             f"""echo "$(echo $'a'')'; {write})\"""",
             f'echo "$(cat <<EOF\n)\nEOF\n{write})"',
