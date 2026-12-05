@@ -15,6 +15,7 @@ import stat
 import subprocess
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -27,12 +28,15 @@ from ci_tools.common import (
     REGISTRY_TRANSFER_TIMEOUT,
     CiToolError,
     cosign_verify,
+    extract_fedora_version,
     git_ls_remote_resolve,
     is_missing_image_error,
+    load_repo_defaults,
     registry_auth_dir,
     registry_auth_file,
     registry_creds_from_env,
     registry_host,
+    require_env_or_default,
     run_cmd,
     run_cmd_with_retries,
     run_json_cmd,
@@ -845,3 +849,141 @@ class RunCmdWithRetriesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SharedHelperRefusalTests(unittest.TestCase):
+    """
+    Paths in the shared helpers that no other test reached.
+
+    Every tool here mocks `run_cmd`, so the code inside it that merges a
+    per-command environment (how signing and `cosign verify` hand over the key
+    and the registry credential) never ran. The rest are fail-closed refusals:
+    each must stop the job with a message naming what is missing, not carry on
+    with an empty value.
+    """
+
+    def test_run_cmd_adds_the_per_command_env_on_top_of_the_job_env(self) -> None:
+        with (
+            patch.dict(os.environ, {"JOB_ONLY": "kept", "OVERRIDDEN": "job"}),
+            patch("ci_tools.common.subprocess.run") as subprocess_run,
+        ):
+            subprocess_run.return_value = subprocess.CompletedProcess([], 0, stdout="ok")
+            run_cmd(["cosign", "sign", "example"], env={"OVERRIDDEN": "command", "ADDED": "secret"})
+            job_env_after = dict(os.environ)
+
+        command_env = subprocess_run.call_args.kwargs["env"]
+        # The child still sees PATH and the rest of the job env, plus the override.
+        self.assertEqual(command_env["JOB_ONLY"], "kept")
+        self.assertEqual(command_env["OVERRIDDEN"], "command")
+        self.assertEqual(command_env["ADDED"], "secret")
+        # The secret is not written into the process env for later commands.
+        self.assertNotIn("ADDED", job_env_after)
+        self.assertEqual(job_env_after["OVERRIDDEN"], "job")
+
+    def test_run_cmd_without_env_inherits_the_job_env_unchanged(self) -> None:
+        with patch("ci_tools.common.subprocess.run") as subprocess_run:
+            subprocess_run.return_value = subprocess.CompletedProcess([], 0, stdout="ok")
+            run_cmd(["skopeo", "inspect", "example"])
+
+        self.assertIsNone(subprocess_run.call_args.kwargs["env"])
+
+    def test_run_cmd_returns_empty_text_when_output_is_not_captured(self) -> None:
+        with patch("ci_tools.common.subprocess.run") as subprocess_run:
+            subprocess_run.return_value = subprocess.CompletedProcess([], 0, stdout=None)
+            self.assertEqual(run_cmd(["just", "build"], capture_output=False), "")
+
+        self.assertFalse(subprocess_run.call_args.kwargs["capture_output"])
+
+    def test_missing_defaults_file_is_an_error_naming_the_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "defaults.json"
+            with (
+                patch("ci_tools.common.REPO_DEFAULTS_FILE", missing),
+                self.assertRaises(CiToolError) as context,
+            ):
+                load_repo_defaults()
+
+        self.assertIn("Missing repository defaults file", str(context.exception))
+        self.assertIn(str(missing), str(context.exception))
+
+    def test_unset_variable_with_no_checked_in_default_is_an_error(self) -> None:
+        with (
+            patch.dict(os.environ, {"NO_SUCH_SETTING": ""}),
+            patch("ci_tools.common.load_repo_defaults", return_value={"OTHER": "x"}),
+            self.assertRaises(CiToolError) as context,
+        ):
+            require_env_or_default("NO_SUCH_SETTING")
+
+        self.assertIn("Missing required environment variable: NO_SUCH_SETTING", str(context.exception))
+
+    def test_empty_checked_in_default_does_not_count_as_a_value(self) -> None:
+        with (
+            patch.dict(os.environ, {"BLANK_SETTING": ""}),
+            patch("ci_tools.common.load_repo_defaults", return_value={"BLANK_SETTING": ""}),
+            self.assertRaises(CiToolError),
+        ):
+            require_env_or_default("BLANK_SETTING")
+
+    def test_git_ls_remote_resolve_refuses_an_empty_repo_or_ref_before_running_git(self) -> None:
+        with patch("ci_tools.common.run_cmd") as run:
+            with self.assertRaises(CiToolError) as no_repo:
+                git_ls_remote_resolve("", "main")
+            with self.assertRaises(CiToolError) as no_ref:
+                git_ls_remote_resolve("https://example.invalid/repo.git", "")
+
+        run.assert_not_called()
+        self.assertIn("non-empty repo_url", str(no_repo.exception))
+        self.assertIn("non-empty ref", str(no_ref.exception))
+
+    def test_git_ls_remote_resolve_skips_blank_lines(self) -> None:
+        sha = "5555555555555555555555555555555555555555"
+        with patch("ci_tools.common.run_cmd", return_value=f"\n   \n{sha}\trefs/heads/main\n"):
+            self.assertEqual(git_ls_remote_resolve("https://example.invalid/repo.git", "main"), sha)
+
+    def test_git_ls_remote_resolve_falls_back_to_the_first_listed_commit(self) -> None:
+        # `git ls-remote <repo> main` also matches refs such as
+        # refs/remotes/origin/main; none of the preferred names is present, so
+        # the first listed commit is used.
+        sha = "6666666666666666666666666666666666666666"
+        output = f"{sha}\trefs/remotes/origin/main\n"
+        with patch("ci_tools.common.run_cmd", return_value=output):
+            self.assertEqual(git_ls_remote_resolve("https://example.invalid/repo.git", "main"), sha)
+
+    def test_git_ls_remote_resolve_refusal_names_the_ref_and_repo(self) -> None:
+        with (
+            patch("ci_tools.common.run_cmd", return_value="not-a-sha\trefs/heads/main\n"),
+            self.assertRaises(CiToolError) as context,
+        ):
+            git_ls_remote_resolve("https://example.invalid/repo.git", "main")
+
+        self.assertIn("main", str(context.exception))
+        self.assertIn("https://example.invalid/repo.git", str(context.exception))
+
+    def test_extract_fedora_version_reads_the_release_number(self) -> None:
+        self.assertEqual(extract_fedora_version("6.18.12-200.fc43.x86_64"), "43")
+
+    def test_extract_fedora_version_refuses_a_release_with_no_fedora_tag(self) -> None:
+        with self.assertRaises(CiToolError) as context:
+            extract_fedora_version("6.18.12-200.el9.x86_64")
+
+        self.assertIn("6.18.12-200.el9.x86_64", str(context.exception))
+
+    def test_output_delimiter_is_redrawn_when_the_value_contains_it(self) -> None:
+        # A value that happens to contain the first random delimiter would end
+        # the heredoc early and let the rest of it be read as new keys.
+        first = uuid.UUID("11111111111111111111111111111111")
+        second = uuid.UUID("22222222222222222222222222222222")
+        value = f"before\nEOF_{first.hex}\nINJECTED=1"
+        with tempfile.TemporaryDirectory() as tmp:
+            output_file = Path(tmp) / "github_output"
+            with (
+                patch.dict(os.environ, {"GITHUB_OUTPUT": str(output_file)}),
+                patch("ci_tools.common.uuid.uuid4", side_effect=[first, second]),
+            ):
+                write_github_outputs({"payload": value})
+
+            text = output_file.read_text(encoding="utf-8")
+            parsed = parse_github_file(output_file)
+
+        self.assertIn(f"payload<<EOF_{second.hex}\n", text)
+        self.assertEqual(parsed, {"payload": value})
