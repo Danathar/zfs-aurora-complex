@@ -661,7 +661,7 @@ model and the cosign v3 compatibility flags.
    - publishes and signs nothing
    - no branch push publishes anything
 3. `test.yml`: Python unit tests for repository-owned CI helpers and image-build helpers
-4. `akmods-failure-triage.yml`: `workflow_run` visibility workflow that opens, updates, and closes sticky akmods failure issues, opens the informational "OpenZFS moved from X to Y" issue when a promoted build moved to a newer OpenZFS line (`zfs-line-notice`), and re-runs the pull request builds a cleared failure stopped
+4. `akmods-failure-triage.yml`: `workflow_run` visibility workflow that opens, updates, and closes sticky akmods failure issues, opens the informational "OpenZFS moved from X to Y" issue when a promoted build moved to a newer OpenZFS line (`zfs-line-notice`), and re-runs the failed pull request builds once a failure clears or a green build republishes the shared akmods cache
    - failed shared-akmods builds upload `akmods-failure.json` before the job exits;
      so does a preflight gate that could not read an OpenZFS `META` file, which is
      the one payload that exists without an akmods build having run
