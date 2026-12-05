@@ -463,6 +463,15 @@ class SigningJobWiringTests(unittest.TestCase):
         ]
         self.assertEqual(order, sorted(order))
 
+    def test_promotion_is_given_the_digest_this_run_signed(self) -> None:
+        # promote_stable.py refuses when the candidate tag no longer resolves to
+        # this digest; without it a re-run of an older run's promotion would
+        # publish whatever image another run of the same commit tagged.
+        step = self.jobs["promote-stable"].split(
+            "name: Promote candidate image to latest and audit tags\n", 1
+        )[1]
+        self.assertIn("CANDIDATE_DIGEST: ${{ needs.build-candidate-image.outputs.digest }}\n", step)
+
     def test_promotion_waits_for_the_candidate_signature(self) -> None:
         # promote-stable moves `latest`; without this need it could run while the
         # candidate is still unsigned.
