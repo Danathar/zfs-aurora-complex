@@ -382,6 +382,12 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
         command = "echo \"$(echo '\"\n <<\\E \"')\"\n: \"\nE\n\"; git log --output=x -1"
         self.assertEqual(self.run_gate(command).returncode, 2, command)
 
+    def test_a_here_document_still_awaiting_its_word_hides_no_later_command(self) -> None:
+        # The `<<` is still waiting for its delimiter where the substitution
+        # ends, so no delimiter is recorded yet; it is added afterwards.
+        command = "echo \"$(echo '\"\n << \"')\"\n: \"\n)\n\"; git log --output=x -1"
+        self.assertEqual(self.run_gate(command).returncode, 2, command)
+
     def test_a_quoted_substitution_with_no_found_end_hides_no_later_command(self) -> None:
         # A `case` stops the scan for the end, and the `"` inside leaves the
         # split in quotes bash never opened.
@@ -493,6 +499,10 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
                 "gh pr view 1",
                 "skopeo inspect docker://example.invalid/x",
                 "setarch x86_64 git status",
+                "ruff check",
+                "ruff check ci_tools/ shared/ tests/ files/ containerfiles/",
+                "/usr/bin/ruff check",
+                "sh -c 'ruff check'",
             ):
                 with self.subTest(command=command):
                     result = run_bash(
@@ -512,6 +522,7 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertIn("outside the checkout", result.stderr)
         self.assertAllowed("git status")
+        self.assertAllowed("ruff check")
 
     # --- the read primitive ------------------------------------------------
 
