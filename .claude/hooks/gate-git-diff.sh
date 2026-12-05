@@ -316,7 +316,7 @@ project_dir="$(CDPATH='' cd -P -- "${CLAUDE_PROJECT_DIR:-.}" 2>/dev/null && pwd 
 outside_checkout=0
 [[ -n "${project_dir}" && "${session_dir}" != "${project_dir}" ]] && outside_checkout=1
 # shellcheck disable=SC2016 # the backticks quote command spellings for the reader
-OUTSIDE_MSG='blocked: this session is outside the checkout, so git may read or write files outside the paths this hook can inspect: outside a repository `git diff -- a b` prints both files. Run the git command from the checkout.'
+OUTSIDE_MSG='blocked: this session is outside the checkout, so git and the allow-listed commands may read, write or run files outside the paths this hook can inspect: outside a repository `git diff -- a b` prints both files, `git status` runs the program a foreign repository names in core.fsmonitor, and `python3 tests/run_tests.py` runs whatever tests/run_tests.py stands in that directory. Run the command from the checkout.'
 
 cd "${CLAUDE_PROJECT_DIR:-.}" 2>/dev/null || true
 
@@ -583,6 +583,7 @@ quoted_unended=() # the text after each one with no end found
 quoted_end=-1     # index of the character that closes the one being passed
 quoted_resync=0   # 1 until the state of the split is checked there
 quoted_extglob=0  # extglob_depth where that substitution opened
+quoted_heredoc='' # the here-document and redirection state where it opened
 
 # The index of the `)` that closes a `(` whose contents start at $1, in
 # `match_end`. Quotes, `${...}`, backticks, comments and here-documents are
@@ -797,17 +798,23 @@ for ((i = 0; i < ${#command_string}; i++)); do
   # outside it, so `"$(echo '"')"` left it in the wrong state, with every
   # later command hidden in a quote bash never opened. A `@(` read that way
   # leaves an extended glob open instead, and later commands become letters of
-  # one word. When the split is not back in double quotes at the same glob
-  # depth where the substitution ends, the rest is read again from there as
-  # quoted text.
+  # one word. A `<<` read that way leaves a here-document pending: the split
+  # opens a body bash never opened at the next newline and resets its quote
+  # state where that body ends, while bash is still inside a quoted string. A
+  # `<<` whose delimiter word is still to come adds that body only later.
+  # When the split is not back in double quotes at the same glob depth,
+  # here-document and redirection state where the substitution ends, the rest is read again
+  # from there as quoted text.
   if ((quoted_resync && i >= quoted_end)); then
     quoted_resync=0
-    [[ "${raw_quote}" == '"' ]] && ((extglob_depth == quoted_extglob)) ||
+    [[ "${raw_quote}" == '"' ]] && ((extglob_depth == quoted_extglob)) &&
+      [[ "${#heredoc_delims[@]} ${heredoc_await} ${heredoc_end} ${redirect_pending} ${redirect_op}" == "${quoted_heredoc}" ]] ||
       quoted_bodies+=("echo \"${command_string:quoted_end+1}")
   fi
   if [[ "${raw_quote}" == '"' ]] && ((i > quoted_end)) &&
     [[ "${ch}" == '`' || "${ch}${next}" == '$(' ]]; then
     quoted_extglob=${extglob_depth}
+    quoted_heredoc="${#heredoc_delims[@]} ${heredoc_await} ${heredoc_end} ${redirect_pending} ${redirect_op}"
     quoted_substitution "${i}"
   fi
   if [[ -n "${raw_quote}" ]]; then
@@ -1617,6 +1624,19 @@ check_gated_command() {
   # it does behind `flock` or `setsid`, where no name position holds it.
   cmd_names_gated=0
   joined_names_gated "${cmd_joined}" && cmd_names_gated=1
+  # The session itself is outside the checkout: every git subcommand and every
+  # allow-listed command runs there, not only the ones that print a file, so
+  # `git status` runs a foreign repository's core.fsmonitor program with no
+  # prompt. The same refusal as the directory change below, made before any
+  # command of the string has run. ruff is matched by name here: its two
+  # allow rows have no `:*`, so `GATED_PREFIXES` leaves them out, yet there it
+  # reads that directory's ruff.toml, which can print a denied file in a
+  # parse error or name a cache directory to create.
+  if ((outside_checkout)) &&
+    { ((cmd_gated || cmd_git || cmd_names_gated)) ||
+      [[ "${cmd_joined}" =~ (^|[[:space:]/])ruff([[:space:]]|$) ]]; }; then
+    refuse "${OUTSIDE_MSG}"
+  fi
   if [[ -n "${left_dir}" ]] && ((cmd_gated || cmd_git || cmd_names_gated)); then
     refuse "blocked: \`${left_dir}\` may move the shell out of this checkout before this command runs. ${CHDIR_MSG#blocked: }"
   fi
