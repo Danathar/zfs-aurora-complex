@@ -255,9 +255,9 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
     def test_current_shared_corpus_additions(self) -> None:
         for command in (
             'echo "$(git log --output=x -1)"',
-            'echo "`git log --output=x -1"`',
+            'echo "`git log --output=x -1`"',
             'x="$(git log --output=x -1)"',
-            'x="`git log --output=x -1"`',
+            'x="`git log --output=x -1`"',
             'x="$(cd /tmp && git log -p -1)"',
             "systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519",
             "systemd-run --user -P --working-directory=/tmp git diff -- x .env",
@@ -288,6 +288,82 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
                 inherit=LOCALE_VARS,
             )
         self.assertEqual(result.returncode, 2, result.stderr)
+
+    def test_a_substitution_in_double_quotes_is_read_as_a_command(self) -> None:
+        for command in (
+            'echo "$(git log -1 --output=x)"',
+            'echo "$(git  log --output=x -1)"',
+            'echo "$(git --no-pager log --output=x -1)"',
+            'echo "$(git diff --output=x)"',
+            'x="$(git log -1 --output=x)"',
+            'x="$(cd /var/tmp && git log -p -1)"',
+            'x="$(cd /tmp; git log -p -1)"',
+            'echo "$(git log --output=x -1)" <<<""',
+            'cat <<EOF\ntext\nEOF\necho "$(git log --output=x -1)"',
+            'echo "a $(echo "$(git log --output=x -1)")"',
+            'echo "$(echo ")"; git log --output=x -1)"',
+            'echo "$(echo ${y:-)}; git log --output=x -1)"',
+            'echo "$(true # )\ngit log --output=x -1)"',
+            'echo "$( (true)# )\ngit log --output=x -1)"',
+            'echo "$(ca\\\nse a in a) git log --output=x -1;; esac)"',
+            'echo "$(case a in a) git log --output=x -1;; esac)"',
+            'echo "$((1 + $(git log --output=x -1)))"',
+            'echo "$({git,log} --output=x -1)"',
+            'echo "`git diff /dev/null ./.env`"',
+            """echo "$(echo '"')"; git log --output=x -1""",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_gate(command).returncode, 2, command)
+        for command in (
+            'echo "$(git --no-pager log -1)"',
+            'echo "$(date) $((2 * 3))"',
+            """echo '$(git log --output=x -1)'""",
+            'echo "\\$(git log --output=x -1)"',
+            """gh pr create --body "$(cat <<'EOF'\nit's done :)\nEOF\n)\"""",
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
+    def test_systemd_run_is_refused_in_front_of_any_git(self) -> None:
+        for command in (
+            "systemd-run --user -P git --no-pager diff -- .bashrc .ssh/id_ed25519",
+            "systemd-run --user -P git --no-pager diff -- x .env",
+            "systemd-run --user -P /usr/bin/git diff -- x .env",
+            "/usr/bin/systemd-run --user -P git 'diff' -- x .env",
+            "timeout 5 systemd-run --user -P git log -1",
+            "systemd-run --user -P sh -c 'git diff -- x .env'",
+            """sh -c 'systemd-run --user -P git diff -- x .env'""",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_gate(command).returncode, 2, command)
+        self.assertAllowed("echo systemd-run; git log -1")
+
+    def test_git_is_refused_when_the_payload_cwd_is_outside_the_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as outside:
+            for command in (
+                "git --no-pager diff -- notes.txt README.md",
+                "/usr/bin/git diff -- notes.txt README.md",
+                "(git diff -- notes.txt README.md)",
+                "git 'diff' -- notes.txt README.md",
+                "sh -c 'git diff -- notes.txt README.md'",
+                'echo "$(git diff -- notes.txt README.md)"',
+            ):
+                with self.subTest(command=command):
+                    result = run_bash(
+                        [str(GATE)],
+                        input=json.dumps(
+                            {
+                                "tool_name": "Bash",
+                                "tool_input": {"command": command},
+                                "cwd": outside,
+                            }
+                        ),
+                        cwd=REPO_ROOT,
+                        env={"CLAUDE_PROJECT_DIR": str(REPO_ROOT)},
+                        tools=GATE_TOOLS,
+                        inherit=LOCALE_VARS,
+                    )
+                    self.assertEqual(result.returncode, 2, result.stderr)
 
     # --- the read primitive ------------------------------------------------
 
@@ -3464,6 +3540,13 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "command name",
+        'shopt -s extglob\necho @("$(cat .env)")',
+        "refused",
+        "the pattern's substitution prints the file and names no command read from quotes",
+        "inside an extended glob",
+    ),
+    Row(
+        "command name",
         "shopt -s extglob\necho x@(a|<(git diff HEAD --output=cosign.pub))",
         "refused",
         "a process substitution inside the pattern runs as well",
@@ -4937,7 +5020,7 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         "a substitution in double quotes inside an extended glob refused",
         """[[ "${ch}" == '`' || "${ch}${next}" == '$(' ]] ||""",
         """[[ -z "${raw_quote}" && "${ch}${next}" == '$(' ]] ||""",
-        'shopt -s extglob\necho @("$(git diff HEAD --output=cosign.pub)")',
+        'shopt -s extglob\necho @("$(cat .env)")',
     ),
     (
         "a single-quoted pattern left alone",
