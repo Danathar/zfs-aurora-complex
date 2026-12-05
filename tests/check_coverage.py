@@ -35,6 +35,15 @@ raising one is a decision a person makes in a diff, with a reason in the commit.
 The ceiling is enforced for every module that has a floor, which is every module
 coverage measures, because a measured module without a floor already fails.
 
+`branch_ceilings` is the same ceiling for branch outcomes. A statement ceiling
+cannot see an `if` whose condition line ran but whose other way through never
+did: every statement is covered, yet half the decision is untested.
+`branch_ceilings` records, per module, how many branch outcomes coverage reports
+as untaken today, with the same rules: absent means 0, lowering is routine,
+raising is a decision in a diff. Once the section exists, a coverage report
+without branch data is a gate error, so the check cannot be switched off by
+dropping `--cov-branch` from the coverage run.
+
 The floors only ever cover what `--cov` measures, which left a hole: a file that
 ships and executes but sits outside those paths had no entry anywhere, so it was
 neither measured nor recorded as deliberately unmeasured. `Containerfile` and
@@ -156,12 +165,13 @@ def load_manifest(path: Path) -> tuple[dict[str, int], dict[str, str]]:
     return floors, unmeasured
 
 
-def load_ceilings(path: Path) -> dict[str, int]:
+def load_ceilings(path: Path, section: str = "ceilings") -> dict[str, int]:
     """
-    Return the `ceilings` section: `{module path: most statements allowed missing}`.
+    Return a ceilings section: `{module path: most statements allowed missing}`.
 
     The section is optional so a manifest without one still means what it did.
     A module absent from it is treated as having a ceiling of 0 by `evaluate`.
+    `section="branch_ceilings"` reads the same shape for missing branch outcomes.
     """
 
     try:
@@ -171,16 +181,16 @@ def load_ceilings(path: Path) -> dict[str, int]:
     except json.JSONDecodeError as exc:
         raise CoverageGateError(f"{path} is not valid JSON: {exc}") from exc
 
-    raw_ceilings = raw.get("ceilings", {}) if isinstance(raw, dict) else {}
+    raw_ceilings = raw.get(section, {}) if isinstance(raw, dict) else {}
     if not isinstance(raw_ceilings, dict):
-        raise CoverageGateError(f"{path}: 'ceilings' must be an object of path -> maximum")
+        raise CoverageGateError(f"{path}: '{section}' must be an object of path -> maximum")
 
     ceilings: dict[str, int] = {}
     for module_path, ceiling in raw_ceilings.items():
         if not isinstance(ceiling, int) or isinstance(ceiling, bool) or ceiling < 0:
             raise CoverageGateError(
-                f"{path}: ceiling for {module_path} must be a non-negative integer, "
-                f"got {ceiling!r}"
+                f"{path}: {section} entry for {module_path} must be a non-negative "
+                f"integer, got {ceiling!r}"
             )
         ceilings[module_path] = ceiling
     return ceilings
@@ -292,6 +302,62 @@ def load_missing_lines(path: Path) -> dict[str, list[int]]:
     return missing
 
 
+def declares_branch_ceilings(path: Path) -> bool:
+    """
+    Return True when the manifest has a `branch_ceilings` section.
+
+    The section turns the branch check on. Once it is there, a report without
+    branch data is a gate error rather than a pass, so dropping `--cov-branch`
+    from the coverage run cannot switch the check off without anyone noticing.
+    """
+
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise CoverageGateError(f"No thresholds file at {path}") from exc
+    except json.JSONDecodeError as exc:
+        raise CoverageGateError(f"{path} is not valid JSON: {exc}") from exc
+    return isinstance(raw, dict) and "branch_ceilings" in raw
+
+
+def load_missing_branches(path: Path) -> dict[str, list[str]] | None:
+    """
+    Return `{module path: branch outcomes no test took}` from coverage.json.
+
+    Each outcome is written `FROM->TO`, or `FROM->exit` when the untaken way out
+    leaves the function, which is how coverage.py records it (a negative target).
+    A statement ceiling cannot see these: the `if` line ran, so it is covered,
+    but one of the two ways through it never did. Returns None when the report
+    carries no branch data at all, which means pytest ran without `--cov-branch`.
+    """
+
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise CoverageGateError(
+            f"No coverage report at {path}. Run pytest with --cov-report=json first."
+        ) from exc
+    except json.JSONDecodeError as exc:
+        raise CoverageGateError(f"{path} is not valid JSON: {exc}") from exc
+
+    files = report.get("files")
+    if not isinstance(files, dict):
+        raise CoverageGateError(f"{path} reports no files; the coverage run measured nothing")
+    if not files or any("missing_branches" not in entry["summary"] for entry in files.values()):
+        return None
+
+    missing: dict[str, list[str]] = {}
+    for module_path, entry in files.items():
+        arcs = [
+            f"{source}->{'exit' if target < 0 else target}"
+            for source, target in entry.get("missing_branches", [])
+        ]
+        count = entry["summary"]["missing_branches"]
+        # Keep the count authoritative; the list is only for display.
+        missing[module_path] = arcs if len(arcs) == count else arcs + [""] * (count - len(arcs))
+    return missing
+
+
 def evaluate(
     floors: dict[str, int],
     counts: dict[str, tuple[int, int]],
@@ -299,6 +365,8 @@ def evaluate(
     shipped: set[str] | None = None,
     ceilings: dict[str, int] | None = None,
     missing: dict[str, list[int]] | None = None,
+    branch_ceilings: dict[str, int] | None = None,
+    missing_branches: dict[str, list[str]] | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
     """
     Compare floors against measured counts, and check the manifest is complete.
@@ -316,9 +384,13 @@ def evaluate(
       branch that no test reaches was added; a module absent from `ceilings`
       has a ceiling of 0
     * a ceiling naming a module nothing measured -- stale after a rename
+    * a module with more untaken branch outcomes than its branch ceiling -- an
+      `if` whose other way through no test takes was added; a module absent
+      from `branch_ceilings` has a branch ceiling of 0
 
     `unmeasured` and `shipped` default to empty so the floor comparison can be
-    exercised on its own. The ceiling check runs only when `missing` is given.
+    exercised on its own. The ceiling check runs only when `missing` is given,
+    and the branch ceiling check only when `missing_branches` is given.
     """
 
     unmeasured = unmeasured or {}
@@ -369,6 +441,26 @@ def evaluate(
                     f"ceiling in .coverage-thresholds.json with a reason"
                 )
 
+    if missing_branches is not None:
+        branch_ceilings = branch_ceilings or {}
+        for module_path, ceiling in sorted(branch_ceilings.items()):
+            if module_path not in counts:
+                failures.append(
+                    f"{module_path}: has a branch ceiling of {ceiling} but the coverage run "
+                    f"did not measure it -- remove the stale entry"
+                )
+        for module_path in sorted(set(missing_branches) & set(floors)):
+            arcs = missing_branches[module_path]
+            ceiling = branch_ceilings.get(module_path, 0)
+            if len(arcs) > ceiling:
+                shown = ", ".join(arc for arc in arcs if arc) or "unknown"
+                failures.append(
+                    f"{module_path}: {len(arcs)} branch outcomes untaken, branch ceiling is "
+                    f"{ceiling} -- {len(arcs) - ceiling} more are untaken than recorded; "
+                    f"untaken: {shown}. Add a test that takes them, or raise the "
+                    f"branch ceiling in .coverage-thresholds.json with a reason"
+                )
+
     for module_path in sorted(set(counts) - set(floors)):
         covered, total = counts[module_path]
         failures.append(
@@ -407,7 +499,7 @@ def evaluate(
 def lowerable_ceilings(
     floors: dict[str, int],
     ceilings: dict[str, int],
-    missing: dict[str, list[int]],
+    missing: dict[str, list[int]] | dict[str, list[str]],
 ) -> list[str]:
     """
     Report modules whose missing-statement count is below their ceiling.
@@ -461,14 +553,25 @@ def main(argv: list[str] | None = None) -> int:
     try:
         floors, unmeasured = load_manifest(args.thresholds)
         ceilings = load_ceilings(args.thresholds)
+        branch_ceilings = load_ceilings(args.thresholds, "branch_ceilings")
         counts = load_covered_counts(args.coverage_report)
         missing = load_missing_lines(args.coverage_report)
+        missing_branches = None
+        if declares_branch_ceilings(args.thresholds):
+            missing_branches = load_missing_branches(args.coverage_report)
+            if missing_branches is None:
+                raise CoverageGateError(
+                    f"{args.coverage_report} has no branch data, but "
+                    f"{args.thresholds} sets branch_ceilings. Run pytest with --cov-branch."
+                )
         shipped = set() if args.skip_completeness else shipped_executables(args.repo_root)
     except CoverageGateError as exc:
         print(f"coverage: {exc}", file=sys.stderr)
         return 2
 
-    failures, passes, raisable = evaluate(floors, counts, unmeasured, shipped, ceilings, missing)
+    failures, passes, raisable = evaluate(
+        floors, counts, unmeasured, shipped, ceilings, missing, branch_ceilings, missing_branches
+    )
 
     for line in passes:
         print(f"coverage: PASS {line}")
@@ -479,6 +582,9 @@ def main(argv: list[str] | None = None) -> int:
     for line in lowerable_ceilings(floors, ceilings, missing):
         # Reported, never applied or failed: at or under the ceiling still passes.
         print(f"coverage: could lower {line}")
+    if missing_branches is not None:
+        for line in lowerable_ceilings(floors, branch_ceilings, missing_branches):
+            print(f"coverage: could lower branch ceiling {line}")
 
     if failures:
         for line in failures:

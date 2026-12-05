@@ -186,6 +186,16 @@ prints `coverage: could lower <module>: ceiling N, missing M` (without failing)
 when a module sits under its ceiling, so spare room is not silently reused. Raising one
 is a decision, made in the diff with a reason in the commit message.
 
+`branch_ceilings` does the same for decisions. A statement ceiling cannot see an
+`if` whose condition line ran but whose other way through no test took; the
+branch ceiling counts those untaken outcomes per module (coverage's
+`missing_branches`), with the same rules: no entry means 0, lowering is routine,
+raising is a decision with a reason. The gate names each untaken outcome as
+`FROM->TO` or `FROM->exit`, and prints `coverage: could lower branch ceiling
+<module>: ceiling N, missing M` when there is room. Because the section exists,
+a coverage report written without `--cov-branch` makes the gate exit 2 instead
+of passing.
+
 To run the gate the way `test.yml` does, add `--cov-report=json` to the command
 above and then:
 
