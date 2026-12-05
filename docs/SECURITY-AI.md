@@ -407,6 +407,14 @@ write a file, or run a program, that a prefix rule cannot see.
   holds both a quote mark and a substitution, and a `<<` inside `(( ... ))`
   or after a `$` or a backtick on its line when more lines follow, where bash
   may read it as a shift or as text.
+- **Substitution in double quotes.** The hook reads the body of a `"$(...)"`
+  as a command of its own. When it cannot find where one ends, for example
+  because a `case` stands inside, it refuses the command if git or an
+  allow-listed command is named after the opening. It also reads the body of
+  `"$(cat <<'EOF' ... EOF)"` this way, although bash only prints it. So a
+  pull request body passed like that is refused when it quotes a command such
+  as `git diff` in backticks. Write the body to a file with an editor tool and
+  pass `--body-file` instead.
 - **Directory-changing wrapper.** `env -C DIR`, `unshare -w DIR`,
   `find -execdir` and `systemd-run` start the command they run in another directory. The hook
   refuses git or an allow-listed command behind one, also inside a command

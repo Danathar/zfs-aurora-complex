@@ -284,6 +284,9 @@ HEREDOC_CONTEXT_MSG='blocked: a `<<` here stands inside `(( ... ))` or on a line
 # shellcheck disable=SC2016 # the backticks quote command spellings for the reader
 HEREDOC_BODY_MSG='blocked: the body of a here-document with an unquoted delimiter holds both a quote mark and a command substitution (`$(...)` or a backtick). Bash reads the quote marks of such a body as text and still runs the substitution, so `git log -1 <<EOF`, `echo it'"'"'s`, `x $(git diff --src-prefix='"'"'x|'"'"' /dev/null .env >&2)`, `it'"'"'s`, `EOF` printed .env, while this gate cannot read the body both as text and as shell at once: as text the quoted `|` splits the diff from its operands, and as shell the two apostrophes pair up and hide it. Quote the delimiter (`<<'"'"'EOF'"'"'`) so bash expands nothing in the body, or run the substitution outside the here-document.'
 
+# shellcheck disable=SC2016 # the backticks and $(...) are named to the reader
+UNENDED_SUBST_MSG='blocked: a `$(...)` inside double quotes has no end this gate can find -- a `case` inside it closes its patterns with a `)` that is not modelled, or the `(` is never closed -- and git or an allow-listed command is named after it opens. A quote mark in there can hide that command from the rest of the reading. Run the commands separately, or move the `case` out of the double quotes.'
+
 # Fail closed. This gate stands in front of the pre-approved commands that can
 # read a denied path, so a missing dependency must not quietly disable it:
 # AGENTS.md section 0 rule 1 says a fail-closed check is never weakened to make
@@ -576,6 +579,7 @@ open_heredocs() {
 # `echo "$(git log --output=x -1)"` wrote x. Its body is cut out here and
 # read as a command of its own at the end of this file.
 quoted_bodies=()  # the bodies to read
+quoted_unended=() # the text after each one with no end found
 quoted_end=-1     # index of the character that closes the one being passed
 quoted_resync=0   # 1 until the split is checked to be in quotes again there
 
@@ -735,8 +739,10 @@ quoted_substitution() {
     quoted_bodies+=("${command_string:$1+2:k-$1-2}")
     quoted_end=${k}
   else
-    # No end found: everything after the opening is read.
-    quoted_bodies+=("${command_string:$1+2}")
+    # No end found, so there is no place to check that the split is back in
+    # quotes, and a quote mark inside can hide every later command from it.
+    # Refused at the end of this file when the rest names a checked command.
+    quoted_unended+=("${command_string:$1+2}")
     return 0
   fi
   quoted_resync=1
@@ -3216,6 +3222,18 @@ for text in "${heredoc_rereads[@]+"${heredoc_rereads[@]}"}"; do
   ((readings > MAX_READINGS || reading_depth >= MAX_READING_DEPTH)) && refuse "${READINGS_MSG}"
   reason="$(gate_reading "${text}")" ||
     refuse "${reason:-blocked: reading the text after a here-document as a command of its own failed}"
+done
+
+# A quoted substitution with no end found (see `quoted_substitution`). Reading
+# the rest as one command is not enough: that reading splits it the same way
+# and passed `echo "$(case a in a) echo '"';; esac)"; git log --output=x -1`.
+for text in "${quoted_unended[@]+"${quoted_unended[@]}"}"; do
+  text="${text//$'\\\n'/}"
+  if text_names_a_checked_command "${text}" ||
+    text_names_a_checked_command "${text//[\{\},]/}" ||
+    text_names_a_checked_command "${text//[\{\},]/ }"; then
+    refuse "${UNENDED_SUBST_MSG}"
+  fi
 done
 
 # The substitutions found inside double quotes (see `quoted_substitution`).

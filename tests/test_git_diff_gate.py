@@ -365,6 +365,34 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             with self.subTest(command=command):
                 self.assertAllowed(command)
 
+    def test_a_quoted_substitution_with_no_found_end_hides_no_later_command(self) -> None:
+        # A `case` stops the scan for the end, and the `"` inside leaves the
+        # split in quotes bash never opened.
+        hidden = """echo "$(case a in a) echo '"';; esac)"; """
+        for command in (
+            hidden + "git log --output=x -1",
+            hidden + "git diff /dev/null ./.env",
+            hidden + "g\\it log --output=x -1",
+            hidden + "gi\\\nt log --output=x -1",
+            hidden + "{git,log} --output=x -1",
+            hidden + "/usr/bin/g?t log --output=x -1",
+            # Refused although harmless: with no end found there is no telling.
+            hidden + "git status",
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, "has no end this gate can find")
+        self.assertAllowed("""echo "$(case a in a) echo '"';; esac)"; date""")
+
+    def test_a_quoted_here_document_body_quoting_git_in_backticks_is_refused(self) -> None:
+        # Bash only prints this body. The gate reads it as a command all the
+        # same, and over-reading is the direction it errs in: an exemption for
+        # `cat <<'EOF'` would also cover `sh -c "$(cat <<'EOF' ...)"`.
+        for body in ("Run `git diff` to check.", "It's the `git diff` output."):
+            command = f"""gh pr create --body "$(cat <<'EOF'\n{body}\nEOF\n)\""""
+            with self.subTest(command=command):
+                self.assertRefused(command, "a command substitution inside double quotes")
+        self.assertAllowed("gh pr create --body-file body.md")
+
     def test_a_backtick_body_in_double_quotes_drops_the_backslashes_bash_drops(self) -> None:
         # Inside "`...`" a backslash before `, ", $ or \ is removed and any
         # other is kept; the body read must be the command bash runs.
