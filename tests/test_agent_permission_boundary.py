@@ -1059,6 +1059,9 @@ class DiagnoseGuardTableTests(unittest.TestCase):
         "Promoted digest mismatch": True,  # escalate, and the guard is ours
         # Correct refusal of a re-run that would move `:latest` backwards.
         "Refusing to promote run": False,
+        # Correct refusal of a re-run whose candidate tag another run of the same
+        # commit has since moved: the remedy is a new run, not a change here.
+        "but this run signed": False,
         # Correct refusal of a lock-file replay of an old lock: `:latest` runs a newer line.
         "latest runs": False,
         # `:latest` lost its zfs-version label: escalate, and the guard is ours.
