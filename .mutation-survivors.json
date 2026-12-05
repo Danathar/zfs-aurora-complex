@@ -20,6 +20,12 @@
       "reason": "redirect_at is read only in heredoc_context_check, which runs once redirect_op is `<<`. The `<` that starts that operator reaches `[[ -n \"${redirect_op}\" ]] || redirect_at=${i}` with redirect_op empty and sets redirect_at first, so its starting value is never read."
     },
     {
+      "module": ".claude/hooks/gate-git-diff.sh",
+      "operator": "bash/FlipFlag_0_1",
+      "line": "quoted_extglob=0  # extglob_depth where that substitution opened",
+      "reason": "quoted_extglob is read only once quoted_resync is 1, and only quoted_substitution sets quoted_resync; its one caller sets quoted_extglob=${extglob_depth} on the line before it calls it, so the starting value is never read."
+    },
+    {
       "module": "ci_tools/zfs_release.py",
       "operator": "core/ReplaceComparisonOperator_Gt_GtE",
       "line": "elif latest_line > floor:",

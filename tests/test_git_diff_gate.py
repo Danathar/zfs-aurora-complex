@@ -252,6 +252,221 @@ class GateRunner:
 class GateBehaviourTests(GateRunner, unittest.TestCase):
     """Run the hook. Each case is a command line and the exit code it must produce."""
 
+    def test_current_shared_corpus_additions(self) -> None:
+        for command in (
+            'echo "$(git log --output=x -1)"',
+            'echo "`git log --output=x -1`"',
+            'x="$(git log --output=x -1)"',
+            'x="`git log --output=x -1`"',
+            'x="$(cd /tmp && git log -p -1)"',
+            "systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519",
+            "systemd-run --user -P --working-directory=/tmp git diff -- x .env",
+            "systemd-run --user -P -p WorkingDirectory=/tmp git diff -- x .env",
+            "systemd-run --user -P --setenv=HOME=/tmp git diff",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_gate(command).returncode, 2, command)
+        self.assertAllowed('echo "$(git log -1)"')
+        self.assertAllowed('x="$(git log -1)"')
+        with tempfile.TemporaryDirectory() as outside:
+            result = run_bash(
+                [str(GATE)],
+                input=payload("git diff -- notes.txt .env"),
+                cwd=Path(outside),
+                env={"CLAUDE_PROJECT_DIR": str(REPO_ROOT)},
+                tools=GATE_TOOLS,
+                inherit=LOCALE_VARS,
+            )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        with tempfile.TemporaryDirectory() as outside:
+            result = run_bash(
+                [str(GATE)],
+                input=payload("git diff -- notes.txt README.md"),
+                cwd=Path(outside),
+                env={"CLAUDE_PROJECT_DIR": str(REPO_ROOT)},
+                tools=GATE_TOOLS,
+                inherit=LOCALE_VARS,
+            )
+        self.assertEqual(result.returncode, 2, result.stderr)
+
+    def test_a_substitution_in_double_quotes_is_read_as_a_command(self) -> None:
+        for command in (
+            'echo "$(git log -1 --output=x)"',
+            'echo "$(git  log --output=x -1)"',
+            'echo "$(git --no-pager log --output=x -1)"',
+            'echo "$(git diff --output=x)"',
+            'x="$(git log -1 --output=x)"',
+            'x="$(cd /var/tmp && git log -p -1)"',
+            'x="$(cd /tmp; git log -p -1)"',
+            'echo "$(git log --output=x -1)" <<<""',
+            'cat <<EOF\ntext\nEOF\necho "$(git log --output=x -1)"',
+            'echo "a $(echo "$(git log --output=x -1)")"',
+            'echo "$(echo ")"; git log --output=x -1)"',
+            'echo "$(echo ${y:-)}; git log --output=x -1)"',
+            'echo "$(true # )\ngit log --output=x -1)"',
+            'echo "$( (true)# )\ngit log --output=x -1)"',
+            'echo "$(ca\\\nse a in a) git log --output=x -1;; esac)"',
+            'echo "$(case a in a) git log --output=x -1;; esac)"',
+            'echo "$((1 + $(git log --output=x -1)))"',
+            'echo "$({git,log} --output=x -1)"',
+            'echo "`git diff /dev/null ./.env`"',
+            """echo "$(echo '"')"; git log --output=x -1""",
+            """echo "$(echo '" @( "')"; git log --output=x -1""",
+            """echo "$(echo '" @( "')"; git diff /dev/null ./.env""",
+            """echo "$(echo '" x@( "')"\ngit log --output=x -1""",
+            """echo "`echo '" @( "'`"; git log --output=x -1""",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_gate(command).returncode, 2, command)
+        for command in (
+            'echo "$(git --no-pager log -1)"',
+            'echo "$(date) $((2 * 3))"',
+            """echo "$(echo '" @( "')"; git log -1""",
+            """echo '$(git log --output=x -1)'""",
+            'echo "\\$(git log --output=x -1)"',
+            """gh pr create --body "$(cat <<'EOF'\nit's done :)\nEOF\n)\"""",
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
+    def test_a_quoted_substitution_ends_where_bash_ends_it(self) -> None:
+        # Each command puts a `)` or a line where the scan for the end of a
+        # `$(...)` in double quotes could stop early or late: after a
+        # comment, a backtick, a nested quote, an ANSI-C quote or a
+        # here-document. Ended in the wrong place, the git command is left
+        # out of the body that is read, or text bash never runs is read.
+        write = "git log --output=x -1"
+        for command in (
+            f'echo "$(true;\\\n# )\n{write})"',
+            f'echo "$(true\t# )\n{write})"',
+            f'echo "$(true&# )\n{write})"',
+            f'echo "$(true|# )\n{write})"',
+            f'echo "$(true\n# )\n{write})"',
+            f'echo "$(echo $(#)\ntrue); {write})"',
+            f'echo "$( (#))\n{write})"',
+            f'echo "$(`true`; (true); {write})"',
+            f'echo "$(echo "x"; (true); {write})"',
+            f"""echo "$(echo 'a)b'; {write})\"""",
+            f"""echo "$(echo $'x)'; {write})\"""",
+            f"""echo "$(echo $'a'')'; {write})\"""",
+            f'echo "$(cat <<EOF\n)\nEOF\n{write})"',
+            f'echo "$(cat <<EOF\nOF\n)\nEOF\n{write})"',
+            f'echo "$(cat <<EOF\n\tEOF\n)\nEOF\n{write})"',
+            f'echo "$(cat <<EOF\nabc)\nEOF\n{write})"',
+            f'echo "$(cat <<EOF\nx\n)\nEOF\n{write})"',
+            f'echo "$(({write}) )"',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_gate(command).returncode, 2, command)
+        for command in (
+            # `#` inside a word is no comment, so the `)` after it ends the
+            # substitution and the git line is text inside the quotes.
+            f'echo "$( \\a#)\n{write})"',
+            # `$((...))` is arithmetic, not a command.
+            f'echo "$(({write}))"',
+            # A long tail after a substitution that closed in quotes is
+            # read once, not once per character.
+            'echo "$(date)"; git log -1 --format=%H --abbrev-commit',
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
+    def test_a_quoted_substitution_with_no_found_end_hides_no_later_command(self) -> None:
+        # A `case` stops the scan for the end, and the `"` inside leaves the
+        # split in quotes bash never opened.
+        hidden = """echo "$(case a in a) echo '"';; esac)"; """
+        for command in (
+            hidden + "git log --output=x -1",
+            hidden + "git diff /dev/null ./.env",
+            hidden + "g\\it log --output=x -1",
+            hidden + "gi\\\nt log --output=x -1",
+            hidden + "{git,log} --output=x -1",
+            hidden + "/usr/bin/g?t log --output=x -1",
+            # Refused although harmless: with no end found there is no telling.
+            hidden + "git status",
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, "has no end this gate can find")
+        self.assertAllowed("""echo "$(case a in a) echo '"';; esac)"; date""")
+
+    def test_a_quoted_here_document_body_quoting_git_in_backticks_is_refused(self) -> None:
+        # Bash only prints this body. The gate reads it as a command all the
+        # same, and over-reading is the direction it errs in: an exemption for
+        # `cat <<'EOF'` would also cover `sh -c "$(cat <<'EOF' ...)"`.
+        for body in ("Run `git diff` to check.", "It's the `git diff` output."):
+            command = f"""gh pr create --body "$(cat <<'EOF'\n{body}\nEOF\n)\""""
+            with self.subTest(command=command):
+                self.assertRefused(command, "a command substitution inside double quotes")
+        self.assertAllowed("gh pr create --body-file body.md")
+
+    def test_a_backtick_body_in_double_quotes_drops_the_backslashes_bash_drops(self) -> None:
+        # Inside "`...`" a backslash before `, ", $ or \ is removed and any
+        # other is kept; the body read must be the command bash runs.
+        write = "git log --output=x -1"
+        for command in (
+            f'echo "`echo \\`{write}\\``"',
+            f'echo "`echo \\"\\$({write})\\"`"',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_gate(command).returncode, 2, command)
+        for command in (
+            f'echo "`echo \\"; {write}; echo \\"`"',
+            'echo "`git log -1 \\\\>x`"',
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
+    def test_quoted_substitution_readings_count_toward_max_readings(self) -> None:
+        self.assertRefused(
+            "; ".join(['echo "$(git log -1)"'] * 17),
+            "each one has to be read on its own",
+        )
+
+    def test_systemd_run_is_refused_in_front_of_any_git(self) -> None:
+        for command in (
+            "systemd-run --user -P git --no-pager diff -- .bashrc .ssh/id_ed25519",
+            "systemd-run --user -P git --no-pager diff -- x .env",
+            "systemd-run --user -P /usr/bin/git diff -- x .env",
+            "/usr/bin/systemd-run --user -P git 'diff' -- x .env",
+            "timeout 5 systemd-run --user -P git log -1",
+            "systemd-run --user -P sh -c 'git diff -- x .env'",
+            """sh -c 'systemd-run --user -P git diff -- x .env'""",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_gate(command).returncode, 2, command)
+        self.assertAllowed("echo systemd-run; git log -1")
+
+    def test_git_is_refused_when_the_payload_cwd_is_outside_the_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as outside:
+            for command in (
+                "git --no-pager diff -- notes.txt README.md",
+                "/usr/bin/git diff -- notes.txt README.md",
+                "(git diff -- notes.txt README.md)",
+                "git 'diff' -- notes.txt README.md",
+                "sh -c 'git diff -- notes.txt README.md'",
+                'echo "$(git diff -- notes.txt README.md)"',
+                "git log -1",
+                "git show HEAD",
+                "git blame README.md",
+                "git annotate README.md",
+            ):
+                with self.subTest(command=command):
+                    result = run_bash(
+                        [str(GATE)],
+                        input=json.dumps(
+                            {
+                                "tool_name": "Bash",
+                                "tool_input": {"command": command},
+                                "cwd": outside,
+                            }
+                        ),
+                        cwd=REPO_ROOT,
+                        env={"CLAUDE_PROJECT_DIR": str(REPO_ROOT)},
+                        tools=GATE_TOOLS,
+                        inherit=LOCALE_VARS,
+                    )
+                    self.assertEqual(result.returncode, 2, result.stderr)
+
     # --- the read primitive ------------------------------------------------
 
     def test_the_two_operand_form_is_refused_without_any_flag(self) -> None:
@@ -3427,6 +3642,13 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "command name",
+        'shopt -s extglob\necho @("$(cat .env)")',
+        "refused",
+        "the pattern's substitution prints the file and names no command read from quotes",
+        "inside an extended glob",
+    ),
+    Row(
+        "command name",
         "shopt -s extglob\necho x@(a|<(git diff HEAD --output=cosign.pub))",
         "refused",
         "a process substitution inside the pattern runs as well",
@@ -4900,7 +5122,7 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         "a substitution in double quotes inside an extended glob refused",
         """[[ "${ch}" == '`' || "${ch}${next}" == '$(' ]] ||""",
         """[[ -z "${raw_quote}" && "${ch}${next}" == '$(' ]] ||""",
-        'shopt -s extglob\necho @("$(git diff HEAD --output=cosign.pub)")',
+        'shopt -s extglob\necho @("$(cat .env)")',
     ),
     (
         "a single-quoted pattern left alone",

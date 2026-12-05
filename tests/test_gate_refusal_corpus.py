@@ -49,11 +49,11 @@ SETTINGS = ROOT / ".claude/settings.json"
 REFUSE = "refuse"
 ALLOW = "allow"
 ROW_FIELDS = {"id", "class", "verdict", "requires", "command", "why"}
-OPTIONAL_FIELDS = {"wraps"}
+OPTIONAL_FIELDS = {"wraps", "cwd"}
 
 # SHA-256 of the canonical tests/fixtures/gate-refusal-corpus.json in
 # Danathar/atomic-image-builder. Copy the file from there; never edit it here.
-CANONICAL_SHA256 = "cae8a78e54418b301ae4aae7c694601ecabfc78184d9e0ae904e17104d26033c"
+CANONICAL_SHA256 = "1606edded138391b563329d8e7680e9272b0651a3228c4bc3dbd2471edeca361"
 
 # Allow rows this gate refuses on purpose, each with the rule that refuses it.
 # They are still run: each one is asserted to be refused, so a gate that
@@ -131,6 +131,9 @@ GLOB_CHARS = re.compile(r"[*?[]")
 # An innermost extglob group, `@(...)`, `?(...)`, `*(...)`, `+(...)` or
 # `!(...)`, which matches no more than `*` does.
 EXTGLOB_GROUP = re.compile(r"[@?*+!]\([^()]*\)")
+SUBSTITUTION = re.compile(r"\$\((?P<dollar>[^()]*)\)|`(?P<backtick>[^`]*)`")
+SINGLE_QUOTED = re.compile(r"'[^']*'")
+
 MAX_BRACE_WORDS = 32
 
 
@@ -254,6 +257,14 @@ def name_patterns(text: str) -> list[str]:
                 patterns.append(glob.escape(expanded))
     return patterns
 
+def substitution_bodies(text: str) -> list[str]:
+    return [
+        match.group("dollar")
+        if match.group("dollar") is not None
+        else match.group("backtick")
+        for match in SUBSTITUTION.finditer(SINGLE_QUOTED.sub("", text))
+    ]
+
 
 def inner_words(row: dict) -> list[str]:
     """The words a row's command is checked against for what it requires.
@@ -271,9 +282,17 @@ def inner_words(row: dict) -> list[str]:
     Each word is a pattern (see `name_patterns`); `names()` matches a
     required prefix against them.
     """
-    if "wraps" not in row:
-        return name_patterns(row["command"])
-    return [pattern for word, _ in shell_words(row["command"]) for pattern in name_patterns(word)]
+    words = []
+    commands = (
+        [word for word, _ in shell_words(row["command"])]
+        if "wraps" in row
+        else [row["command"]]
+    )
+    for command in commands:
+        words.extend(name_patterns(command))
+        for body in substitution_bodies(command):
+            words.extend(name_patterns(body))
+    return words
 
 
 def after_git_options(words: list[str], start: int) -> int:
@@ -342,16 +361,22 @@ def scratch_project(directory: Path) -> Path:
     return directory
 
 
-def decide(command: str, hook: str, project: Path) -> tuple[str, subprocess.CompletedProcess]:
-    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
-    result = run_bash(
-        ["-c", hook],
-        input=payload,
-        cwd=project,
-        env={"CLAUDE_PROJECT_DIR": str(project)},
-        tools=GATE_TOOLS,
-        inherit=LOCALE_VARS,
-    )
+def decide(
+    command: str, hook: str, project: Path, cwd: str | None = None
+) -> tuple[str, subprocess.CompletedProcess]:
+    with tempfile.TemporaryDirectory() as outside:
+        where = Path(outside) if cwd == "outside" else project
+        payload = json.dumps(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(where)}
+        )
+        result = run_bash(
+            ["-c", hook],
+            input=payload,
+            cwd=where,
+            env={"CLAUDE_PROJECT_DIR": str(project)},
+            tools=GATE_TOOLS,
+            inherit=LOCALE_VARS,
+        )
     refused = result.returncode == 2 or '"deny"' in result.stdout
     return (REFUSE if refused else ALLOW), result
 
@@ -386,6 +411,8 @@ class CorpusShapeTests(unittest.TestCase):
                 for prefix in row["requires"]:
                     self.assertIsInstance(prefix, str)
                     self.assertEqual(prefix, prefix.strip())
+                if "cwd" in row:
+                    self.assertEqual(row["cwd"], "outside")
                 self.assertTrue(row["command"].strip())
                 self.assertTrue(row["why"].strip())
 
@@ -568,7 +595,9 @@ class CorpusVerdictTests(unittest.TestCase):
     def test_every_row_this_repository_allows_is_decided_the_way_it_says(self) -> None:
         for row in self.rows:
             with self.subTest(row=row["id"], command=row["command"]):
-                verdict, result = decide(row["command"], self.hook, self.project)
+                verdict, result = decide(
+                    row["command"], self.hook, self.project, row.get("cwd")
+                )
                 self.assertIn(result.returncode, (0, 2), result.stderr)
                 if row["id"] in OVER_REFUSED:
                     self.assertEqual(

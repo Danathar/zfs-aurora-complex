@@ -284,6 +284,9 @@ HEREDOC_CONTEXT_MSG='blocked: a `<<` here stands inside `(( ... ))` or on a line
 # shellcheck disable=SC2016 # the backticks quote command spellings for the reader
 HEREDOC_BODY_MSG='blocked: the body of a here-document with an unquoted delimiter holds both a quote mark and a command substitution (`$(...)` or a backtick). Bash reads the quote marks of such a body as text and still runs the substitution, so `git log -1 <<EOF`, `echo it'"'"'s`, `x $(git diff --src-prefix='"'"'x|'"'"' /dev/null .env >&2)`, `it'"'"'s`, `EOF` printed .env, while this gate cannot read the body both as text and as shell at once: as text the quoted `|` splits the diff from its operands, and as shell the two apostrophes pair up and hide it. Quote the delimiter (`<<'"'"'EOF'"'"'`) so bash expands nothing in the body, or run the substitution outside the here-document.'
 
+# shellcheck disable=SC2016 # the backticks and $(...) are named to the reader
+UNENDED_SUBST_MSG='blocked: a `$(...)` inside double quotes has no end this gate can find -- a `case` inside it closes its patterns with a `)` that is not modelled, or the `(` is never closed -- and git or an allow-listed command is named after it opens. A quote mark in there can hide that command from the rest of the reading. Run the commands separately, or move the `case` out of the double quotes.'
+
 # Fail closed. This gate stands in front of the pre-approved commands that can
 # read a denied path, so a missing dependency must not quietly disable it:
 # AGENTS.md section 0 rule 1 says a fail-closed check is never weakened to make
@@ -297,6 +300,23 @@ command_string="$(printf '%s' "${payload}" | jq -r '.tool_input.command // empty
   refuse 'blocked: this PreToolUse hook could not parse the tool payload as JSON, so it cannot tell whether the call reads a denied path. It refuses rather than letting the call through uninspected.'
 
 [[ -n "${command_string}" ]] || exit 0
+# The directory the Bash tool will run the string in: the payload's `cwd`,
+# which it keeps from an earlier call, or this process's own when there is
+# none. A `cwd` that cannot be entered is kept as written, so it counts as
+# outside. Read before the `cd` below.
+payload_cwd="$(printf '%s' "${payload}" | jq -r '.cwd // empty')"
+if [[ -n "${payload_cwd}" ]]; then
+  session_dir="$(CDPATH='' cd -P -- "${payload_cwd}" 2>/dev/null && pwd -P)" ||
+    session_dir="${payload_cwd}"
+else
+  session_dir="$(pwd -P)"
+fi
+project_dir="$(CDPATH='' cd -P -- "${CLAUDE_PROJECT_DIR:-.}" 2>/dev/null && pwd -P)" ||
+  project_dir=''
+outside_checkout=0
+[[ -n "${project_dir}" && "${session_dir}" != "${project_dir}" ]] && outside_checkout=1
+# shellcheck disable=SC2016 # the backticks quote command spellings for the reader
+OUTSIDE_MSG='blocked: this session is outside the checkout, so git may read or write files outside the paths this hook can inspect: outside a repository `git diff -- a b` prints both files. Run the git command from the checkout.'
 
 cd "${CLAUDE_PROJECT_DIR:-.}" 2>/dev/null || true
 
@@ -554,6 +574,181 @@ open_heredocs() {
   done
 }
 
+# A `$(...)` or a backtick inside double quotes. Bash runs it, but the split
+# below keeps it as letters of one word, so no scan sees the command inside:
+# `echo "$(git log --output=x -1)"` wrote x. Its body is cut out here and
+# read as a command of its own at the end of this file.
+quoted_bodies=()  # the bodies to read
+quoted_unended=() # the text after each one with no end found
+quoted_end=-1     # index of the character that closes the one being passed
+quoted_resync=0   # 1 until the state of the split is checked there
+quoted_extglob=0  # extglob_depth where that substitution opened
+
+# The index of the `)` that closes a `(` whose contents start at $1, in
+# `match_end`. Quotes, `${...}`, backticks, comments and here-documents are
+# stepped over as bash reads them inside a substitution. Fails when there is
+# none, or when a `case` stands inside, whose patterns close with a `)` that
+# this does not model.
+matching_paren() {
+  local k c two top line delim stack='$' boundary=1 was word='' strip
+  local -a delims=()
+  for ((k = $1; k < ${#command_string}; k++)); do
+    c="${command_string:k:1}"
+    two="${command_string:k:2}"
+    top="${stack: -1}"
+    was="${boundary}"
+    boundary=0
+    if [[ "${c}" == $'\\' ]]; then
+      k=$((k + 1))
+      # A line continuation joins the lines, so the boundary carries over.
+      [[ "${two}" == $'\\\n' ]] && boundary="${was}"
+      continue
+    fi
+    if [[ "${c}" == '`' ]]; then
+      if [[ "${top}" == '`' ]]; then stack="${stack%?}"; else stack+='`'; fi
+      continue
+    fi
+    [[ "${top}" == '`' ]] && continue
+    if [[ "${two}" == '$(' ]]; then
+      stack+='$'
+      boundary=1
+      k=$((k + 1))
+      continue
+    fi
+    if [[ "${two}" == '${' ]]; then
+      stack+='{'
+      k=$((k + 1))
+      continue
+    fi
+    if [[ "${c}" == '"' ]]; then
+      if [[ "${top}" == '"' ]]; then stack="${stack%?}"; else stack+='"'; fi
+      continue
+    fi
+    [[ "${top}" == '"' ]] && continue
+    if [[ "${two}" == "\$'" ]]; then
+      for ((k = k + 2; k < ${#command_string}; k++)); do
+        c="${command_string:k:1}"
+        [[ "${c}" == "'" ]] && break
+        [[ "${c}" == $'\\' ]] && k=$((k + 1))
+      done
+      continue
+    fi
+    if [[ "${c}" == "'" ]]; then
+      for ((k = k + 1; k < ${#command_string}; k++)); do
+        [[ "${command_string:k:1}" == "'" ]] && break
+      done
+      continue
+    fi
+    if [[ "${top}" == '{' ]]; then
+      [[ "${c}" == '}' ]] && stack="${stack%?}"
+      continue
+    fi
+    word="${command_string:k:32}"
+    word="${word//$'\\\n'/}"
+    if ((was)) && [[ "${word}" == case[[:space:]]* ]]; then
+      return 1
+    fi
+    case "${c}" in
+    '(')
+      stack+='('
+      boundary=1
+      ;;
+    ')')
+      # A `#` after a subshell's `)` starts a comment; after a
+      # substitution's it is part of the word.
+      [[ "${top}" == '(' ]] && boundary=1
+      stack="${stack%?}"
+      if [[ -z "${stack}" ]]; then
+        match_end=${k}
+        return 0
+      fi
+      ;;
+    ' ' | $'\t' | ';' | '&' | '|') boundary=1 ;;
+    '#')
+      if ((was)); then
+        while ((k + 1 < ${#command_string})) && [[ "${command_string:k+1:1}" != $'\n' ]]; do
+          k=$((k + 1))
+        done
+      fi
+      ;;
+    '<')
+      if [[ "${command_string:k:3}" == '<<<' ]]; then
+        k=$((k + 2))
+      elif [[ "${two}" == '<<' ]]; then
+        line="${command_string:k+2}"
+        line="${line%%$'\n'*}"
+        strip=''
+        [[ "${line}" == -* ]] && strip='-'
+        line="${line#-}"
+        line="${line#"${line%%[![:blank:]]*}"}"
+        word="${line%%[[:space:];&|()<>]*}"
+        [[ -n "${word}" ]] && delims+=("${strip:-=}${word//[\'\"\\]/}")
+        k=$((k + 1))
+      fi
+      ;;
+    $'\n')
+      boundary=1
+      for delim in "${delims[@]+"${delims[@]}"}"; do
+        strip="${delim:0:1}"
+        delim="${delim:1}"
+        while ((k + 1 < ${#command_string})); do
+          line="${command_string:k+1}"
+          line="${line%%$'\n'*}"
+          word="${line}"
+          [[ "${strip}" == '-' ]] && word="${word#"${word%%[!$'\t']*}"}"
+          if [[ "${word}" == "${delim}"')'* ]]; then
+            k=$((k + ${#line} - ${#word} + ${#delim}))
+            break
+          fi
+          k=$((k + 1 + ${#line}))
+          [[ "${word}" == "${delim}" ]] && break
+        done
+      done
+      delims=()
+      ;;
+    *) ;;
+    esac
+  done
+  return 1
+}
+
+# The substitution that opens at $1, inside double quotes.
+quoted_substitution() {
+  local k c body=''
+  if [[ "${command_string:$1:1}" == '`' ]]; then
+    for ((k = $1 + 1; k < ${#command_string}; k++)); do
+      c="${command_string:k:1}"
+      [[ "${c}" == '`' ]] && break
+      if [[ "${c}" == $'\\' ]]; then
+        k=$((k + 1))
+        c="${command_string:k:1}"
+        # shellcheck disable=SC1003 # a literal backslash is one of the three
+        [[ "${c}" == '`' || "${c}" == '"' || "${c}" == '$' || "${c}" == '\' ]] || body+=$'\\'
+      fi
+      body+="${c}"
+    done
+    quoted_bodies+=("${body}")
+    quoted_end=${k}
+  elif matching_paren "$(($1 + 2))"; then
+    k=${match_end}
+    # `$((...))` is arithmetic: its text is no command, and a substitution
+    # inside it is found on its own as the split reaches it.
+    if [[ "${command_string:$1+2:1}" == '(' ]] && matching_paren "$(($1 + 3))" &&
+      ((match_end == k - 1)); then
+      return 0
+    fi
+    quoted_bodies+=("${command_string:$1+2:k-$1-2}")
+    quoted_end=${k}
+  else
+    # No end found, so there is no place to check that the split is back in
+    # quotes, and a quote mark inside can hide every later command from it.
+    # Refused at the end of this file when the rest names a checked command.
+    quoted_unended+=("${command_string:$1+2}")
+    return 0
+  fi
+  quoted_resync=1
+}
+
 for ((i = 0; i < ${#command_string}; i++)); do
   ch="${command_string:i:1}"
   next="${command_string:i+1:1}"
@@ -597,6 +792,23 @@ for ((i = 0; i < ${#command_string}; i++)); do
       [[ -z "${raw_quote}" && "${ch}" == [\<\>] && "${next}" == '(' ]]; then
       refuse "${EXTGLOB_SUBST_MSG}"
     fi
+  fi
+  # The split reads the quotes inside a quoted substitution as if they were
+  # outside it, so `"$(echo '"')"` left it in the wrong state, with every
+  # later command hidden in a quote bash never opened. A `@(` read that way
+  # leaves an extended glob open instead, and later commands become letters of
+  # one word. When the split is not back in double quotes at the same glob
+  # depth where the substitution ends, the rest is read again from there as
+  # quoted text.
+  if ((quoted_resync && i >= quoted_end)); then
+    quoted_resync=0
+    [[ "${raw_quote}" == '"' ]] && ((extglob_depth == quoted_extglob)) ||
+      quoted_bodies+=("echo \"${command_string:quoted_end+1}")
+  fi
+  if [[ "${raw_quote}" == '"' ]] && ((i > quoted_end)) &&
+    [[ "${ch}" == '`' || "${ch}${next}" == '$(' ]]; then
+    quoted_extglob=${extglob_depth}
+    quoted_substitution "${i}"
   fi
   if [[ -n "${raw_quote}" ]]; then
     raw_word+="${ch}"
@@ -2454,6 +2666,12 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     esac
     # git-level options such as --no-pager sit between `git` and the subcommand.
     [[ "${word}" == -* ]] && continue
+    if ((outside_checkout)); then
+      case "${word}" in
+      diff | log | show | blame | annotate) refuse "${OUTSIDE_MSG}" ;;
+      *) ;;
+      esac
+    fi
     if [[ "${word}" == "diff" ]]; then
       in_diff=1
       operands=0
@@ -2541,7 +2759,7 @@ MAX_READINGS=16
 MAX_READING_DEPTH=3
 
 # shellcheck disable=SC2016 # the backticks quote command spellings for the reader
-DIR_WRAPPER_MSG='blocked: a program here starts the command it runs in another directory -- env -C DIR (or --chdir), unshare -w DIR (--wd) or -R DIR (--root), or find -execdir and -okdir, which run in the directory of each match -- and behind it stands git or an allow-listed command, directly or in a command string it hands to a shell. Every operand check here resolves paths against the checkout, so `env -C /tmp sh -c '"'"'git diff -- x .env'"'"'`, `unshare -w /tmp git diff -- x .env` and `find /tmp -maxdepth 0 -execdir git diff -- x .env \;` passed as in-tree operands, then git ran outside any repository, fell back to --no-index on its own and printed the file. It is the wrapper'"'"'s spelling of `cd DIR &&` and of `git -C DIR`, and it is refused wherever DIR points. Run the command from the checkout and name the paths.'
+DIR_WRAPPER_MSG='blocked: a program here starts the command it runs in another directory -- env -C DIR (or --chdir), unshare -w DIR (--wd) or -R DIR (--root), find -execdir and -okdir, which run in the directory of each match, or systemd-run, which starts a unit in the home folder or the directory it is given, with an environment of its own -- and behind it stands git or an allow-listed command, directly or in a command string it hands to a shell. Every operand check here resolves paths against the checkout, so `env -C /tmp sh -c '"'"'git diff -- x .env'"'"'`, `unshare -w /tmp git diff -- x .env` and `find /tmp -maxdepth 0 -execdir git diff -- x .env \;` passed as in-tree operands, then git ran outside any repository, fell back to --no-index on its own and printed the file. It is the wrapper'"'"'s spelling of `cd DIR &&` and of `git -C DIR`, and it is refused wherever DIR points. Run the command from the checkout and name the paths.'
 
 # shellcheck disable=SC2016 # the backticks quote command spellings for the reader
 READINGS_MSG="blocked: this command puts more than ${MAX_READINGS} commands that this gate checks behind programs it neither checks nor steps over, or nests the command strings that carry them more than ${MAX_READING_DEPTH} deep (\`sh -c \"sh -c '...'\"\`), and each one has to be read on its own before the whole can run. Split the command into shorter ones, or run the checked commands on their own."
@@ -2839,6 +3057,14 @@ command_end() {
   done
 }
 
+# This hook's verdict on one command, run in the same session directory. The
+# reason for a refusal is printed.
+gate_reading() {
+  jq -cn --arg command "$1" --arg cwd "${session_dir}" \
+    '{tool_name: "Bash", tool_input: {command: $command}, cwd: $cwd}' |
+    "${BASH:-bash}" "${GATE_SELF}" --within-budget "$((reading_depth + 1))" 2>&1 >/dev/null
+}
+
 # Run this hook on one command and refuse with its reason when it refuses.
 # Any exit but 0 is a refusal: a reading that failed is one that did not
 # decide.
@@ -2848,8 +3074,7 @@ read_on_its_own() {
   ((moves_dir)) && refuse "${DIR_WRAPPER_MSG}"
   readings=$((readings + 1))
   ((readings > MAX_READINGS || reading_depth >= MAX_READING_DEPTH)) && refuse "${READINGS_MSG}"
-  reason="$(jq -cn --arg command "${text}" '{tool_name: "Bash", tool_input: {command: $command}}' |
-    "${BASH:-bash}" "${GATE_SELF}" --within-budget "$((reading_depth + 1))" 2>&1 >/dev/null)"
+  reason="$(gate_reading "${text}")"
   status=$?
   ((status == 0)) && return 0
   shown="${text:0:200}"
@@ -2885,6 +3110,10 @@ env_short_chdir_re='^-[0iv]*C' # env -C, alone, attached or in a cluster
 note_dir_move() {
   local word="$1" opt
   ((${chdir_words[$2]:-0})) && moves_dir=1
+  # systemd-run starts its command as a unit of the service manager, in the
+  # home folder or wherever --working-directory or -p says, with an
+  # environment of its own.
+  [[ "${word##*/}" == systemd-run ]] && moves_dir=1
   [[ "${word##*/}" == unshare ]] && cmd_unshare=1
   if ((cmd_unshare)) && [[ "${word}" =~ ^-[^-]*[wR] || "${word}" == --w* || "${word}" == --r* ]]; then
     moves_dir=1
@@ -2995,9 +3224,34 @@ for text in "${heredoc_rereads[@]+"${heredoc_rereads[@]}"}"; do
   [[ "${text}" == *[\'\"]* ]] || continue
   readings=$((readings + 1))
   ((readings > MAX_READINGS || reading_depth >= MAX_READING_DEPTH)) && refuse "${READINGS_MSG}"
-  reason="$(jq -cn --arg command "${text}" '{tool_name: "Bash", tool_input: {command: $command}}' |
-    "${BASH:-bash}" "${GATE_SELF}" --within-budget "$((reading_depth + 1))" 2>&1 >/dev/null)" ||
+  reason="$(gate_reading "${text}")" ||
     refuse "${reason:-blocked: reading the text after a here-document as a command of its own failed}"
+done
+
+# A quoted substitution with no end found (see `quoted_substitution`). Reading
+# the rest as one command is not enough: that reading splits it the same way
+# and passed `echo "$(case a in a) echo '"';; esac)"; git log --output=x -1`.
+for text in "${quoted_unended[@]+"${quoted_unended[@]}"}"; do
+  text="${text//$'\\\n'/}"
+  if text_names_a_checked_command "${text}" ||
+    text_names_a_checked_command "${text//[\{\},]/}" ||
+    text_names_a_checked_command "${text//[\{\},]/ }"; then
+    refuse "${UNENDED_SUBST_MSG}"
+  fi
+done
+
+# The substitutions found inside double quotes (see `quoted_substitution`).
+# As behind a program, a body is read when it names git or a GATED_PREFIXES
+# command, braces expanded either way and backslash-newlines joined.
+for text in "${quoted_bodies[@]+"${quoted_bodies[@]}"}"; do
+  text="${text//$'\\\n'/}"
+  text_names_a_checked_command "${text}" ||
+    text_names_a_checked_command "${text//[\{\},]/}" ||
+    text_names_a_checked_command "${text//[\{\},]/ }" || continue
+  readings=$((readings + 1))
+  ((readings > MAX_READINGS || reading_depth >= MAX_READING_DEPTH)) && refuse "${READINGS_MSG}"
+  reason="$(gate_reading "${text}")" ||
+    refuse "blocked: a command substitution inside double quotes runs a command that is refused when it stands alone. ${reason#blocked: }"
 done
 
 exit 0
