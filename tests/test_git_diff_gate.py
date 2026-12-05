@@ -371,6 +371,17 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             with self.subTest(command=command):
                 self.assertAllowed(command)
 
+    def test_a_here_document_read_inside_a_quoted_substitution_hides_no_later_command(
+        self,
+    ) -> None:
+        # Bash reads the `<<` as text inside a single-quoted string within the
+        # `$(...)`, but the split reads it as a here-document. Back in double
+        # quotes where the substitution ends, the split opened a body bash
+        # never opened at the next newline and reset its quote state at the
+        # line `E`, so the `"` after it hid the git command bash ran (#434).
+        command = "echo \"$(echo '\"\n <<\\E \"')\"\n: \"\nE\n\"; git log --output=x -1"
+        self.assertEqual(self.run_gate(command).returncode, 2, command)
+
     def test_a_quoted_substitution_with_no_found_end_hides_no_later_command(self) -> None:
         # A `case` stops the scan for the end, and the `"` inside leaves the
         # split in quotes bash never opened.
@@ -466,6 +477,41 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
                         inherit=LOCALE_VARS,
                     )
                     self.assertEqual(result.returncode, 2, result.stderr)
+
+    def test_every_git_and_allow_listed_command_is_refused_outside_the_checkout(
+        self,
+    ) -> None:
+        # Not only the subcommands that print a file: `git status` runs the
+        # program a foreign repository names in core.fsmonitor, and
+        # `python3 tests/run_tests.py` runs that directory's own runner (#433).
+        with tempfile.TemporaryDirectory() as outside:
+            for command in (
+                "git status",
+                "git ls-files",
+                "/usr/bin/git status",
+                "python3 tests/run_tests.py",
+                "gh pr view 1",
+                "skopeo inspect docker://example.invalid/x",
+                "setarch x86_64 git status",
+            ):
+                with self.subTest(command=command):
+                    result = run_bash(
+                        [str(GATE)],
+                        input=json.dumps(
+                            {
+                                "tool_name": "Bash",
+                                "tool_input": {"command": command},
+                                "cwd": outside,
+                            }
+                        ),
+                        cwd=REPO_ROOT,
+                        env={"CLAUDE_PROJECT_DIR": str(REPO_ROOT)},
+                        tools=GATE_TOOLS,
+                        inherit=LOCALE_VARS,
+                    )
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("outside the checkout", result.stderr)
+        self.assertAllowed("git status")
 
     # --- the read primitive ------------------------------------------------
 
