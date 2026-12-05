@@ -292,8 +292,7 @@ class TriageGuardTests(unittest.TestCase):
     def test_the_openzfs_line_notice_steps_come_after_everything_that_matters(self) -> None:
         # The notice is informational. A failed unzip, jobs-API call, Python step or issue call
         # in it must never skip the sticky-issue update, the close on the first green build or
-        # the badges, so those steps all run first, and none of the notice steps can fail the job
-        # (which would also skip the rerun-pr-builds job that needs it).
+        # the badges, so those steps all run first, and none of the notice steps can fail the job.
         names = [step.get("name") for step in self.job["steps"]]
         notice = [
             "Unzip build inputs manifest",

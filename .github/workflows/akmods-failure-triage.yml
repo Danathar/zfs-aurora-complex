@@ -6,7 +6,8 @@ name: Akmods Failure Triage
 # workflow only adds visibility on top of red builds. On a green build it
 # auto-closes all open akmods-failure sticky issues so transient failures do not
 # stay pinned, and re-runs the pull request image builds that the cleared
-# failure stopped (the `rerun-pr-builds` job below).
+# failure stopped (the `rerun-pr-builds` job below). A green build that
+# republished the shared akmods cache re-runs them too.
 #
 # It also keeps small JSON files on the `status` branch in sync with the same
 # state, so the README's OpenZFS/kernel badge can show *why* a build is
@@ -24,7 +25,8 @@ on:
 # cancel it: before the akmods-failure issue is opened (auto-issues.yml leaves
 # that issue to this workflow, so nothing else reports the stop), or before the
 # rerun-pr-builds job re-runs the pull request builds a cleared stop left red
-# (the next triage run then finds a green previous build and re-runs nothing).
+# (a next triage run that finds a green previous build and no republished cache
+# re-runs nothing).
 # `queue: max` keeps every waiting run: with the default `queue: single`, a
 # third completion would cancel the one already pending. Runs go one at a time
 # in completion order, so the badges still end on the newest build's state.
@@ -225,7 +227,8 @@ jobs:
             // issue can already be closed (by hand, or by a merged pull
             // request whose body says "closes #N"), and then this green build
             // finds nothing open. The previous build of this branch having
-            // failed counts too.
+            // failed counts too. So does this run republishing the shared
+            // akmods cache (below).
             let cleared = open.length > 0;
             if (!cleared) {
               const run = context.payload.workflow_run;
@@ -246,6 +249,21 @@ jobs:
                 r.conclusion !== 'cancelled' &&
                 r.conclusion !== 'skipped');
               cleared = previous !== undefined && previous.conclusion === 'failure';
+            }
+            // A new kernel or ZFS release can fail the pull request builds
+            // while the main build is healthy: no issue is open and no main
+            // build failed, yet those builds stay red until this cache is
+            // refreshed. build.yml runs the signing job only when this run
+            // rebuilt the cache, so its success means a signed new cache.
+            if (!cleared) {
+              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                run_id: context.payload.workflow_run.id,
+                per_page: 100,
+              });
+              cleared = jobs.some(j =>
+                j.name === 'Sign Shared ZFS Akmods Cache' && j.conclusion === 'success');
             }
             core.setOutput('cleared', cleared ? 'true' : 'false');
 
@@ -356,8 +374,8 @@ jobs:
       # The OpenZFS line notice is informational, so it runs last: a failed
       # unzip, jobs-API call, Python step or issue call here must never skip the
       # sticky-issue update, the close on the first green build, or the badges
-      # above. continue-on-error also keeps this job green, so the
-      # rerun-pr-builds job below still runs after a cleared stop.
+      # above. continue-on-error also keeps a failed notice from turning this
+      # job red.
       - name: Unzip build inputs manifest
         if: ${{ !cancelled() && steps.download.outputs.build_ran == 'true' }}
         continue-on-error: true
@@ -445,9 +463,11 @@ jobs:
   # triage job just closed its sticky issue, or the previous main build
   # failed), nothing starts those pull request builds again: Renovate rebases
   # its weekly PR only on a conflict (`rebaseWhen: conflicted` in
-  # renovate.json), so it would stay red until someone re-ran it by hand. This
-  # job re-runs the failed jobs of each open pull request's newest image build,
-  # once per cleared stop.
+  # renovate.json), so it would stay red until someone re-ran it by hand. The
+  # same happens, with no main build ever failing, when a new kernel or ZFS
+  # release outruns that shared image, until a green main build republishes it.
+  # This job re-runs the failed jobs of each open pull request's newest image
+  # build, once per triage run that reports `cleared`.
   #
   # It is a job of its own so that `actions: write` never reaches the triage
   # job's token, which already holds `contents: write`. Only pull requests
@@ -460,7 +480,10 @@ jobs:
     # A few API calls per open pull request; no build runs in this job.
     timeout-minutes: 5
     needs: triage
-    if: needs.triage.outputs.cleared == 'true'
+    # `!cancelled()` replaces the default success() requirement: a later triage
+    # step that fails (a badge publish, say) turns triage red, and no later run
+    # would report this clear again.
+    if: ${{ !cancelled() && needs.triage.outputs.cleared == 'true' }}
     permissions:
       actions: write
       pull-requests: read
