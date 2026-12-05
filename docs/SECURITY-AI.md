@@ -414,11 +414,15 @@ write a file, or run a program, that a prefix rule cannot see.
   `"$(cat <<'EOF' ... EOF)"` this way, although bash only prints it. So a
   pull request body passed like that is refused when it quotes a command such
   as `git diff` in backticks. Write the body to a file with an editor tool and
-  pass `--body-file` instead.
+  pass `--body-file` instead. A `"$(...)"` among an array's values
+  (`x=("$(git log -1)")`) is read the same way and is not taken for the name
+  of a command.
 - **Directory-changing wrapper.** `env -C DIR`, `unshare -w DIR`,
-  `find -execdir` and `systemd-run` start the command they run in another directory. The hook
-  refuses git or an allow-listed command behind one, also inside a command
-  string such as `sh -c '...'`.
+  `find -execdir` and `systemd-run` start the command they run in another
+  directory. `bwrap`, `nsenter` and `flatpak-spawn` can also choose the
+  directory, the file system view or the environment. The hook refuses git or
+  an allow-listed command behind any of these, also inside a command string
+  such as `sh -c '...'`.
 - **Push and local ref.** The corpus also holds `git push` deletions
   (`--delete`, `-d`, a `:branch` refspec, `--prune`) and `git branch -D`, `-f`
   and `-M`. The allow list here reaches neither command: `git push` is `ask`, its

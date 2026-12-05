@@ -1076,6 +1076,7 @@ xargs_value=0          # the next word is the value of an xargs option
 xargs_cmd=0            # this word is the command xargs runs
 wrapper_name=''
 in_backtick=0
+array_values=0 # inside `NAME=(`, no word but a quoted substitution seen yet
 name_stack=() # the outer command's state, while a `$(...)` is being read
 
 # Whether a word in the name position is spelled literally: no `$`, no
@@ -1122,6 +1123,14 @@ xargs_word_kind() {
 for ((idx = 0; idx < ${#words[@]}; idx++)); do
   case "${kinds[idx]}" in
   sep)
+    # `NAME=(` with nothing between opens an array assignment. Any other
+    # separator, a newline included, ends the reading of its values.
+    array_values=0
+    if [[ "${words[idx]}" == '(' ]] && ((idx && ${name_assignments[idx - 1]:-0})) &&
+      [[ "${raw_words[idx - 1]}" == *= ]] &&
+      ((offsets[idx] == offsets[idx - 1] + ${#raw_words[idx - 1]})); then
+      array_values=1
+    fi
     # A `$(...)` substitution is a nested command: its own words are held
     # to the rule, and the command around it resumes where it left off, so
     # `>$(printf x) git diff HEAD` still finds its name at `git` and
@@ -1165,6 +1174,18 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   ((command_word_pending)) || continue
   raw_word="${raw_words[idx]}"
   word="${words[idx]}"
+  # A double-quoted substitution among an array's values (`x=("$(git log
+  # -1)")`) is a value, not the name of a command. The command inside it is
+  # read on its own (see `quoted_substitution`). Only such words are passed
+  # over, from the `(` on: the first word of any other shape is held to the
+  # name test, and so is every word after it.
+  if ((array_values)); then
+    # shellcheck disable=SC2016 # the literal `"$(` and backtick are matched
+    case "${raw_word}" in
+    '"$('*')"' | '"`'*'`"') continue ;;
+    *) array_values=0 ;;
+    esac
+  fi
   # xargs's own options, read before the assignment and keyword tests
   # because none of them is either, and held to the literal test like any
   # word here. The first word after them is the command xargs runs; once
@@ -2779,7 +2800,7 @@ MAX_READINGS=16
 MAX_READING_DEPTH=3
 
 # shellcheck disable=SC2016 # the backticks quote command spellings for the reader
-DIR_WRAPPER_MSG='blocked: a program here starts the command it runs in another directory -- env -C DIR (or --chdir), unshare -w DIR (--wd) or -R DIR (--root), find -execdir and -okdir, which run in the directory of each match, or systemd-run, which starts a unit in the home folder or the directory it is given, with an environment of its own -- and behind it stands git or an allow-listed command, directly or in a command string it hands to a shell. Every operand check here resolves paths against the checkout, so `env -C /tmp sh -c '"'"'git diff -- x .env'"'"'`, `unshare -w /tmp git diff -- x .env` and `find /tmp -maxdepth 0 -execdir git diff -- x .env \;` passed as in-tree operands, then git ran outside any repository, fell back to --no-index on its own and printed the file. It is the wrapper'"'"'s spelling of `cd DIR &&` and of `git -C DIR`, and it is refused wherever DIR points. Run the command from the checkout and name the paths.'
+DIR_WRAPPER_MSG='blocked: a program here starts the command it runs in another directory -- env -C DIR (or --chdir), unshare -w DIR (--wd) or -R DIR (--root), find -execdir and -okdir, which run in the directory of each match, systemd-run, which starts a unit in the home folder or the directory it is given, with an environment of its own, or bwrap, nsenter and flatpak-spawn, which pick the folder, file system view or environment of what they run -- and behind it stands git or an allow-listed command, directly or in a command string it hands to a shell. Every operand check here resolves paths against the checkout, so `env -C /tmp sh -c '"'"'git diff -- x .env'"'"'`, `unshare -w /tmp git diff -- x .env` and `find /tmp -maxdepth 0 -execdir git diff -- x .env \;` passed as in-tree operands, then git ran outside any repository, fell back to --no-index on its own and printed the file. It is the wrapper'"'"'s spelling of `cd DIR &&` and of `git -C DIR`, and it is refused wherever DIR points. Run the command from the checkout and name the paths.'
 
 # shellcheck disable=SC2016 # the backticks quote command spellings for the reader
 READINGS_MSG="blocked: this command puts more than ${MAX_READINGS} commands that this gate checks behind programs it neither checks nor steps over, or nests the command strings that carry them more than ${MAX_READING_DEPTH} deep (\`sh -c \"sh -c '...'\"\`), and each one has to be read on its own before the whole can run. Split the command into shorter ones, or run the checked commands on their own."
@@ -3119,8 +3140,8 @@ string_context() {
 }
 
 # A word of the command that starts what it runs in another directory: env's
-# -C (`chdir_words`), unshare's -w/--wd or -R/--root, and find's -execdir or
-# -okdir. `env -C /tmp git diff ...` is refused where env's command is git
+# -C (`chdir_words`), unshare's -w/--wd or -R/--root, find's -execdir or
+# -okdir, and systemd-run, bwrap, nsenter and flatpak-spawn themselves. `env -C /tmp git diff ...` is refused where env's command is git
 # (see `ENV_CHDIR_MSG`), but behind it a shell (`env -C /tmp sh -c 'git diff
 # -- x .env'`), or behind unshare or find, git was read on its own as though it
 # ran here, and passed while it ran in /tmp, outside any repository, and
@@ -3132,8 +3153,14 @@ note_dir_move() {
   ((${chdir_words[$2]:-0})) && moves_dir=1
   # systemd-run starts its command as a unit of the service manager, in the
   # home folder or wherever --working-directory or -p says, with an
-  # environment of its own.
-  [[ "${word##*/}" == systemd-run ]] && moves_dir=1
+  # environment of its own. bwrap (--chdir), nsenter (--wd, -w) and
+  # flatpak-spawn (--directory, --env) pick the folder, the file system view
+  # or the environment of what they run the same way, so each is refused in
+  # front of a checked command whatever options it is given.
+  case "${word##*/}" in
+  systemd-run | bwrap | nsenter | flatpak-spawn) moves_dir=1 ;;
+  *) ;;
+  esac
   [[ "${word##*/}" == unshare ]] && cmd_unshare=1
   if ((cmd_unshare)) && [[ "${word}" =~ ^-[^-]*[wR] || "${word}" == --w* || "${word}" == --r* ]]; then
     moves_dir=1
