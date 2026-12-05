@@ -581,7 +581,8 @@ open_heredocs() {
 quoted_bodies=()  # the bodies to read
 quoted_unended=() # the text after each one with no end found
 quoted_end=-1     # index of the character that closes the one being passed
-quoted_resync=0   # 1 until the split is checked to be in quotes again there
+quoted_resync=0   # 1 until the state of the split is checked there
+quoted_extglob=0  # extglob_depth where that substitution opened
 
 # The index of the `)` that closes a `(` whose contents start at $1, in
 # `match_end`. Quotes, `${...}`, backticks, comments and here-documents are
@@ -794,16 +795,19 @@ for ((i = 0; i < ${#command_string}; i++)); do
   fi
   # The split reads the quotes inside a quoted substitution as if they were
   # outside it, so `"$(echo '"')"` left it in the wrong state, with every
-  # later command hidden in a quote bash never opened. When it is not back in
-  # double quotes where the substitution ends, the rest is read again from
-  # there as quoted text.
+  # later command hidden in a quote bash never opened. A `@(` read that way
+  # leaves an extended glob open instead, and later commands become letters of
+  # one word. When the split is not back in double quotes at the same glob
+  # depth where the substitution ends, the rest is read again from there as
+  # quoted text.
   if ((quoted_resync && i >= quoted_end)); then
     quoted_resync=0
-    [[ "${raw_quote}" == '"' ]] ||
+    [[ "${raw_quote}" == '"' ]] && ((extglob_depth == quoted_extglob)) ||
       quoted_bodies+=("echo \"${command_string:quoted_end+1}")
   fi
   if [[ "${raw_quote}" == '"' ]] && ((i > quoted_end)) &&
     [[ "${ch}" == '`' || "${ch}${next}" == '$(' ]]; then
+    quoted_extglob=${extglob_depth}
     quoted_substitution "${i}"
   fi
   if [[ -n "${raw_quote}" ]]; then

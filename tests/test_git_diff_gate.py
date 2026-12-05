@@ -311,12 +311,17 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             'echo "$({git,log} --output=x -1)"',
             'echo "`git diff /dev/null ./.env`"',
             """echo "$(echo '"')"; git log --output=x -1""",
+            """echo "$(echo '" @( "')"; git log --output=x -1""",
+            """echo "$(echo '" @( "')"; git diff /dev/null ./.env""",
+            """echo "$(echo '" x@( "')"\ngit log --output=x -1""",
+            """echo "`echo '" @( "'`"; git log --output=x -1""",
         ):
             with self.subTest(command=command):
                 self.assertEqual(self.run_gate(command).returncode, 2, command)
         for command in (
             'echo "$(git --no-pager log -1)"',
             'echo "$(date) $((2 * 3))"',
+            """echo "$(echo '" @( "')"; git log -1""",
             """echo '$(git log --output=x -1)'""",
             'echo "\\$(git log --output=x -1)"',
             """gh pr create --body "$(cat <<'EOF'\nit's done :)\nEOF\n)\"""",
