@@ -116,6 +116,22 @@ class ChooseBaseImageTagTests(unittest.TestCase):
         self.assertIn("latest-20260324", checked)
         self.assertIn("43-43.20260324", checked)
 
+    def test_prefixed_label_without_a_build_number_adds_no_normalized_candidates(self) -> None:
+        # "latest-43.20260324" has no ".N" build number, so stripping it changes
+        # nothing and the normalized variants would only repeat the same tags.
+        tag, checked = choose_base_image_tag(
+            source_tag="latest",
+            version_label="latest-43.20260324",
+            fedora_version="43",
+            expected_digest="sha256:match",
+            digest_lookup=lambda t: "sha256:match" if t == "43-43.20260324" else "sha256:other",
+        )
+        self.assertEqual(tag, "43-43.20260324")
+        self.assertEqual(
+            checked,
+            ["latest-43.20260324", "latest-20260324", "43-20260324", "43-43.20260324"],
+        )
+
     def test_rejects_unexpected_version_label(self) -> None:
         with self.assertRaises(CiToolError):
             choose_base_image_tag(
@@ -927,6 +943,31 @@ class ResolveBuildInputsRegistryGuardTests(unittest.TestCase):
 
         self.assertEqual(resolution.inputs.zfs_version, "2.5.1")
         self.assertEqual(resolution.inputs.zfs_minor_version, "2.5")
+
+    def test_a_locked_zfs_version_that_is_not_an_exact_release_keeps_the_locked_line(
+        self,
+    ) -> None:
+        # "2.5" names no X.Y.Z release, so it says nothing about a line and the
+        # lock's own zfs_minor_version is left as it is rather than rewritten.
+        lock_payload = {
+            "version": 1,
+            "base_image": self.BASE_REF,
+            "build_container": self.BUILD_REF,
+            "zfs_minor_version": "2.4",
+            "zfs_version": "2.5",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            lock_path = Path(temp_dir) / "inputs.lock.json"
+            lock_path.write_text(json.dumps(lock_payload), encoding="utf-8")
+            resolution, latest_zfs = self._resolve(
+                base_inspect=self._base_inspect(),
+                build_inspect=self._build_inspect(),
+                env={"USE_INPUT_LOCK": "true", "LOCK_FILE": str(lock_path)},
+            )
+
+        self.assertEqual(resolution.inputs.zfs_version, "2.5")
+        self.assertEqual(resolution.inputs.zfs_minor_version, "2.4")
+        latest_zfs.assert_not_called()
 
     def test_zfs_version_locked_defaults_to_false_and_is_written_as_a_bool_string(self) -> None:
         def build(**extra: bool) -> ResolvedBuildInputs:

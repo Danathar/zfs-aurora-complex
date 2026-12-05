@@ -104,6 +104,27 @@ class AkmodsConfigureZfsTargetTests(unittest.TestCase):
             self.assertIn("org: danathar", stdout.getvalue())
             self.assertIn("name: zfs-aurora-complex-akmods", stdout.getvalue())
 
+    def test_an_empty_final_block_prints_nothing(self) -> None:
+        # yq prints nothing when the target node is absent after the edit. The
+        # log line is then skipped rather than printing a blank block.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            images_yaml = Path(temp_dir) / "images.yaml"
+            images_yaml.write_text("images: {}\n", encoding="utf-8")
+            with (
+                patch.object(script, "IMAGES_YAML", images_yaml),
+                patch.dict(os.environ, _env(), clear=True),
+                patch(
+                    "ci_tools.akmods_configure_zfs_target.run_cmd",
+                    return_value="  \n",
+                ) as run_cmd,
+            ):
+                stdout = io.StringIO()
+                with redirect_stdout(stdout):
+                    script.main()
+
+            self.assertEqual(run_cmd.call_count, 2)
+            self.assertEqual(stdout.getvalue(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

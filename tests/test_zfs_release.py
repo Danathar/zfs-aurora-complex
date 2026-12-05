@@ -411,6 +411,16 @@ class SelectZfsVersionTests(unittest.TestCase):
         self.assertEqual(selected, "2.4.4")
         self.assertEqual(read, ["2.4.4", "2.5.2", "2.6.1"])
 
+    def test_a_newer_lines_newest_patch_wins_when_listed_newest_first(self) -> None:
+        # GitHub lists releases newest first, so 2.5.1 arrives after 2.5.2 and
+        # must not replace it as the line's newest patch.
+        releases = [_release("zfs-2.5.2"), _release("zfs-2.5.1"), _release("zfs-2.4.4")]
+        selected, read = self.select(
+            releases, {"2.4.4": _meta("4.18", "7.2"), "2.5.2": _meta("4.18", "7.3")}
+        )
+        self.assertEqual(selected, "2.5.2")
+        self.assertEqual(read, ["2.4.4", "2.5.2"])
+
     def test_newer_lines_are_tried_oldest_first(self) -> None:
         releases = [_release("zfs-2.6.1"), _release("zfs-2.4.4"), _release("zfs-2.5.1")]
         selected, read = self.select(

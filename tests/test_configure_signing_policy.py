@@ -69,6 +69,40 @@ class ConfigureSigningPolicyTests(unittest.TestCase):
             self.assertIn("ghcr.io/example/zfs-aurora-complex", registry_text)
             self.assertIn("use-sigstore-attachments: true", registry_text)
 
+    def test_main_writes_the_policy_when_the_key_is_not_there_yet(self) -> None:
+        # The policy names the key path whether or not the key has been copied
+        # in yet. A missing key must not stop the policy being written, and the
+        # helper must not create an empty file in its place.
+        module = load_module()
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            policy_file = temp_root / "policy.json"
+            registries_dir = temp_root / "registries.d"
+            key_path = temp_root / "keys" / "zfs-aurora-complex.pub"
+
+            with patch.dict(
+                os.environ,
+                {
+                    "IMAGE_REPO": "ghcr.io/example/zfs-aurora-complex",
+                    "SIGNING_KEY_FILENAME": "zfs-aurora-complex.pub",
+                    "POLICY_FILE": str(policy_file),
+                    "REGISTRIES_DIR": str(registries_dir),
+                    "KEY_PATH": str(key_path),
+                },
+                clear=False,
+            ):
+                module.main()
+
+            self.assertFalse(key_path.exists())
+            self.assertTrue(key_path.parent.is_dir())
+            policy_data = json.loads(policy_file.read_text(encoding="utf-8"))
+            self.assertEqual(
+                policy_data["transports"]["docker"]["ghcr.io/example/zfs-aurora-complex"][0]["keyPath"],
+                str(key_path),
+            )
+            self.assertEqual(policy_file.stat().st_mode & 0o777, 0o644)
+
     def test_main_merges_into_existing_policy_and_keeps_other_rules(self) -> None:
         # Inside the image the base layer already ships policy.json, so the
         # merge path is the one a booted machine gets. A rule for another
