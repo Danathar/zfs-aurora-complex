@@ -1097,6 +1097,7 @@ xargs_cmd=0            # this word is the command xargs runs
 wrapper_name=''
 in_backtick=0
 array_values=0 # inside `NAME=(`, no word but a quoted substitution seen yet
+time_options=0 # the word before was `time` or its -p, so -p or -- is its own
 name_stack=() # the outer command's state, while a `$(...)` is being read
 
 # Whether a word in the name position is spelled literally: no `$`, no
@@ -1298,6 +1299,19 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     # over-refuse a command line bash would already have failed to run.
     name_assignments[idx]=1
     continue
+  fi
+  # `time -p for ...` and `coproc NAME for ...` are still followed by the
+  # keyword: neither the option nor NAME is a command's name.
+  if ((time_options)) && [[ "${word}" == -p || "${word}" == -- ]]; then
+    continue
+  fi
+  time_options=0
+  [[ "${word}" == time ]] && time_options=1
+  if ((idx)) && [[ "${raw_words[idx - 1]}" == coproc ]]; then
+    case "${raw_words[idx + 1]-}" in
+    '{' | if | while | until | for | select | case | '[[') continue ;;
+    *) ;;
+    esac
   fi
   case "${word}" in
   '{' | '}' | '!' | if | then | else | elif | fi | do | done | while | until | time | coproc)
@@ -3301,8 +3315,33 @@ string_context() {
   done
   for ((k = cmd_first; k < ${#words[@]}; k++)); do
     [[ "${kinds[k]}" == sep ]] && break
-    [[ "${kinds[k]}" == target ]] && string_suffix+=" ${redirects[k]}${raw_words[k]}"
+    [[ "${kinds[k]}" == target && "${redirects[k]}" != *'<<<' ]] &&
+      string_suffix+=" ${redirects[k]}${raw_words[k]}"
   done
+}
+
+# The text of a here-string (entry $1), which a shell named by the command
+# reads as its script: `bash <<<'git diff /dev/null ./.env'`. Read like a
+# `-c` string, and refused with a directory change that runs before it, one
+# in the same loop or function included.
+read_here_string() {
+  # A word that is one quoted substitution is read with the quoted bodies.
+  # shellcheck disable=SC2016 # the literal `"$(` and backtick are matched
+  case "${raw_words[$1]}" in
+  '"$('*')"' | '"`'*'`"') return 0 ;;
+  *) ;;
+  esac
+  unquote_word "${raw_words[$1]}"
+  local text="${unquoted//$'\\\n'/}"
+  text_names_a_checked_command "${text}" || return 0
+  if [[ -n "${left_dir}" ]]; then
+    ((loop_at >= 0 && offsets[$1] > loop_at)) && loop_gate_seen=1
+    refuse_loop_chdir
+    ((offsets[$1] > left_at)) &&
+      refuse "blocked: \`${left_dir}\` may move the shell out of this checkout before this command runs. ${CHDIR_MSG#blocked: }"
+  fi
+  string_context
+  read_on_its_own "${program}" "${string_prefix}${text} ${string_suffix}"
 }
 
 # A word of the command that starts what it runs in another directory: env's
@@ -3366,6 +3405,8 @@ moves_dir=0       # a word of it starts what it runs in another directory
 cmd_unshare=0     # a word of it is unshare, whose -w and -R move what it runs
 cmd_env=0         # an env stands behind its program, so its -C is read there
 command_stack=()  # the outer command's state, while a nested one is read
+here_strings=()   # here-strings written before the program's name
+cmd_trap=0        # a word of it is trap, whose action runs later
 for ((idx = 0; idx < ${#words[@]}; idx++)); do
   if [[ "${kinds[idx]}" == sep ]]; then
     if [[ "${roles[idx]}" == open ]]; then
@@ -3382,10 +3423,20 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     moves_dir=0
     cmd_unshare=0
     cmd_env=0
+    cmd_trap=0
+    [[ "${roles[idx]}" == end ]] && here_strings=()
     continue
+  fi
+  if [[ "${kinds[idx]}" == target && "${redirects[idx]}" == *'<<<' ]]; then
+    if ((program_idx < 0)); then
+      here_strings+=("${idx}")
+    elif ((!skip_command)); then
+      read_here_string "${idx}"
+    fi
   fi
   [[ "${kinds[idx]}" == word ]] || continue
   note_dir_move "${words[idx]}" "${idx}"
+  [[ "${words[idx]}" == trap ]] && cmd_trap=1
   if ((program_idx < 0)); then
     ((${command_names[idx]:-0})) || continue
     program_idx=${idx}
@@ -3401,6 +3452,12 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
       read_on_its_own "${program}" "${command_string:cmd_start:offsets[idx]-cmd_start}${program##*/}${command_string:offsets[idx]+${#raw}:end_offset-offsets[idx]-${#raw}}"
       skip_command=1
     fi
+    if ((!skip_command)); then
+      for k in "${here_strings[@]+"${here_strings[@]}"}"; do
+        read_here_string "${k}"
+      done
+    fi
+    here_strings=()
     continue
   fi
   ((skip_command)) && continue
@@ -3412,6 +3469,11 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   text_mentions_a_checked_name "${unquoted}" || text_mentions_a_checked_name "${unquoted//$'\\\n'/}" || [[ "${unquoted}" == *"\$'"* || "${unquoted}" == *'$"'* ]] || continue
   word_strings "${raw_words[idx]}"
   string_context
+  # A trap's action runs when its signal or EXIT arrives, which may be after
+  # a directory change written later: `trap 'git diff -- x h' EXIT; cd ~`.
+  if ((cmd_trap)) && [[ -n "${left_dir}" ]] && text_names_a_checked_command "${unquoted}"; then
+    refuse "blocked: \`${left_dir}\` may move the shell out of this checkout before this trap action runs. ${CHDIR_MSG#blocked: }"
+  fi
   for text in "${strings[@]+"${strings[@]}"}"; do
     [[ -n "${text}" ]] && text_names_a_checked_command "${text}" &&
       read_on_its_own "${program}" "${string_prefix}${text}${string_suffix}"

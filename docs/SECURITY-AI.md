@@ -408,6 +408,13 @@ write a file, or run a program, that a prefix rule cannot see.
   A function body runs where it is called, so a function definition is read
   the same way. A quoted substitution that names git or an allow-listed command
   counts wherever it stands, in an argument, an assignment or a redirection.
+  A `time -p` or a `coproc` name before a loop keyword does not hide it. A
+  `trap` action that names git or an allow-listed command is refused when the
+  string holds a `cd` that may leave the checkout, wherever either stands. A
+  here-string handed to a program the hook does not check
+  (`bash <<<'git diff ...'`) is read like a `-c` command string. A here-string
+  on a group (`{ bash; } <<<'...'`) is not read, and neither is a `cd` inside
+  a `trap` action.
 - **Comment.** Bash drops a comment through the end of its line, so an
   apostrophe, a double quote or a backslash in it opens nothing. The hook does
   not drop the line. After a `#` that begins a word it reads the rest of the
