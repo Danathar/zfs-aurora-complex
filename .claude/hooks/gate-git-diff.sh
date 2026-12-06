@@ -1648,10 +1648,13 @@ cd_may_leave() {
 # command of its own, so git stands in no name position there, yet it runs in
 # whatever directory the command was moved to. A literal word `git` is one
 # with no letter, digit, `_`, `.` or `-` on either side, so `.git` and
-# `git-dir` are not. Reading every word can only refuse more.
+# `git-dir` are not. A prefix is matched with each run of whitespace read as one
+# space, so a command string spaced out inside a word is still named. Reading
+# every word can only refuse more.
 git_name_re='(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.-]|$)'
 joined_names_gated() {
-  local joined="$1" prefix
+  local joined="${1//[$'\t\n']/ }" prefix
+  while [[ "${joined}" == *'  '* ]]; do joined="${joined//  / }"; done
   [[ "${joined}" =~ ${git_name_re} ]] && return 0
   for prefix in "${GATED_PREFIXES[@]}"; do
     [[ "${joined}" == *"${prefix}"* ]] && return 0
@@ -1691,10 +1694,12 @@ PLAIN_GIT_READ_RE='git[[:space:]](status|diff|log|show)([[:space:]]|$)'
 # .config/gh/hosts.yml; do cd t; ln -s ~ t; done` fails the first cd, makes the
 # link, follows it on the second, and runs the git read from the home folder on
 # the third (#452). The refusal for a command written after the cd is the one
-# in check_gated_command; this one is for a command written before it.
+# in check_gated_command; this one is for a command written before it. A
+# function body runs where it is called, so a definition is read like a loop:
+# `f(){ git diff -- x .config/gh/hosts.yml; }; cd ~; f`.
 refuse_loop_chdir() {
   ((loop_gate_seen)) || return 0
-  refuse "blocked: \`${left_dir}\` in or after a loop may move the shell out of this checkout before git or an allow-listed command in that loop runs again on a later pass. ${CHDIR_MSG#blocked: }"
+  refuse "blocked: \`${left_dir}\` in or after a loop or function definition may move the shell out of this checkout before git or an allow-listed command in it runs again. ${CHDIR_MSG#blocked: }"
 }
 
 # The command that just ended. Only two facts about it are kept -- whether its
@@ -1745,6 +1750,7 @@ check_gated_command() {
   fi
   if ((cmd_cd)) && [[ -z "${left_dir}" ]] && cd_may_leave; then
     left_dir="${cmd_cd_name}${cd_args[@]+" ${cd_args[*]}"}"
+    left_at="${offsets[idx]:-${#command_string}}"
     refuse_loop_chdir
   fi
   # A command other than a directory change or a plain git status, diff, log
@@ -1766,8 +1772,8 @@ check_gated_command() {
   # `env --chdir /tmp -i git log -p` still names the emptied environment it
   # carries as well.
   ((cmd_env_chdir && (cmd_gated || cmd_git))) && saw_env_chdir=1
-  # Git or an allow-listed command after a loop keyword: a directory change
-  # later in the same loop runs before its next pass.
+  # Git or an allow-listed command after a loop keyword or function definition:
+  # a later directory change runs before its next pass or call.
   ((loop_open && (cmd_gated || cmd_git || cmd_names_gated))) && loop_gate_seen=1
   return 0
 }
@@ -1886,8 +1892,10 @@ cd_raws=()     # the same operands as typed
 left_dir=''    # the first directory change that may leave the checkout, as typed
 ran_other=0    # a command other than a cd or a plain git read has ended (see cd_may_leave)
 ran_other_at=-1 # the offset in the string where the first of them ended
-loop_open=0       # a loop keyword (for, select, while, until) has been seen
-loop_gate_seen=0  # git or an allow-listed command ran after one
+left_at=-1        # the offset in the string where left_dir was read
+loop_open=0       # a loop keyword or a function definition has been seen
+loop_at=-1        # the offset of the first one
+loop_gate_seen=0  # git or an allow-listed command stands after it
 cmd_env_chdir=0 # an env -C / --chdir option before the name moves the command
 cmd_joined=''   # every word of this command, space-joined, wherever the name is
 cmd_names_gated=0 # those words name git or a gated prefix anywhere
@@ -1932,6 +1940,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
       # path: it may leave, and the arrays below belong to the inner command.
       if ((cmd_cd)) && [[ -z "${left_dir}" ]]; then
         left_dir="${cmd_cd_name}${cd_args[@]+" ${cd_args[*]}"} \$(...)"
+        left_at=${offsets[idx]}
         refuse_loop_chdir
       fi
       cmd_cd=0
@@ -1957,10 +1966,6 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     ;;
   target)
     redirection_writes_a_path "${redirects[idx]}" "${words[idx]}" && cmd_writes=1
-    # A quoted substitution in a redirection word (`<<<"$(git diff ...)"`)
-    # runs git too, and the word never reaches cmd_joined either.
-    ((loop_open)) && joined_names_gated "${raw_words[idx]}" &&
-      loop_gate_seen=1
     continue
     ;;
   *) ;;
@@ -1976,9 +1981,6 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   # direction `readonly`/bare `declare` already take.
   if ((${name_assignments[idx]:-0})); then
     cmd_assign=1
-    # A quoted substitution assigned in a loop (`while x="$(git diff ...)"`)
-    # runs git too; the assignment word never reaches cmd_joined.
-    ((loop_open)) && joined_names_gated "${raw_words[idx]}" && loop_gate_seen=1
     ((allexport)) && ((export_idx < 0)) && export_idx=${idx}
     continue
   fi
@@ -1993,21 +1995,29 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   # read in cd_may_leave never saw it (#450). Every cd after the keyword is
   # read as running after another command, as is every quoted substitution
   # after it (`ran_other_at`).
-  if ((cmd_named == 0)); then
-    case "${raw_words[idx]}" in
-    # A `for` or `select` body runs again for each word of its list, so a cd
-    # in it follows what an earlier pass of the body made (#452).
-    while | until | for | select)
-      ran_other=1
-      ((ran_other_at < 0)) && ran_other_at=${offsets[idx]}
-      # Never cleared at a `done`: a word `done` is not always the one that
-      # closes the loop (`x=1 done`, `>/dev/null done`, a `done)` pattern, a
-      # comment, a here-document line), so the flag stays set to the end.
-      loop_open=1
-      ;;
-    *) ;;
-    esac
+  #
+  # A word followed by `()` names a function (`a=()` is an empty array).
+  keyword=''
+  ((cmd_named)) || keyword="${raw_words[idx]}"
+  if [[ "${kinds[idx + 1]-} ${words[idx + 1]-}" == 'sep (' &&
+    "${kinds[idx + 2]-} ${words[idx + 2]-}" == 'sep )' && "${raw_words[idx]}" != *= ]]; then
+    keyword=function
   fi
+  case "${keyword}" in
+  # A `for` or `select` body runs again for each word of its list, so a cd
+  # in it follows what an earlier pass of the body made (#452).
+  # A function body runs where it is called, after whatever stands between.
+  while | until | for | select | function)
+    ran_other=1
+    ((ran_other_at < 0)) && ran_other_at=${offsets[idx]}
+    # Never cleared at a `done`: a word `done` is not always the one that
+    # closes the loop (`x=1 done`, `>/dev/null done`, a `done)` pattern, a
+    # comment, a here-document line), so the flag stays set to the end.
+    loop_open=1
+    ((loop_at < 0)) && loop_at=${offsets[idx]}
+    ;;
+  *) ;;
+  esac
   cmd_joined+=" ${words[idx]}"
   # An env option that moves the command to another directory, before the
   # name git or a gated prefix (see `chdir_words` above).
@@ -3457,6 +3467,15 @@ for ((body_idx = 0; body_idx < ${#quoted_bodies[@]}; body_idx++)); do
   text_names_a_checked_command "${text}" ||
     text_names_a_checked_command "${text//[\{\},]/}" ||
     text_names_a_checked_command "${text//[\{\},]/ }" || continue
+  # This body runs git or an allow-listed command, however it is spelled and
+  # whatever word holds it (an argument, an assignment, a redirection). The
+  # reading below does not see a directory change outside the body.
+  if [[ -n "${left_dir}" ]]; then
+    ((loop_at >= 0 && quoted_starts[body_idx] > loop_at)) && loop_gate_seen=1
+    refuse_loop_chdir
+    ((quoted_starts[body_idx] > left_at)) &&
+      refuse "blocked: \`${left_dir}\` may move the shell out of this checkout before this command runs. ${CHDIR_MSG#blocked: }"
+  fi
   readings=$((readings + 1))
   ((readings > MAX_READINGS || reading_depth >= MAX_READING_DEPTH)) && refuse "${READINGS_MSG}"
   reason="$(gate_reading "${text}" "${body_ran}")" ||

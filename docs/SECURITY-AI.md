@@ -405,6 +405,9 @@ write a file, or run a program, that a prefix rule cannot see.
   command stands earlier in the same loop, where a later pass runs it from
   the new directory. A `done` word does not end that reading, because it may
   not be the one that closes the loop, so a later `cd` is refused too.
+  A function body runs where it is called, so a function definition is read
+  the same way. A quoted substitution that names git or an allow-listed command
+  counts wherever it stands, in an argument, an assignment or a redirection.
 - **Comment.** Bash drops a comment through the end of its line, so an
   apostrophe, a double quote or a backslash in it opens nothing. The hook does
   not drop the line. After a `#` that begins a word it reads the rest of the
