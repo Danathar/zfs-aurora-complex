@@ -502,7 +502,10 @@ def lowerable_ceilings(
     missing: dict[str, list[int]] | dict[str, list[str]],
 ) -> list[str]:
     """
-    Report modules whose missing-statement count is below their ceiling.
+    Report modules whose missing count is below their ceiling.
+
+    Serves both ceiling sections: missing statements against `ceilings`, and
+    missing branch outcomes against `branch_ceilings`.
 
     Mirrors `raisable` for floors and is report-only for the same reason: it
     never fails the gate. Without it, room left by a new test is silently
