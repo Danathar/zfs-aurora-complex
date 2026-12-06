@@ -583,6 +583,12 @@ jobs:
       # Promotion copies the already-tested candidate image digest to `latest`
       # and records audit tags. The candidate signature carries over because
       # both tags resolve to the same digest.
+      #
+      # CANDIDATE_DIGEST is the digest sign-candidate-image signed in this run.
+      # The candidate tag has no run id, so another run of the same commit can
+      # move it; promotion refuses when the tag no longer resolves to this
+      # digest, so re-running an older run's promotion cannot publish another
+      # run's image.
       - name: Promote candidate image to latest and audit tags
         shell: bash
         env:
@@ -590,5 +596,6 @@ jobs:
           REGISTRY_TOKEN: ${{ github.token }}
           FEDORA_VERSION: ${{ needs.build-zfs-akmods.outputs.fedora_version }}
           IMAGE_NAME: ${{ steps.defaults.outputs.image_name }}
+          CANDIDATE_DIGEST: ${{ needs.build-candidate-image.outputs.digest }}
         run: |
           python3 -m ci_tools.cli promote-stable

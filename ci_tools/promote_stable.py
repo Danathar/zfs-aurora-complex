@@ -1,8 +1,9 @@
 """
 Script: ci_tools/promote_stable.py
 What: Promotes the tested candidate tag to stable tags in the same image repository.
-Doing: Refuses when a newer run already promoted, or when the candidate runs an older OpenZFS
-line than `latest`, then copies the candidate digest to one immutable audit tag, then to `latest`.
+Doing: Refuses when the candidate tag no longer holds the digest this run signed, when a newer
+run already promoted, or when the candidate runs an older OpenZFS line than `latest`, then
+copies the candidate digest to one immutable audit tag, then to `latest`.
 Why: Candidate-first promotion keeps broken builds from advancing the normal user-facing tag.
 Goal: Update stable tags without rebuilding the image a second time.
 """
@@ -72,9 +73,12 @@ def refuse_older_than_published(*, run_number: str, tags: list[str]) -> None:
     `latest` back to an older image, and an older image may be unable to
     import pools whose features a newer one enabled (`docs/SECURITY-AI.md`).
 
-    An equal run number is allowed: that is a re-run of the same build, which
-    resolves the same candidate. A deliberate rollback is a new dispatch,
-    which gets a new, higher run number.
+    An equal run number is allowed: that is a re-run of the same build. Such a
+    re-run does not necessarily find the same image under the candidate tag:
+    the tag carries no run id, so a later run of the same commit that did not
+    promote can have moved it. `refuse_moved_candidate_tag` refuses that case.
+    A deliberate rollback is a new dispatch, which gets a new, higher run
+    number.
 
     `GITHUB_RUN_NUMBER` counts per workflow. If promotion ever moves to a
     workflow whose count is lower than the existing `stable-*` tags, this check
@@ -89,6 +93,33 @@ def refuse_older_than_published(*, run_number: str, tags: list[str]) -> None:
             f"Refusing to promote run {run_number}: run {max(published)} has already "
             "promoted a newer image to latest. Re-running an older build's promotion "
             "would move latest backwards. To roll back on purpose, start a new run."
+        )
+
+
+def refuse_moved_candidate_tag(
+    *, candidate_tag: str, resolved_digest: str, signed_digest: str
+) -> None:
+    """
+    Refuse to promote when the candidate tag no longer holds this run's image.
+
+    The candidate tag is `candidate-<sha7>-<fedora>`, with no run id, so every
+    run of one commit and Fedora version moves the same tag. When run N's
+    promotion fails and run N+1 of the same commit signs a new image under that
+    tag without promoting it (for example a dispatch with
+    `promote_to_stable=false`), re-running run N's failed promotion would
+    otherwise resolve the tag to run N+1's image and publish it. The image
+    is validly signed and the run-number check allows an equal run, so nothing
+    else stops it.
+
+    `signed_digest` is the digest `sign-candidate-image` signed in this run;
+    "Re-run failed jobs" keeps the outputs of jobs that already succeeded, so a
+    re-run still carries the original run's digest.
+    """
+    if resolved_digest != signed_digest:
+        raise CiToolError(
+            f"Refusing to promote: {candidate_tag} resolves to {resolved_digest}, but this "
+            f"run signed {signed_digest}. Another run of the same commit has moved the "
+            "candidate tag since. To promote this commit, start a new run."
         )
 
 
@@ -214,6 +245,7 @@ def main() -> None:
     image_name = require_env("IMAGE_NAME")
     run_number = require_env("GITHUB_RUN_NUMBER")
     github_sha = require_env("GITHUB_SHA")
+    signed_digest = require_env("CANDIDATE_DIGEST")
     sha_short = github_sha[:7]
 
     # Candidate tags are built and pushed earlier in the workflow under the same
@@ -221,6 +253,12 @@ def main() -> None:
     candidate_tag = build_candidate_tag(github_sha=github_sha, fedora_version=fedora_version)
     candidate_by_tag = f"docker://ghcr.io/{image_org}/{image_name}:{candidate_tag}"
     candidate_digest = skopeo_inspect_digest(candidate_by_tag, creds=creds)
+
+    # Fail closed before any tag moves: never promote an image this run did
+    # not sign, even when the candidate tag now points at one.
+    refuse_moved_candidate_tag(
+        candidate_tag=candidate_tag, resolved_digest=candidate_digest, signed_digest=signed_digest
+    )
     candidate_ref = f"docker://ghcr.io/{image_org}/{image_name}@{candidate_digest}"
 
     # Fail closed before any tag moves: never promote a digest we cannot prove
