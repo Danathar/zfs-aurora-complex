@@ -1152,6 +1152,18 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
       array_end=$((idx + 1))
       while ((array_end < ${#words[@]})); do
         if [[ "${kinds[array_end]}" == sep ]]; then
+          # A comment's text is read as a command of its own, so a `)` in it
+          # looks like the end of the list while bash ends the list at the
+          # real `)` on a later line and still exports the whole text to the
+          # command after it: `GIT_EXTERNAL_DIFF=(':)', a newline,
+          # `/abs/ev.sh`, a newline, `(:' #)`, a newline, `) git diff HEAD`
+          # runs ev.sh. The comment's start is a separator followed by a word
+          # that begins with `#`; the depth cannot be trusted past it, so
+          # refuse a list that holds one.
+          if ((array_end + 1 < ${#words[@]})) && [[ "${kinds[array_end + 1]}" != sep ]] &&
+            [[ "${raw_words[array_end + 1]}" == '#'* ]]; then
+            refuse "${GATED_ENV_MSG}"
+          fi
           # shellcheck disable=SC2016 # the literal `$(` and `$)` are separator names
           case "${words[array_end]}" in
           '(' | '$(') ((array_depth++)) ;;
