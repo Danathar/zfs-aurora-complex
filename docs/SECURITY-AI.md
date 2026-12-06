@@ -400,6 +400,10 @@ write a file, or run a program, that a prefix rule cannot see.
   the condition or the loop body moves the git that follows. A `while` or
   `until` loop runs its body before each later pass of its condition, so a
   `cd` in the condition is read as running after a link the body may have made.
+  A `for`, `select`, `while` or `until` body runs again too, so a `cd` that may
+  leave the checkout inside a loop is refused when git or an allow-listed
+  command stands earlier in the same loop, where a later pass runs it from
+  the new directory.
 - **Comment.** Bash drops a comment through the end of its line, so an
   apostrophe, a double quote or a backslash in it opens nothing. The hook does
   not drop the line. After a `#` that begins a word it reads the rest of the

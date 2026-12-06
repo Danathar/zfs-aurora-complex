@@ -1685,6 +1685,18 @@ prefix_could_match() {
 # match it, so the list is spelled once. Each puts its own anchor in front.
 PLAIN_GIT_READ_RE='git[[:space:]](status|diff|log|show)([[:space:]]|$)'
 
+# A directory change that may leave the checkout, inside a loop that already
+# ran git or an allow-listed command: the loop body runs again, so the earlier
+# command runs from the new directory on a later pass. `while git diff -- x
+# .config/gh/hosts.yml; do cd t; ln -s ~ t; done` fails the first cd, makes the
+# link, follows it on the second, and runs the git read from the home folder on
+# the third (#452). The refusal for a command written after the cd is the one
+# in check_gated_command; this one is for a command written before it.
+refuse_loop_chdir() {
+  ((loop_gate_seen)) || return 0
+  refuse "blocked: \`${left_dir}\` in a loop may move the shell out of this checkout before git or an allow-listed command earlier in the same loop runs again on a later pass. ${CHDIR_MSG#blocked: }"
+}
+
 # The command that just ended. Only two facts about it are kept -- whether its
 # leading words matched one of the prefixes above, and whether a redirection
 # in it opens a path -- because a redirection can be written before the name
@@ -1733,6 +1745,7 @@ check_gated_command() {
   fi
   if ((cmd_cd)) && [[ -z "${left_dir}" ]] && cd_may_leave; then
     left_dir="${cmd_cd_name}${cd_args[@]+" ${cd_args[*]}"}"
+    refuse_loop_chdir
   fi
   # A command other than a directory change or a plain git status, diff, log
   # or show may make, rename or replace a directory a later cd names, so the
@@ -1753,6 +1766,9 @@ check_gated_command() {
   # `env --chdir /tmp -i git log -p` still names the emptied environment it
   # carries as well.
   ((cmd_env_chdir && (cmd_gated || cmd_git))) && saw_env_chdir=1
+  # Git or an allow-listed command inside a loop that has not ended yet: a
+  # directory change later in the same loop runs before its next pass.
+  ((loop_depth > 0 && (cmd_gated || cmd_git || cmd_names_gated))) && loop_gate_seen=1
   return 0
 }
 
@@ -1870,6 +1886,8 @@ cd_raws=()     # the same operands as typed
 left_dir=''    # the first directory change that may leave the checkout, as typed
 ran_other=0    # a command other than a cd or a plain git read has ended (see cd_may_leave)
 ran_other_at=-1 # the offset in the string where the first of them ended
+loop_depth=0      # loops (for, select, while, until) opened and not yet closed by done
+loop_gate_seen=0  # git or an allow-listed command ran inside a loop still open
 cmd_env_chdir=0 # an env -C / --chdir option before the name moves the command
 cmd_joined=''   # every word of this command, space-joined, wherever the name is
 cmd_names_gated=0 # those words name git or a gated prefix anywhere
@@ -1914,6 +1932,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
       # path: it may leave, and the arrays below belong to the inner command.
       if ((cmd_cd)) && [[ -z "${left_dir}" ]]; then
         left_dir="${cmd_cd_name}${cd_args[@]+" ${cd_args[*]}"} \$(...)"
+        refuse_loop_chdir
       fi
       cmd_cd=0
       cmd_stack+=("${cmd_writes} ${cmd_cosign} ${cmd_skopeo} ${cmd_assign} ${cmd_named} ${cmd_gated} ${cmd_git} ${cmd_export} ${cmd_xargs} ${cmd_env_chdir} ${cmd_prefix}")
@@ -1969,9 +1988,16 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   # after it (`ran_other_at`).
   if ((cmd_named == 0)); then
     case "${raw_words[idx]}" in
-    while | until)
+    # A `for` or `select` body runs again for each word of its list, so a cd
+    # in it follows what an earlier pass of the body made (#452).
+    while | until | for | select)
       ran_other=1
       ((ran_other_at < 0)) && ran_other_at=${offsets[idx]}
+      ((loop_depth++))
+      ;;
+    done)
+      ((loop_depth > 0)) && ((loop_depth--))
+      ((loop_depth == 0)) && loop_gate_seen=0
       ;;
     *) ;;
     esac
