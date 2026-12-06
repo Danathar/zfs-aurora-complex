@@ -494,6 +494,11 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             'x=("$(git log --output=x -1)")',
             'x=("a" "$(git log --output=x -1)")',
             'x=("$(git log -1)" "`git log --output=x -1`")',
+            # With a command after the `)`, bash hands the array to it as an
+            # environment variable.
+            'x=("$(git log -1)") git diff',
+            """GIT_EXTERNAL_DIFF=("$(echo 'true);echo ran >marker;#')") git diff""",
+            'x=("$(git log -1)")>f git diff',
         ):
             with self.subTest(command=command):
                 self.assertEqual(self.run_gate(command).returncode, 2, command)
