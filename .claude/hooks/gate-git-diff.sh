@@ -1679,6 +1679,12 @@ prefix_could_match() {
   return 1
 }
 
+# A plain git status, diff, log or show: the only git a command may be without
+# counting as one that may have made or replaced a directory (`ran_other`). The
+# two readers of that rule, `check_gated_command` and `quoted_body_plain`, both
+# match it, so the list is spelled once. Each puts its own anchor in front.
+PLAIN_GIT_READ_RE='git[[:space:]](status|diff|log|show)([[:space:]]|$)'
+
 # The command that just ended. Only two facts about it are kept -- whether its
 # leading words matched one of the prefixes above, and whether a redirection
 # in it opens a path -- because a redirection can be written before the name
@@ -1734,7 +1740,7 @@ check_gated_command() {
   # option or another subcommand (`git checkout` writes a committed link)
   # counts as one that may.
   if [[ -n "${cmd_joined}" ]] && ((cmd_cd == 0)) &&
-    [[ ! "${cmd_joined}" =~ ^[[:space:]]git[[:space:]](status|diff|log|show)([[:space:]]|$) ]]; then
+    [[ ! "${cmd_joined}" =~ ^[[:space:]]${PLAIN_GIT_READ_RE} ]]; then
     ran_other=1
     # Where in the string the first such command ended, so a quoted
     # substitution after it is read as one that runs after it.
@@ -1803,6 +1809,23 @@ check_gh_filter() {
   return 0
 }
 
+# Whether the body of a quoted substitution is only directory changes and plain
+# git status, diff, log or show reads, the commands `ran_other` lets pass. A
+# body with a quote, an expansion, a redirection, a group or a backslash, or
+# any other command, is not: it may have made or replaced a directory.
+quoted_body_plain() {
+  local text="$1" piece
+  [[ "${text}" == *[\$\`\(\)\<\>\'\"\\\{\}]* ]] && return 1
+  text="${text//[;&|]/$'\n'}"
+  while IFS= read -r piece; do
+    [[ -z "${piece//[[:space:]]/}" ]] && continue
+    [[ "${piece}" =~ ^[[:space:]]*(cd|pushd|popd)([[:space:]]|$) ]] && continue
+    [[ "${piece}" =~ ^[[:space:]]*${PLAIN_GIT_READ_RE} ]] && continue
+    return 1
+  done <<<"${text}"
+  return 0
+}
+
 reset_command() {
   cmd_prefix=''
   cmd_writes=0
@@ -1845,23 +1868,16 @@ cmd_cd_name='' # which of the three
 cd_args=()     # the operands of that command, quotes removed
 cd_raws=()     # the same operands as typed
 left_dir=''    # the first directory change that may leave the checkout, as typed
-# Whether the body of a quoted substitution is only directory changes and plain
-# git status, diff, log or show reads, the commands `ran_other` lets pass. A
-# body with a quote, an expansion, a redirection, a group or a backslash, or
-# any other command, is not: it may have made or replaced a directory.
-quoted_body_plain() {
-  local text="$1" piece
-  [[ "${text}" == *[\$\`\(\)\<\>\'\"\\\{\}]* ]] && return 1
-  text="${text//[;&|]/$'\n'}"
-  while IFS= read -r piece; do
-    [[ -z "${piece//[[:space:]]/}" ]] && continue
-    [[ "${piece}" =~ ^[[:space:]]*(cd|pushd|popd)([[:space:]]|$) ]] && continue
-    [[ "${piece}" =~ ^[[:space:]]*git[[:space:]](status|diff|log|show)([[:space:]]|$) ]] && continue
-    return 1
-  done <<<"${text}"
-  return 0
-}
-
+ran_other=0    # a command other than a cd or a plain git read has ended (see cd_may_leave)
+ran_other_at=-1 # the offset in the string where the first of them ended
+cmd_env_chdir=0 # an env -C / --chdir option before the name moves the command
+cmd_joined=''   # every word of this command, space-joined, wherever the name is
+cmd_names_gated=0 # those words name git or a gated prefix anywhere
+joined_stack=() # the outer command's words, while a `$(...)` is being read
+saw_env_chdir=0 # some git or allow-listed command of this string runs behind env -C
+export_idx=-1 # the first word that an export-family command assigns
+allexport=0   # `set -a`/`set -o allexport` ran: every later bare assignment exports
+gate_idx=-1   # the last word at which a gated command or git is running
 # Where in the string the first quoted substitution whose body is not plain
 # starts. The bodies are read on their own, so a link one of them makes is
 # seen by no later body and no later cd unless it is handed down.
@@ -1873,16 +1889,6 @@ for ((body_idx = 0; body_idx < ${#quoted_bodies[@]}; body_idx++)); do
     fi
   fi
 done
-ran_other=0    # a command other than a cd or a plain git read has ended (see cd_may_leave)
-ran_other_at=-1 # the offset in the string where the first of them ended
-cmd_env_chdir=0 # an env -C / --chdir option before the name moves the command
-cmd_joined=''   # every word of this command, space-joined, wherever the name is
-cmd_names_gated=0 # those words name git or a gated prefix anywhere
-joined_stack=() # the outer command's words, while a `$(...)` is being read
-saw_env_chdir=0 # some git or allow-listed command of this string runs behind env -C
-export_idx=-1 # the first word that an export-family command assigns
-allexport=0   # `set -a`/`set -o allexport` ran: every later bare assignment exports
-gate_idx=-1   # the last word at which a gated command or git is running
 reset_command
 for ((idx = 0; idx < ${#words[@]}; idx++)); do
   case "${kinds[idx]}" in
