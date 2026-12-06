@@ -4336,6 +4336,13 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "directory change",
+        'ln -s ~ t; x="$(sh -c "cd t && git log -1")"',
+        "refused",
+        "a command a quoted substitution runs follows a link made earlier in the string",
+        "may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
         'x="$(cd tests && git log -1)"; y="$(cd tests && git log -1)"',
         "allowed",
         "a quoted substitution that only reads leaves a later one as it was",
@@ -5766,6 +5773,12 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         "((ran_other_at >= 0 && quoted_starts[body_idx] > ran_other_at)) && body_ran=1",
         ":",
         'ln -s ~ t; x="$(cd t && git diff -- x .config/gh/hosts.yml)"',
+    ),
+    (
+        "handing a link made earlier in the string on to a command a quoted substitution runs",
+        "((outer_ran_other)) && ran=1",
+        ":",
+        'ln -s ~ t; x="$(sh -c "cd t && git log -1")"',
     ),
     (
         "unshare -w moving the command it runs",
