@@ -53,7 +53,7 @@ OPTIONAL_FIELDS = {"wraps", "cwd"}
 
 # SHA-256 of the canonical tests/fixtures/gate-refusal-corpus.json in
 # Danathar/atomic-image-builder. Copy the file from there; never edit it here.
-CANONICAL_SHA256 = "2d58479cda288644c1c1cf2052356316c986bafbd3ce6fb909c00c0fd1bb1be5"
+CANONICAL_SHA256 = "9bf108524b77b02aa1feeb3b96c129a6fe27df902314bc728e9b0d396e7479af"
 
 # Allow rows this gate refuses on purpose, each with the rule that refuses it.
 # They are still run: each one is asserted to be refused, so a gate that
@@ -65,6 +65,11 @@ OVER_REFUSED: dict[str, str] = {
     "config-removal-allow-env-split-other-u": (
         "env -S (--split-string) is refused outright after env (CMD_MSG): it splits "
         "a quoted string into a command the name scan never sees as words"
+    ),
+    "dir-change-cdpath-allow-root": (
+        "a cd target with a `$` in it counts as leaving the checkout (CHDIR_MSG), "
+        "since the hook cannot know what it expands to, so `cd \"$CLAUDE_PROJECT_DIR\"` "
+        "is refused with or without CDPATH"
     ),
 }
 
