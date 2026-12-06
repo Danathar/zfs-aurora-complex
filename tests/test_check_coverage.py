@@ -20,10 +20,12 @@ from pathlib import Path
 
 from check_coverage import (
     CoverageGateError,
+    declares_branch_ceilings,
     evaluate,
     load_ceilings,
     load_covered_counts,
     load_manifest,
+    load_missing_branches,
     load_missing_lines,
     lowerable_ceilings,
     main,
@@ -327,6 +329,154 @@ class CeilingTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent / ".coverage-thresholds.json"
         floors, _ = load_manifest(root)
         self.assertEqual(set(load_ceilings(root)) - set(floors), set())
+
+
+def _branch_report(
+    files: dict[str, tuple[int, int]], arcs: dict[str, list[list[int]]] | None = None
+) -> dict[str, object]:
+    """A `_report` as `--cov-branch` writes it: every file carries branch data."""
+
+    arcs = arcs or {}
+    report = _report(files)
+    for path, entry in report["files"].items():
+        entry["missing_branches"] = arcs.get(path, [])
+        entry["summary"]["missing_branches"] = len(arcs.get(path, []))
+    return report
+
+
+class BranchCeilingTests(unittest.TestCase):
+    def _evaluate(self, branch_ceilings: dict[str, int], missing_branches: dict[str, list[str]]):
+        counts = {"a.py": (5, 10)}
+        return evaluate(
+            {"a.py": 5},
+            counts,
+            branch_ceilings=branch_ceilings,
+            missing_branches=missing_branches,
+        )
+
+    def test_a_module_over_its_branch_ceiling_fails_and_names_the_outcomes(self) -> None:
+        failures, _, _ = self._evaluate({"a.py": 1}, {"a.py": ["12->14", "40->exit"]})
+        self.assertEqual(len(failures), 1)
+        self.assertIn("a.py: 2 branch outcomes untaken, branch ceiling is 1", failures[0])
+        self.assertIn("untaken: 12->14, 40->exit", failures[0])
+
+    def test_a_module_at_its_branch_ceiling_passes(self) -> None:
+        failures, _, _ = self._evaluate({"a.py": 2}, {"a.py": ["12->14", "40->exit"]})
+        self.assertEqual(failures, [])
+
+    def test_a_module_absent_from_branch_ceilings_has_a_branch_ceiling_of_zero(self) -> None:
+        # The case a statement ceiling cannot see: every line ran, one way
+        # through an `if` did not.
+        failures, _, _ = self._evaluate({}, {"a.py": ["7->9"]})
+        self.assertEqual(len(failures), 1)
+        self.assertIn("branch ceiling is 0", failures[0])
+        self.assertIn("untaken: 7->9", failures[0])
+
+    def test_a_branch_ceiling_for_an_unmeasured_module_fails(self) -> None:
+        failures, _, _ = self._evaluate({"gone.py": 1}, {"a.py": []})
+        self.assertEqual(len(failures), 1)
+        self.assertIn("gone.py: has a branch ceiling of 1", failures[0])
+
+    def test_branch_ceilings_are_not_checked_without_branch_data(self) -> None:
+        failures, _, _ = evaluate({"a.py": 5}, {"a.py": (5, 10)}, branch_ceilings={})
+        self.assertEqual(failures, [])
+
+    def test_load_missing_branches_writes_exits_and_keeps_the_count(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            path = _write(
+                directory, "c.json", _branch_report({"a.py": (5, 7)}, {"a.py": [[3, 5], [9, -2]]})
+            )
+            self.assertEqual(load_missing_branches(path), {"a.py": ["3->5", "9->exit"]})
+
+            report = _branch_report({"a.py": (5, 7)})
+            report["files"]["a.py"]["summary"]["missing_branches"] = 2
+            path = _write(directory, "padded.json", report)
+            self.assertEqual(len(load_missing_branches(path)["a.py"]), 2)
+
+    def test_load_missing_branches_is_none_without_branch_data(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = _write(Path(temp_dir), "c.json", _report({"a.py": (5, 7)}))
+            self.assertIsNone(load_missing_branches(path))
+
+    def test_load_ceilings_reads_and_checks_the_branch_section(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir)
+            path = _write(directory, "none.json", _manifest({"a.py": 1}))
+            self.assertEqual(load_ceilings(path, "branch_ceilings"), {})
+            self.assertFalse(declares_branch_ceilings(path))
+            path = _write(
+                directory, "ok.json", {"floors": {"a.py": 1}, "branch_ceilings": {"a.py": 2}}
+            )
+            self.assertEqual(load_ceilings(path, "branch_ceilings"), {"a.py": 2})
+            self.assertTrue(declares_branch_ceilings(path))
+            bad = _write(
+                directory, "bad.json", {"floors": {"a.py": 1}, "branch_ceilings": {"a.py": -1}}
+            )
+            with self.assertRaises(CoverageGateError) as caught:
+                load_ceilings(bad, "branch_ceilings")
+            self.assertIn("branch_ceilings entry for a.py", str(caught.exception))
+
+    def test_the_recorded_manifest_gates_branches_for_modules_with_floors(self) -> None:
+        root = Path(__file__).resolve().parent.parent / ".coverage-thresholds.json"
+        floors, _ = load_manifest(root)
+        self.assertTrue(declares_branch_ceilings(root))
+        self.assertEqual(set(load_ceilings(root, "branch_ceilings")) - set(floors), set())
+
+
+class BranchCeilingMainTests(unittest.TestCase):
+    def _argv(self, directory: Path, manifest: dict, report: dict) -> list[str]:
+        return [
+            "--thresholds",
+            str(_write(directory, "t.json", manifest)),
+            "--coverage-report",
+            str(_write(directory, "c.json", report)),
+            "--skip-completeness",
+        ]
+
+    def test_exits_one_when_a_branch_ceiling_is_exceeded(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            argv = self._argv(
+                Path(temp_dir),
+                {"floors": {"a.py": 5}, "branch_ceilings": {}},
+                _branch_report({"a.py": (5, 10)}, {"a.py": [[4, 6]]}),
+            )
+            self.assertEqual(main(argv), 1)
+
+    def test_exits_two_when_branches_are_gated_but_the_report_has_no_branch_data(self) -> None:
+        # Dropping --cov-branch from the coverage run must not pass silently.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            argv = self._argv(
+                Path(temp_dir),
+                {"floors": {"a.py": 5}, "branch_ceilings": {}},
+                _report({"a.py": (5, 10)}),
+            )
+            self.assertEqual(main(argv), 2)
+
+    def test_a_manifest_without_the_section_does_not_check_branches(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            argv = self._argv(
+                Path(temp_dir),
+                {"floors": {"a.py": 5}},
+                _branch_report({"a.py": (5, 10)}, {"a.py": [[4, 6]]}),
+            )
+            self.assertEqual(main(argv), 0)
+
+    def test_prints_could_lower_and_exits_zero_when_under_a_branch_ceiling(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            argv = self._argv(
+                Path(temp_dir),
+                {"floors": {"a.py": 5}, "branch_ceilings": {"a.py": 3}},
+                _branch_report({"a.py": (5, 10)}, {"a.py": [[4, 6]]}),
+            )
+            stream = io.StringIO()
+            with redirect_stdout(stream):
+                status = main(argv)
+            self.assertEqual(status, 0)
+            self.assertIn(
+                "coverage: could lower branch ceiling a.py: ceiling 3, missing 1",
+                stream.getvalue(),
+            )
 
 
 class MainExitStatusTests(unittest.TestCase):

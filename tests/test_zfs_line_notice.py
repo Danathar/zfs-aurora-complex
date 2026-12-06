@@ -143,6 +143,43 @@ class ZfsLineNoticeMainTests(unittest.TestCase):
                 self.assertEqual(outputs, {"notify": "false", "title": "", "body": ""})
                 self.assertEqual(summary, "")
 
+    def test_without_a_step_summary_the_outputs_are_still_written(self) -> None:
+        # Outside Actions there is no GITHUB_STEP_SUMMARY. The notice must still
+        # reach the step outputs, and no summary file is invented.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            manifest = root / "build-inputs.json"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "inputs": {
+                            "latest_zfs_minor_version": "2.4",
+                            "zfs_minor_version": "2.5",
+                            "zfs_version": "2.5.1",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            output = root / "github-output"
+            output.touch()
+            env = {
+                "BUILD_INPUTS_PATH": str(manifest),
+                "PROMOTED": "true",
+                "RUN_URL": "https://github.com/o/r/actions/runs/7",
+                "GITHUB_OUTPUT": str(output),
+                "GITHUB_STEP_SUMMARY": "",
+            }
+            stdout = io.StringIO()
+            with patch.dict(os.environ, env, clear=False), redirect_stdout(stdout):
+                main()
+            outputs = parse_github_file(output)
+            self.assertEqual(sorted(path.name for path in root.iterdir()), ["build-inputs.json", "github-output"])
+
+        self.assertEqual(outputs["notify"], "true")
+        self.assertEqual(outputs["title"], "OpenZFS moved from 2.4 to 2.5")
+        self.assertEqual(stdout.getvalue(), "OpenZFS moved from 2.4 to 2.5\n")
+
 
 if __name__ == "__main__":
     unittest.main()
