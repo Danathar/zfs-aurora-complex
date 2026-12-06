@@ -475,6 +475,10 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             'x=("`git log -1`")',
             'x+=("$(git log -1)" "$(git log -2)")',
             'x=("$(git log -1)"); git status',
+            # Inside a `$(...)` the array's `)` is followed by the substitution's
+            # own closing `$)`, which still ends the statement.
+            'echo $(x=("$(git log -1)"))',
+            'echo $(x=("$(git log -1)"); git status)',
         ):
             with self.subTest(command=command):
                 self.assertAllowed(command)
