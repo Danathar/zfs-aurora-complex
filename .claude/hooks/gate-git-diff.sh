@@ -238,6 +238,13 @@ if [[ "${1-}" != --within-budget ]]; then
 fi
 reading_depth="${2:-0}"
 [[ "${reading_depth}" =~ ^[0-9]+$ ]] || reading_depth=0
+# The third argument is 1 when the string a reading came from sets or assigns
+# CDPATH (see `gate_reading`). A substitution inside double quotes is read by
+# a run of its own that sees only its body, so without this
+# `CDPATH=/tmp; x="$(cd x && git log -1)"` read `cd x` as a path in the
+# checkout while bash searched /tmp for it.
+outer_cdpath=0
+[[ "${3-}" == 1 ]] && outer_cdpath=1
 
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal
 # text -- $'\x74' and $(...) are what the reader has to see, not what this
@@ -1599,7 +1606,8 @@ cd_may_leave() {
   fi
   [[ "/${target}/" == */../* ]] && return 0
   ((ran_other)) && return 0
-  if [[ -n "${CDPATH-}" || "${command_string}" == *CDPATH* ]] && [[ "${target}" != ./* ]]; then
+  if [[ -n "${CDPATH-}" || "${command_string}" == *CDPATH* ]] || ((outer_cdpath)) &&
+    [[ "${target}" != ./* ]]; then
     return 0
   fi
   cur="${root}"
@@ -3142,11 +3150,14 @@ command_end() {
 }
 
 # This hook's verdict on one command, run in the same session directory. The
-# reason for a refusal is printed.
+# reason for a refusal is printed. Whether CDPATH may be set where the command
+# runs is handed down, as the reading sees only the command itself.
 gate_reading() {
+  local cdpath=0
+  [[ -n "${CDPATH-}" || "${command_string}" == *CDPATH* ]] || ((outer_cdpath)) && cdpath=1
   jq -cn --arg command "$1" --arg cwd "${session_dir}" \
     '{tool_name: "Bash", tool_input: {command: $command}, cwd: $cwd}' |
-    "${BASH:-bash}" "${GATE_SELF}" --within-budget "$((reading_depth + 1))" 2>&1 >/dev/null
+    "${BASH:-bash}" "${GATE_SELF}" --within-budget "$((reading_depth + 1))" "${cdpath}" 2>&1 >/dev/null
 }
 
 # Run this hook on one command and refuse with its reason when it refuses.

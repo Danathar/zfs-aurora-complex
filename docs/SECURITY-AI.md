@@ -355,7 +355,8 @@ write a file, or run a program, that a prefix rule cannot see.
   symlink that points out does not. A bare `cd`, `cd -`, an option, a `~`, `$`,
   backtick, brace or glob target, an absolute path other than the checkout
   itself, every `popd`, and a relative name while CDPATH is set or assigned in the
-  string all count as leaving. The real path is read before the string runs, so
+  string all count as leaving, inside a double-quoted substitution as well
+  (`CDPATH=/tmp; x="$(cd x && git log -1)"`). The real path is read before the string runs, so
   once any earlier command other than a directory change or a plain `git status`,
   `diff`, `log` or `show` has run, a relative name counts as leaving too:
   `ln -s / t && cd t` makes the link the read could not see yet. Git handed to a

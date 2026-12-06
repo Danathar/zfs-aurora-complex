@@ -4259,6 +4259,42 @@ CORPUS: tuple[Row, ...] = (
         "allowed",
         "bash does not search CDPATH for a name that starts with ./",
     ),
+    # A substitution inside double quotes is read by a run of the hook that
+    # sees only its body, so the CDPATH set around it has to be handed down
+    # (#446).
+    Row(
+        "directory change",
+        'CDPATH=/tmp; x="$(cd tests && git log -1)"',
+        "refused",
+        "a quoted substitution searches the CDPATH its string assigned",
+        "may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        'export CDPATH=/tmp; echo "$(cd tests && git log -1)"',
+        "refused",
+        "an exported CDPATH reaches a quoted substitution too",
+        "may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        'declare CDPATH=/tmp; echo "$(pushd tests && git log -1)"',
+        "refused",
+        "pushd in a quoted substitution searches CDPATH as cd does",
+        "may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        'CDPATH=/tmp; x="$(cd ./tests && git log -1)"',
+        "allowed",
+        "a quoted substitution still skips CDPATH for a name starting with ./",
+    ),
+    Row(
+        "directory change",
+        'x="$(cd tests && git log -1)"',
+        "allowed",
+        "with no CDPATH anywhere a quoted substitution reads cd as before",
+    ),
     Row(
         "directory change",
         "cd tests/. && git log -1",
