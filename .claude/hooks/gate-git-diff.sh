@@ -1616,6 +1616,9 @@ cd_may_leave() {
   fi
   [[ "/${target}/" == */../* ]] && return 0
   ((ran_other || outer_ran_other)) && return 0
+  # A quoted substitution before this command whose body ran something other
+  # than a cd or a plain git read ran before it too (`quoted_other_at`).
+  ((quoted_other_at >= 0 && quoted_other_at < ${offsets[idx]:-${#command_string}})) && return 0
   if [[ -n "${CDPATH-}" || "${command_string}" == *CDPATH* ]] || ((outer_cdpath)) &&
     [[ "${target}" != ./* ]]; then
     return 0
@@ -1842,6 +1845,34 @@ cmd_cd_name='' # which of the three
 cd_args=()     # the operands of that command, quotes removed
 cd_raws=()     # the same operands as typed
 left_dir=''    # the first directory change that may leave the checkout, as typed
+# Whether the body of a quoted substitution is only directory changes and plain
+# git status, diff, log or show reads, the commands `ran_other` lets pass. A
+# body with a quote, an expansion, a redirection, a group or a backslash, or
+# any other command, is not: it may have made or replaced a directory.
+quoted_body_plain() {
+  local text="$1" piece
+  [[ "${text}" == *[\$\`\(\)\<\>\'\"\\\{\}]* ]] && return 1
+  text="${text//[;&|]/$'\n'}"
+  while IFS= read -r piece; do
+    [[ -z "${piece//[[:space:]]/}" ]] && continue
+    [[ "${piece}" =~ ^[[:space:]]*(cd|pushd|popd)([[:space:]]|$) ]] && continue
+    [[ "${piece}" =~ ^[[:space:]]*git[[:space:]](status|diff|log|show)([[:space:]]|$) ]] && continue
+    return 1
+  done <<<"${text}"
+  return 0
+}
+
+# Where in the string the first quoted substitution whose body is not plain
+# starts. The bodies are read on their own, so a link one of them makes is
+# seen by no later body and no later cd unless it is handed down.
+quoted_other_at=-1
+for ((body_idx = 0; body_idx < ${#quoted_bodies[@]}; body_idx++)); do
+  if ! quoted_body_plain "${quoted_bodies[body_idx]}"; then
+    if ((quoted_other_at < 0 || quoted_starts[body_idx] < quoted_other_at)); then
+      quoted_other_at=${quoted_starts[body_idx]}
+    fi
+  fi
+done
 ran_other=0    # a command other than a cd or a plain git read has ended (see cd_may_leave)
 ran_other_at=-1 # the offset in the string where the first of them ended
 cmd_env_chdir=0 # an env -C / --chdir option before the name moves the command
@@ -3368,6 +3399,7 @@ for ((body_idx = 0; body_idx < ${#quoted_bodies[@]}; body_idx++)); do
   # body in the string (`ran_other_at`): the body runs after it.
   body_ran=0
   ((ran_other_at >= 0 && quoted_starts[body_idx] > ran_other_at)) && body_ran=1
+  ((quoted_other_at >= 0 && quoted_starts[body_idx] > quoted_other_at)) && body_ran=1
   text_names_a_checked_command "${text}" ||
     text_names_a_checked_command "${text//[\{\},]/}" ||
     text_names_a_checked_command "${text//[\{\},]/ }" || continue
