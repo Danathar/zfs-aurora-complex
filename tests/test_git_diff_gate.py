@@ -4365,6 +4365,42 @@ CORPUS: tuple[Row, ...] = (
         "allowed",
         "a link made after a quoted substitution is not there when its cd runs",
     ),
+    # A while or until loop runs its body before each later pass of its
+    # condition, so a cd in the condition follows a link the body made (#450).
+    Row(
+        "directory change",
+        "until cd t && git diff -- x .config/gh/hosts.yml; do ln -s ~ t; done",
+        "refused",
+        "the second pass of an until condition follows a link the loop body made",
+        "`cd t` may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        "while ! cd t; do ln -s ~ t; done; git log -1",
+        "refused",
+        "a while condition runs again after its body as an until condition does",
+        "`cd t` may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        'until y="$(cd t && git diff -- x .config/gh/hosts.yml)"; do x="$(ln -s ~ t)"; done',
+        "refused",
+        "a quoted substitution in an until condition follows a link a quoted one in the body made",
+        "a command substitution inside double quotes runs a command that is refused when it "
+        "stands alone. `cd t` may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        "cd tests && until git log -1; do sleep 1; done",
+        "allowed",
+        "a cd before the loop runs once, before any pass of the body",
+    ),
+    Row(
+        "directory change",
+        "until git status; do sleep 1; done; git log -1",
+        "allowed",
+        "a loop with no directory change moves no later git",
+    ),
     Row(
         "directory change",
         "cd tests/. && git log -1",
@@ -5779,6 +5815,30 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         "((outer_ran_other)) && ran=1",
         ":",
         'ln -s ~ t; x="$(sh -c "cd t && git log -1")"',
+    ),
+    (
+        "reading a cd in an until condition as running after the loop body",
+        "    while | until)\n      ran_other=1\n",
+        "    while)\n      ran_other=1\n",
+        "until cd t && git diff -- x .config/gh/hosts.yml; do ln -s ~ t; done",
+    ),
+    (
+        "reading a cd in a while condition as running after the loop body",
+        "    while | until)\n      ran_other=1\n",
+        "    until)\n      ran_other=1\n",
+        "while ! cd t; do ln -s ~ t; done; git log -1",
+    ),
+    (
+        "marking a loop condition as running after another command",
+        "      ran_other=1\n      ((ran_other_at < 0)) && ran_other_at=${offsets[idx]}\n",
+        "      ((ran_other_at < 0)) && ran_other_at=${offsets[idx]}\n",
+        "until cd t && git diff -- x .config/gh/hosts.yml; do ln -s ~ t; done",
+    ),
+    (
+        "reading a quoted substitution in a loop condition as running after the loop body",
+        "((ran_other_at < 0)) && ran_other_at=${offsets[idx]}\n",
+        ":\n",
+        'until y="$(cd t && git diff -- x .config/gh/hosts.yml)"; do x="$(ln -s ~ t)"; done',
     ),
     (
         "unshare -w moving the command it runs",

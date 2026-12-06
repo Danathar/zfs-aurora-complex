@@ -397,7 +397,9 @@ write a file, or run a program, that a prefix rule cannot see.
 - **Compound command.** A string of several commands (`;`, `&&`, a newline) is
   read command by command, so an allowed first command does not cover a later
   one. That holds inside an `if`, a `for` loop or after `!` as well: a `cd` in
-  the condition or the loop body moves the git that follows.
+  the condition or the loop body moves the git that follows. A `while` or
+  `until` loop runs its body before each later pass of its condition, so a
+  `cd` in the condition is read as running after a link the body may have made.
 - **Comment.** Bash drops a comment through the end of its line, so an
   apostrophe, a double quote or a backslash in it opens nothing. The hook does
   not drop the line. After a `#` that begins a word it reads the rest of the
