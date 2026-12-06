@@ -245,6 +245,13 @@ reading_depth="${2:-0}"
 # checkout while bash searched /tmp for it.
 outer_cdpath=0
 [[ "${3-}" == 1 ]] && outer_cdpath=1
+# The fourth argument is 1 when a command other than a directory change or a
+# plain git read had already ended in the string a quoted substitution came
+# from (`ran_other`, see `cd_may_leave`). The run that reads the body sees
+# only the body, so without this `ln -s ~ t; x="$(cd t && git log -1)"` read
+# `cd t` from the disk before the link existed (#448).
+outer_ran_other=0
+[[ "${4-}" == 1 ]] && outer_ran_other=1
 
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal
 # text -- $'\x74' and $(...) are what the reader has to see, not what this
@@ -590,6 +597,7 @@ open_heredocs() {
 # read as a command of its own at the end of this file.
 quoted_bodies=()  # the bodies to read
 quoted_unended=() # the text after each one with no end found
+quoted_starts=()  # where in the string each body to read starts
 quoted_end=-1     # index of the character that closes the one being passed
 quoted_resync=0   # 1 until the state of the split is checked there
 quoted_extglob=0  # extglob_depth where that substitution opened
@@ -739,6 +747,7 @@ quoted_substitution() {
       body+="${c}"
     done
     quoted_bodies+=("${body}")
+    quoted_starts+=("$1")
     quoted_end=${k}
   elif matching_paren "$(($1 + 2))"; then
     k=${match_end}
@@ -749,6 +758,7 @@ quoted_substitution() {
       return 0
     fi
     quoted_bodies+=("${command_string:$1+2:k-$1-2}")
+    quoted_starts+=("$1")
     quoted_end=${k}
   else
     # No end found, so there is no place to check that the split is back in
@@ -819,7 +829,7 @@ for ((i = 0; i < ${#command_string}; i++)); do
     quoted_resync=0
     [[ "${raw_quote}" == '"' ]] && ((extglob_depth == quoted_extglob)) &&
       [[ "${#heredoc_delims[@]} ${heredoc_await} ${heredoc_end} ${redirect_pending} ${redirect_op}" == "${quoted_heredoc}" ]] ||
-      quoted_bodies+=("echo \"${command_string:quoted_end+1}")
+      { quoted_bodies+=("echo \"${command_string:quoted_end+1}"); quoted_starts+=("$((quoted_end + 1))"); }
   fi
   if [[ "${raw_quote}" == '"' ]] && ((i > quoted_end)) &&
     [[ "${ch}" == '`' || "${ch}${next}" == '$(' ]]; then
@@ -1605,7 +1615,7 @@ cd_may_leave() {
     return 0
   fi
   [[ "/${target}/" == */../* ]] && return 0
-  ((ran_other)) && return 0
+  ((ran_other || outer_ran_other)) && return 0
   if [[ -n "${CDPATH-}" || "${command_string}" == *CDPATH* ]] || ((outer_cdpath)) &&
     [[ "${target}" != ./* ]]; then
     return 0
@@ -1723,6 +1733,9 @@ check_gated_command() {
   if [[ -n "${cmd_joined}" ]] && ((cmd_cd == 0)) &&
     [[ ! "${cmd_joined}" =~ ^[[:space:]]git[[:space:]](status|diff|log|show)([[:space:]]|$) ]]; then
     ran_other=1
+    # Where in the string the first such command ended, so a quoted
+    # substitution after it is read as one that runs after it.
+    ((ran_other_at < 0)) && ran_other_at="${offsets[idx]:-${#command_string}}"
   fi
   # `env -C DIR` in front of git or an allow-listed command: the same move
   # made by the wrapper rather than by an earlier command. Refused wherever
@@ -1830,6 +1843,7 @@ cd_args=()     # the operands of that command, quotes removed
 cd_raws=()     # the same operands as typed
 left_dir=''    # the first directory change that may leave the checkout, as typed
 ran_other=0    # a command other than a cd or a plain git read has ended (see cd_may_leave)
+ran_other_at=-1 # the offset in the string where the first of them ended
 cmd_env_chdir=0 # an env -C / --chdir option before the name moves the command
 cmd_joined=''   # every word of this command, space-joined, wherever the name is
 cmd_names_gated=0 # those words name git or a gated prefix anywhere
@@ -3151,13 +3165,16 @@ command_end() {
 
 # This hook's verdict on one command, run in the same session directory. The
 # reason for a refusal is printed. Whether CDPATH may be set where the command
-# runs is handed down, as the reading sees only the command itself.
+# runs is handed down, as the reading sees only the command itself, and so is
+# whether an earlier command of the string has run (`$2`, or the same fact
+# about the string this run was itself handed).
 gate_reading() {
-  local cdpath=0
+  local cdpath=0 ran="${2:-0}"
+  ((outer_ran_other)) && ran=1
   [[ -n "${CDPATH-}" || "${command_string}" == *CDPATH* ]] || ((outer_cdpath)) && cdpath=1
   jq -cn --arg command "$1" --arg cwd "${session_dir}" \
     '{tool_name: "Bash", tool_input: {command: $command}, cwd: $cwd}' |
-    "${BASH:-bash}" "${GATE_SELF}" --within-budget "$((reading_depth + 1))" "${cdpath}" 2>&1 >/dev/null
+    "${BASH:-bash}" "${GATE_SELF}" --within-budget "$((reading_depth + 1))" "${cdpath}" "${ran}" 2>&1 >/dev/null
 }
 
 # Run this hook on one command and refuse with its reason when it refuses.
@@ -3345,14 +3362,18 @@ done
 # The substitutions found inside double quotes (see `quoted_substitution`).
 # As behind a program, a body is read when it names git or a GATED_PREFIXES
 # command, braces expanded either way and backslash-newlines joined.
-for text in "${quoted_bodies[@]+"${quoted_bodies[@]}"}"; do
-  text="${text//$'\\\n'/}"
+for ((body_idx = 0; body_idx < ${#quoted_bodies[@]}; body_idx++)); do
+  text="${quoted_bodies[body_idx]//$'\\\n'/}"
+  # Whether a command other than a cd or a plain git read ended before this
+  # body in the string (`ran_other_at`): the body runs after it.
+  body_ran=0
+  ((ran_other_at >= 0 && quoted_starts[body_idx] > ran_other_at)) && body_ran=1
   text_names_a_checked_command "${text}" ||
     text_names_a_checked_command "${text//[\{\},]/}" ||
     text_names_a_checked_command "${text//[\{\},]/ }" || continue
   readings=$((readings + 1))
   ((readings > MAX_READINGS || reading_depth >= MAX_READING_DEPTH)) && refuse "${READINGS_MSG}"
-  reason="$(gate_reading "${text}")" ||
+  reason="$(gate_reading "${text}" "${body_ran}")" ||
     refuse "blocked: a command substitution inside double quotes runs a command that is refused when it stands alone. ${reason#blocked: }"
 done
 

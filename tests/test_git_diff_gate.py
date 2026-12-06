@@ -4295,6 +4295,28 @@ CORPUS: tuple[Row, ...] = (
         "allowed",
         "with no CDPATH anywhere a quoted substitution reads cd as before",
     ),
+    # The same run sees only the body, so a link an earlier command of the
+    # string makes has to be handed down too (#448).
+    Row(
+        "directory change",
+        'ln -s ~ t; x="$(cd t && git diff -- x .config/gh/hosts.yml)"',
+        "refused",
+        "a quoted substitution follows a link made earlier in the string",
+        "may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        'ln -s / t && echo "$(pushd t && git log -1)"',
+        "refused",
+        "pushd in a quoted substitution follows a link made earlier in the string",
+        "may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        'x="$(cd tests && git log -1)"; ln -s / t',
+        "allowed",
+        "a link made after a quoted substitution is not there when its cd runs",
+    ),
     Row(
         "directory change",
         "cd tests/. && git log -1",
