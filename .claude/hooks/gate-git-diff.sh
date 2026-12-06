@@ -287,6 +287,9 @@ HEREDOC_BODY_MSG='blocked: the body of a here-document with an unquoted delimite
 # shellcheck disable=SC2016 # the backticks and $(...) are named to the reader
 UNENDED_SUBST_MSG='blocked: a `$(...)` inside double quotes has no end this gate can find -- a `case` inside it closes its patterns with a `)` that is not modelled, or the `(` is never closed -- and git or an allow-listed command is named after it opens. A quote mark in there can hide that command from the rest of the reading. Run the commands separately, or move the `case` out of the double quotes.'
 
+# shellcheck disable=SC2016 # the message quotes shell spellings as literal text
+GATED_ENV_MSG='blocked: an assignment before a command (`NAME=value cmd ...`) is an environment the command runs under rather than a word of it, and for the commands this gate covers that environment changes what runs or where it goes. A git invocation carries both primitives refused elsewhere here: `GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD` runs prog once per changed path, `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external GIT_CONFIG_VALUE_0=prog` reaches that same driver under another name, `PATH=dir git diff HEAD` runs a different git, and `GIT_DIR` and `GIT_INDEX_FILE` re-point the repository the operand scan was reasoning about -- each of them from a string the allow rows match on their `git diff` prefix. The other allow-listed families are the same: `GH_HOST=other gh pr list` and `GH_CONFIG_DIR=dir gh run view 1` send the token somewhere else. A deny list of variable names is the wrong shape for this, since it would have to track git'"'"'s own environment as git grows it. Run the command without the assignment.'
+
 # Fail closed. This gate stands in front of the pre-approved commands that can
 # read a denied path, so a missing dependency must not quietly disable it:
 # AGENTS.md section 0 rule 1 says a fail-closed check is never weakened to make
@@ -1139,6 +1142,28 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
         { ((array_end + 1 >= ${#words[@]})) || [[ "${kinds[array_end + 1]}" == sep ]]; }; then
         array_values=1
       fi
+      # Bash does not build an array in front of a command: it hands NAME to
+      # that command with the whole `(...)` as its value, so
+      # `GIT_EXTERNAL_DIFF=(./x) git diff` runs ./x through sh once per changed
+      # path, as the scalar spelling does. Read past the values to the `)` that
+      # closes the `(`, a nested `$(...)` or `<(...)` and a newline included,
+      # and refuse when a word or a redirection follows it there.
+      array_depth=1
+      array_end=$((idx + 1))
+      while ((array_end < ${#words[@]})); do
+        if [[ "${kinds[array_end]}" == sep ]]; then
+          # shellcheck disable=SC2016 # the literal `$(` and `$)` are separator names
+          case "${words[array_end]}" in
+          '(' | '$(') ((array_depth++)) ;;
+          ')' | '$)') ((--array_depth == 0)) && break ;;
+          *) ;;
+          esac
+        fi
+        ((array_end++))
+      done
+      if ((array_end + 1 < ${#words[@]})) && [[ "${kinds[array_end + 1]}" != sep ]]; then
+        refuse "${GATED_ENV_MSG}"
+      fi
     fi
     # A `$(...)` substitution is a nested command: its own words are held
     # to the rule, and the command around it resumes where it left off, so
@@ -1495,9 +1520,6 @@ COSIGN_EXPAND_MSG='blocked: a brace bash could expand, a $ or a backtick in a wo
 
 # shellcheck disable=SC2016 # the backticks quote a command spelling for the reader
 SKOPEO_CONF_MSG='blocked: skopeo --registries-conf FILE (and the = form) hands skopeo a registries file of the caller'"'"'s choosing, and skopeo parses it as TOML before it contacts a registry and quotes what it could not read back on error -- `skopeo inspect --registries-conf ./.env docker://x` prints a .env key and its value, past the Read(...) deny rules in .claude/settings.json, which gate the Read tool and not the shell. It also re-points where image names resolve. It is a global option, so every skopeo subcommand takes it, and Bash(skopeo inspect:*) approves the whole command line with no prompt. Nothing in this repository passes it. Run the command without the option.'
-
-# shellcheck disable=SC2016 # the message quotes shell spellings as literal text
-GATED_ENV_MSG='blocked: an assignment before a command (`NAME=value cmd ...`) is an environment the command runs under rather than a word of it, and for the commands this gate covers that environment changes what runs or where it goes. A git invocation carries both primitives refused elsewhere here: `GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD` runs prog once per changed path, `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external GIT_CONFIG_VALUE_0=prog` reaches that same driver under another name, `PATH=dir git diff HEAD` runs a different git, and `GIT_DIR` and `GIT_INDEX_FILE` re-point the repository the operand scan was reasoning about -- each of them from a string the allow rows match on their `git diff` prefix. The other allow-listed families are the same: `GH_HOST=other gh pr list` and `GH_CONFIG_DIR=dir gh run view 1` send the token somewhere else. A deny list of variable names is the wrong shape for this, since it would have to track git'"'"'s own environment as git grows it. Run the command without the assignment.'
 
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal text
 EXPORT_ENV_MSG='blocked: an assignment made by the export family (`export NAME=value`, `declare -x`, `typeset -x`, `readonly`) reaches a later command of the same string exactly as a leading `NAME=value` does, and this string arms one and then runs git or an allow-listed command: `export GIT_EXTERNAL_DIFF=prog; git diff HEAD~1 HEAD` runs prog once per changed path while no word of the git invocation carries an assignment at all. The builtin is refused rather than its options read, because the flag that exports has several spellings (-x, -gx, an earlier `declare -x NAME` with a plain `NAME=value` after it) and a half-modelled option list is a gate that disagrees with bash in some other direction. Only a string that also runs one of those commands is refused; an export on its own is not this gate'"'"'s business, and does not need to be -- a PreToolUse hook reads one command string, and Claude Code'"'"'s own permission matcher already holds every later command of that same string to its own allow rule, on every recognized separator (`;`, `&&`, `||`, `|`, `|&`, `&`, a newline): the export half of `git status; export FOO=1` prompts on its own account whether or not this gate says anything about it.'
