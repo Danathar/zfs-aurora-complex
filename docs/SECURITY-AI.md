@@ -359,7 +359,13 @@ write a file, or run a program, that a prefix rule cannot see.
   (`CDPATH=/tmp; x="$(cd x && git log -1)"`). The real path is read before the string runs, so
   once any earlier command other than a directory change or a plain `git status`,
   `diff`, `log` or `show` has run, a relative name counts as leaving too:
-  `ln -s / t && cd t` makes the link the read could not see yet. Git handed to a
+  `ln -s / t && cd t` makes the link the read could not see yet. The same holds
+  inside a double-quoted substitution, and across them: a quoted substitution
+  whose body is anything but directory changes and plain `git status`, `diff`,
+  `log` or `show` reads (a quote, an expansion, a redirection or a group in it
+  also counts) is an earlier command for every later quoted body and every
+  later plain cd, so `x="$(ln -s ~ t)"; cd t && git log -1` and
+  `x="$(ln -s / t)"; y="$(cd t && git log -1)"` are refused. Git handed to a
   shell or `eval` after the move (`cd /tmp && sh -c 'git diff -- x .env'`) is
   refused like git typed there. `cd "$CLAUDE_PROJECT_DIR"` is refused as well,
   because the string can assign that name first. `env -C DIR` (and `--chdir`)

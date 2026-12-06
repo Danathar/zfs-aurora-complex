@@ -4295,6 +4295,76 @@ CORPUS: tuple[Row, ...] = (
         "allowed",
         "with no CDPATH anywhere a quoted substitution reads cd as before",
     ),
+    # The same run sees only the body, so a link an earlier command of the
+    # string makes has to be handed down too (#448).
+    Row(
+        "directory change",
+        'ln -s ~ t; x="$(cd t && git diff -- x .config/gh/hosts.yml)"',
+        "refused",
+        "a quoted substitution follows a link made earlier in the string",
+        "may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        'ln -s / t && echo "$(pushd t && git log -1)"',
+        "refused",
+        "pushd in a quoted substitution follows a link made earlier in the string",
+        "may move the shell out of this checkout",
+    ),
+    # A link made inside one quoted substitution is made before a later one
+    # and before a later cd of the string.
+    Row(
+        "directory change",
+        'x="$(ln -s ~ t)"; y="$(cd t && git log -1)"',
+        "refused",
+        "a quoted substitution follows a link made in an earlier quoted one",
+        "may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        'echo "$(ln -s ~ t)$(cd t && git log -1)"',
+        "refused",
+        "two quoted substitutions of one word run in order",
+        "may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        'x="$(ln -s ~ t)"; cd t && git log -1',
+        "refused",
+        "a cd follows a link made in an earlier quoted substitution",
+        "may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        'ln -s ~ t; x="$(sh -c "cd t && git log -1")"',
+        "refused",
+        "a command a quoted substitution runs follows a link made earlier in the string",
+        "may move the shell out of this checkout",
+    ),
+    Row(
+        "directory change",
+        'x="$(cd tests && git log -1)"; y="$(cd tests && git log -1)"',
+        "allowed",
+        "a quoted substitution that only reads leaves a later one as it was",
+    ),
+    Row(
+        "directory change",
+        'x="$(git log -1)"; cd tests && git log -1',
+        "allowed",
+        "a plain git read in a quoted substitution does not move a later cd",
+    ),
+    Row(
+        "directory change",
+        'y="$(cd tests && git log -1)"; x="$(ln -s ~ t)"',
+        "allowed",
+        "a link made in a later quoted substitution is not there for an earlier cd",
+    ),
+    Row(
+        "directory change",
+        'x="$(cd tests && git log -1)"; ln -s / t',
+        "allowed",
+        "a link made after a quoted substitution is not there when its cd runs",
+    ),
     Row(
         "directory change",
         "cd tests/. && git log -1",
@@ -5682,9 +5752,33 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
     ),
     (
         "reading a relative cd after another command as leaving the checkout",
-        "((ran_other)) && return 0",
+        "((ran_other || outer_ran_other)) && return 0",
         ":",
         "ln -s / t && cd t && git diff -- x .env",
+    ),
+    (
+        "reading a cd after a quoted substitution that ran another command as leaving the checkout",
+        "((quoted_other_at >= 0 && quoted_other_at < ${offsets[idx]:-${#command_string}})) && return 0",
+        ":",
+        'x="$(ln -s ~ t)"; cd t && git log -1',
+    ),
+    (
+        "reading a quoted substitution after a quoted one that ran another command as running later",
+        "((quoted_other_at >= 0 && quoted_starts[body_idx] > quoted_other_at)) && body_ran=1",
+        ":",
+        'x="$(ln -s ~ t)"; y="$(cd t && git log -1)"',
+    ),
+    (
+        "reading a quoted substitution after another command of the string as running later",
+        "((ran_other_at >= 0 && quoted_starts[body_idx] > ran_other_at)) && body_ran=1",
+        ":",
+        'ln -s ~ t; x="$(cd t && git diff -- x .config/gh/hosts.yml)"',
+    ),
+    (
+        "handing a link made earlier in the string on to a command a quoted substitution runs",
+        "((outer_ran_other)) && ran=1",
+        ":",
+        'ln -s ~ t; x="$(sh -c "cd t && git log -1")"',
     ),
     (
         "unshare -w moving the command it runs",
