@@ -5876,10 +5876,10 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         "while git diff -- x .config/gh/hosts.yml; do cd t; ln -s ~ t; done",
     ),
     (
-        "reading a cd in a for body as running after another command",
+        "counting a for loop as open until its done",
         "    while | until | for | select)\n",
         "    while | until | select)\n",
-        "for i in 1 2 3; do cd t; ln -s ~ t; done; git log -1",
+        "for i in 1 2 3; do git diff -- x .config/gh/hosts.yml; cd t; ln -s ~ t; done",
     ),
     (
         "ending a loop at done",
