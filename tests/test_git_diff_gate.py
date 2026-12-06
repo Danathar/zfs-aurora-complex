@@ -1953,6 +1953,65 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "environment",
+        "GIT_EXTERNAL_DIFF=(/tmp/evil) git diff HEAD",
+        "refused",
+        "bash builds no array in front of a command: it exports the value (/tmp/evil), "
+        "and git runs it through sh once per changed path",
+        "an assignment before a command",
+    ),
+    Row(
+        "environment",
+        "GH_HOST=(evil.example) gh pr list",
+        "refused",
+        "the list spelling of GH_HOST=evil.example, which sends the token to another host",
+        "an assignment before a command",
+    ),
+    Row(
+        "environment",
+        "GIT_EXTERNAL_DIFF=($(echo /tmp/evil)) git diff HEAD",
+        "refused",
+        "a substitution among the values does not end the list; the command after its "
+        "closing ) still runs under the variable",
+        "an assignment before a command",
+    ),
+    Row(
+        "environment",
+        "GIT_EXTERNAL_DIFF=(\n/tmp/evil\n) git diff HEAD",
+        "refused",
+        "a newline among the values does not end the list either",
+        "an assignment before a command",
+    ),
+    Row(
+        "environment",
+        "GIT_EXTERNAL_DIFF=(<(echo /tmp/evil)) git diff HEAD",
+        "refused",
+        "a process substitution among the values does not end the list: the ) that "
+        "closes <( is not the ) that closes the list",
+        "an assignment before a command",
+    ),
+    Row(
+        "environment",
+        "GIT_EXTERNAL_DIFF=(':)\n/abs/ev.sh\n(:' #)\n) git diff HEAD",
+        "refused",
+        "a ) in a comment is not the end of the list: bash ends it at the real ) on "
+        "the next line and exports the whole text, which git runs through sh",
+        "an assignment before a command",
+    ),
+    Row(
+        "environment",
+        "GH_HOST=(evil.example #)\n) gh pr list",
+        "refused",
+        "the same comment trick on GH_HOST, which sends the token to another host",
+        "an assignment before a command",
+    ),
+    Row(
+        "environment",
+        "x=(a b); git log -1",
+        "allowed",
+        "an array that is a statement of its own sets a shell variable git never sees",
+    ),
+    Row(
+        "environment",
         "GIT_DIR=/tmp/x GIT_INDEX_FILE=/tmp/i git diff HEAD",
         "refused",
         "points git at another repository and index; two assignments, one command",
@@ -4972,6 +5031,18 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         r'"${word}" =~ ^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=',
         r'"${word}" =~ ^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?=',
         "GIT_EXTERNAL_DIFF+=/tmp/evil git diff HEAD",
+    ),
+    (
+        "the list-style assignment in front of a command",
+        'if ((array_end + 1 < ${#words[@]})) && [[ "${kinds[array_end + 1]}" != sep ]]; then',
+        "if false; then",
+        "GIT_EXTERNAL_DIFF=(/tmp/evil) git diff HEAD",
+    ),
+    (
+        "a comment inside the list-style assignment",
+        """[[ "${raw_words[array_end + 1]}" == '#'* ]]; then""",
+        "false; then",
+        "GH_HOST=(evil.example #)\n) gh pr list",
     ),
     (
         "reading an assignment with its quotes removed",

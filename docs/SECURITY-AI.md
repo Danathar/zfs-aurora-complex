@@ -367,6 +367,8 @@ write a file, or run a program, that a prefix rule cannot see.
 - **Environment.** A variable that changes what git runs
   (`GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD`), written before the command or
   exported earlier in the same string, runs that program once per changed path.
+  The list form is refused the same way (`GIT_EXTERNAL_DIFF=(prog) git diff`,
+  `GH_HOST=(host) gh pr list`).
 - **`gh --jq` environment.** `gh pr view 1 --json number --jq env` and the
   `$ENV` spelling hand the filter the whole process environment, `GH_TOKEN`
   included.
@@ -416,9 +418,9 @@ write a file, or run a program, that a prefix rule cannot see.
   as `git diff` in backticks. Write the body to a file with an editor tool and
   pass `--body-file` instead. A `"$(...)"` among an array's values
   (`x=("$(git log -1)")`) is read the same way and is not taken for the name
-  of a command when the array is a statement of its own. When a word follows
-  the `)` (`x=("$(git log -1)") git diff`), bash hands the array to that
-  command as an environment variable, so the value is held to the name test.
+  of a command when the array is a statement of its own. A list followed by a
+  word or a redirection is refused as an assignment before a command, and a
+  list holding a comment is refused even on its own.
 - **Directory-changing wrapper.** `env -C DIR`, `unshare -w DIR`,
   `find -execdir` and `systemd-run` start the command they run in another
   directory. `bwrap`, `nsenter` and `flatpak-spawn` can also choose the
