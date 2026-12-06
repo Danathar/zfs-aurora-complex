@@ -1960,6 +1960,22 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   # Like an assignment it is decided when the command ends, once its name --
   # git, a gated prefix, or anything else -- is known.
   ((${xargs_words[idx]:-0})) && cmd_xargs=1
+  # A `while` or `until` loop runs its body before each later pass of its
+  # condition, so a cd in the condition runs after every command of the body
+  # as well: `until cd t && git log -1; do ln -s ~ t; done` fails the first
+  # cd, makes the link, and follows it on the second pass, where the disk
+  # read in cd_may_leave never saw it (#450). Every cd after the keyword is
+  # read as running after another command, as is every quoted substitution
+  # after it (`ran_other_at`).
+  if ((cmd_named == 0)); then
+    case "${raw_words[idx]}" in
+    while | until)
+      ran_other=1
+      ((ran_other_at < 0)) && ran_other_at=${offsets[idx]}
+      ;;
+    *) ;;
+    esac
+  fi
   cmd_joined+=" ${words[idx]}"
   # An env option that moves the command to another directory, before the
   # name git or a gated prefix (see `chdir_words` above).
