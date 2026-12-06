@@ -403,7 +403,8 @@ write a file, or run a program, that a prefix rule cannot see.
   A `for`, `select`, `while` or `until` body runs again too, so a `cd` that may
   leave the checkout inside a loop is refused when git or an allow-listed
   command stands earlier in the same loop, where a later pass runs it from
-  the new directory.
+  the new directory. A `done` word does not end that reading, because it may
+  not be the one that closes the loop, so a later `cd` is refused too.
 - **Comment.** Bash drops a comment through the end of its line, so an
   apostrophe, a double quote or a backslash in it opens nothing. The hook does
   not drop the line. After a `#` that begins a word it reads the rest of the

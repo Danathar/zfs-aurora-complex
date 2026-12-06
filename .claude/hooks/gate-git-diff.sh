@@ -1766,9 +1766,9 @@ check_gated_command() {
   # `env --chdir /tmp -i git log -p` still names the emptied environment it
   # carries as well.
   ((cmd_env_chdir && (cmd_gated || cmd_git))) && saw_env_chdir=1
-  # Git or an allow-listed command inside a loop that has not ended yet: a
-  # directory change later in the same loop runs before its next pass.
-  ((loop_depth > 0 && (cmd_gated || cmd_git || cmd_names_gated))) && loop_gate_seen=1
+  # Git or an allow-listed command after a loop keyword: a directory change
+  # later in the same loop runs before its next pass.
+  ((loop_open && (cmd_gated || cmd_git || cmd_names_gated))) && loop_gate_seen=1
   return 0
 }
 
@@ -1886,8 +1886,8 @@ cd_raws=()     # the same operands as typed
 left_dir=''    # the first directory change that may leave the checkout, as typed
 ran_other=0    # a command other than a cd or a plain git read has ended (see cd_may_leave)
 ran_other_at=-1 # the offset in the string where the first of them ended
-loop_depth=0      # loops (for, select, while, until) opened and not yet closed by done
-loop_gate_seen=0  # git or an allow-listed command ran inside a loop still open
+loop_open=0       # a loop keyword (for, select, while, until) has been seen
+loop_gate_seen=0  # git or an allow-listed command ran after one
 cmd_env_chdir=0 # an env -C / --chdir option before the name moves the command
 cmd_joined=''   # every word of this command, space-joined, wherever the name is
 cmd_names_gated=0 # those words name git or a gated prefix anywhere
@@ -1972,6 +1972,9 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   # direction `readonly`/bare `declare` already take.
   if ((${name_assignments[idx]:-0})); then
     cmd_assign=1
+    # A quoted substitution assigned in a loop (`while x="$(git diff ...)"`)
+    # runs git too; the assignment word never reaches cmd_joined.
+    ((loop_open)) && joined_names_gated "${raw_words[idx]}" && loop_gate_seen=1
     ((allexport)) && ((export_idx < 0)) && export_idx=${idx}
     continue
   fi
@@ -1993,11 +1996,10 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     while | until | for | select)
       ran_other=1
       ((ran_other_at < 0)) && ran_other_at=${offsets[idx]}
-      ((loop_depth++))
-      ;;
-    done)
-      ((loop_depth > 0)) && ((loop_depth--))
-      ((loop_depth == 0)) && loop_gate_seen=0
+      # Never cleared at a `done`: a word `done` is not always the one that
+      # closes the loop (`x=1 done`, `>/dev/null done`, a `done)` pattern, a
+      # comment, a here-document line), so the flag stays set to the end.
+      loop_open=1
       ;;
     *) ;;
     esac
