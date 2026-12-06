@@ -1694,7 +1694,7 @@ PLAIN_GIT_READ_RE='git[[:space:]](status|diff|log|show)([[:space:]]|$)'
 # in check_gated_command; this one is for a command written before it.
 refuse_loop_chdir() {
   ((loop_gate_seen)) || return 0
-  refuse "blocked: \`${left_dir}\` in a loop may move the shell out of this checkout before git or an allow-listed command earlier in the same loop runs again on a later pass. ${CHDIR_MSG#blocked: }"
+  refuse "blocked: \`${left_dir}\` in or after a loop may move the shell out of this checkout before git or an allow-listed command in that loop runs again on a later pass. ${CHDIR_MSG#blocked: }"
 }
 
 # The command that just ended. Only two facts about it are kept -- whether its
@@ -1957,6 +1957,10 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     ;;
   target)
     redirection_writes_a_path "${redirects[idx]}" "${words[idx]}" && cmd_writes=1
+    # A quoted substitution in a redirection word (`<<<"$(git diff ...)"`)
+    # runs git too, and the word never reaches cmd_joined either.
+    ((loop_open)) && joined_names_gated "${raw_words[idx]}" &&
+      loop_gate_seen=1
     continue
     ;;
   *) ;;
