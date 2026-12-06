@@ -453,6 +453,60 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
                 self.assertEqual(self.run_gate(command).returncode, 2, command)
         self.assertAllowed("echo systemd-run; git log -1")
 
+    def test_a_sandbox_launcher_is_refused_in_front_of_git(self) -> None:
+        for command in (
+            "bwrap --bind / / --chdir /tmp git diff -- x .env",
+            "/usr/bin/bwrap --dev-bind / / git log -1",
+            "nsenter --wd=/tmp git diff -- x .env",
+            "timeout 5 nsenter -w/tmp git log -1",
+            "flatpak-spawn --host --directory=/tmp git diff -- x .env",
+            "flatpak-spawn --host --env=GIT_EXTERNAL_DIFF=/tmp/x git diff",
+            "flatpak-spawn --host sh -c 'git log -1'",
+            """sh -c 'bwrap --bind / / git log -1'""",
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, "starts the command it runs in another directory")
+        self.assertAllowed("echo bwrap nsenter flatpak-spawn; git log -1")
+        self.assertAllowed("bwrap --bind / / ls")
+
+    def test_a_quoted_substitution_among_array_values_is_not_a_command_name(self) -> None:
+        for command in (
+            'x=("$(git log -1)")',
+            'x=("`git log -1`")',
+            'x+=("$(git log -1)" "$(git log -2)")',
+            'x=("$(git log -1)"); git status',
+            # Inside a `$(...)` the array's `)` is followed by the substitution's
+            # own closing `$)`, which still ends the statement.
+            'echo $(x=("$(git log -1)"))',
+            'echo $(x=("$(git log -1)"); git status)',
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+        built = '"$(printf git)" diff /dev/null ./.env'
+        for command in (
+            built,
+            f'x=("$(git log -1)"); {built}',
+            f'x=("$(git log -1)"\n{built}',
+            f"x= ({built})",
+            f"x=y; ({built})",
+            'x=(env "$(printf git)" diff /dev/null ./.env)',
+            'x=("$(git log -1)" $(printf git) diff /dev/null ./.env)',
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, "is not spelled literally")
+        for command in (
+            'x=("$(git log --output=x -1)")',
+            'x=("a" "$(git log --output=x -1)")',
+            'x=("$(git log -1)" "`git log --output=x -1`")',
+            # With a command after the `)`, bash hands the array to it as an
+            # environment variable.
+            'x=("$(git log -1)") git diff',
+            """GIT_EXTERNAL_DIFF=("$(echo 'true);echo ran >marker;#')") git diff""",
+            'x=("$(git log -1)")>f git diff',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_gate(command).returncode, 2, command)
+
     def test_git_is_refused_when_the_payload_cwd_is_outside_the_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as outside:
             for command in (
