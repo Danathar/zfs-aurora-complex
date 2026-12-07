@@ -1740,8 +1740,10 @@ check_gated_command() {
   # or show may make, rename or replace a directory a later cd names, so the
   # disk read in cd_may_leave no longer holds after it. Git behind a global
   # option or another subcommand (`git checkout` writes a committed link)
-  # counts as one that may.
-  if [[ -n "${cmd_joined}" ]] && ((cmd_cd == 0)) &&
+  # counts as one that may. So does a cd behind `eval`, which reads its words
+  # again: `eval cd 'tests; ln -s ~ t'` makes a link as well.
+  if [[ -n "${cmd_joined}" ]] &&
+    { ((cmd_cd == 0)) || [[ "${cmd_joined}" =~ (^|[[:space:]])eval([[:space:]]|$) ]]; } &&
     [[ ! "${cmd_joined}" =~ ^[[:space:]]${PLAIN_GIT_READ_RE} ]]; then
     ran_other=1
     # Where in the string the first such command ended, so a quoted

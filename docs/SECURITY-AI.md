@@ -369,7 +369,9 @@ write a file, or run a program, that a prefix rule cannot see.
   shell or `eval` after the move (`cd /tmp && sh -c 'git diff -- x .env'`) is
   refused like git typed there, and so is a quoted substitution after the move
   in any word, an assignment or a here-string included
-  (`cd /tmp; x="$(git diff -- x .env)"`). `eval cd /tmp` is read as `cd /tmp`.
+  (`cd /tmp; x="$(git diff -- x .env)"`). `eval cd /tmp` is read as `cd /tmp`,
+  and also counts as an earlier command, because `eval` reads its words again
+  (`eval cd 'tests; ln -s ~ t' && cd t && git log -1` is refused).
   `cd "$CLAUDE_PROJECT_DIR"` is refused as well,
   because the string can assign that name first. `env -C DIR` (and `--chdir`)
   makes the same move for the one command env runs, so it is refused in front of

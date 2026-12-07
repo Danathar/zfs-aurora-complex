@@ -4487,6 +4487,19 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "directory change",
+        "eval cd 'tests; ln -s ~ t' && cd t && git diff -- .bashrc .config/gh/hosts.yml",
+        "refused",
+        "eval reads its words again, so it can make the link the later cd follows",
+        "`cd t` may move the shell out of this checkout before this command runs",
+    ),
+    Row(
+        "directory change",
+        'x="$(git log -1)"; cd $(pwd)',
+        "allowed",
+        "a quoted substitution before a cd to a substitution runs in the checkout",
+    ),
+    Row(
+        "directory change",
         "cd tests/. && git log -1",
         "allowed",
         "a . component names the same directory",
@@ -5971,6 +5984,18 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         "    builtin | command | eval | -p | --) ;;",
         "    builtin | command | -p | --) ;;",
         "eval cd /tmp; git diff -- x y",
+    ),
+    (
+        "counting a cd behind eval as a command that may make a link",
+        ' || [[ "${cmd_joined}" =~ (^|[[:space:]])eval([[:space:]]|$) ]]; }',
+        "; }",
+        "eval cd 'tests; ln -s ~ t' && cd t && git diff -- .bashrc .config/gh/hosts.yml",
+    ),
+    (
+        "recording where a cd to a substitution stands",
+        "        left_dir_at=${offsets[idx]}\n",
+        "",
+        'x="$(git log -1)"; cd $(pwd)',
     ),
     (
         "reading a quoted substitution in a loop condition as running after the loop body",
