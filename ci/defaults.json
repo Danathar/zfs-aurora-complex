@@ -6,6 +6,6 @@
   "AKMODS_REPO": "zfs-aurora-complex-akmods",
   "DEFAULT_BASE_IMAGE": "ghcr.io/ublue-os/aurora-dx:stable",
   "STABLE_SIGNAL_IMAGE": "ghcr.io/ublue-os/aurora-dx:stable",
-  "DEFAULT_BUILD_CONTAINER_IMAGE": "ghcr.io/ublue-os/devcontainer@sha256:4fd4d8ffa37f13604668123e77332fbb8bf5ea16b24fdcc921483e9dc0fc6479",
+  "DEFAULT_BUILD_CONTAINER_IMAGE": "ghcr.io/ublue-os/devcontainer@sha256:5355079721d07e3f7149184c630682183693cf1f65941ce6f92d961cd3468a77",
   "DEFAULT_ZFS_MINOR_VERSION": "2.4"
 }
