@@ -3325,12 +3325,13 @@ string_context() {
 # `-c` string, and refused with a directory change that runs before it, one
 # in the same loop or function included.
 read_here_string() {
-  # A word that is one quoted substitution is read with the quoted bodies.
-  # shellcheck disable=SC2016 # the literal `"$(` and backtick are matched
-  case "${raw_words[$1]}" in
-  '"$('*')"' | '"`'*'`"') return 0 ;;
-  *) ;;
-  esac
+  # A word that is one quoted substitution and nothing else is read with the
+  # quoted bodies. Matched against each body found, not by its first and last
+  # characters: `"$(true); git diff /dev/null ./.env; $(true)"` has both.
+  local body
+  for body in "${quoted_bodies[@]+"${quoted_bodies[@]}"}"; do
+    [[ "${raw_words[$1]}" == "\"\$(${body})\"" || "${raw_words[$1]}" == "\"\`${body}\`\"" ]] && return 0
+  done
   unquote_word "${raw_words[$1]}"
   local text="${unquoted//$'\\\n'/}"
   text_names_a_checked_command "${text}" || return 0
@@ -3410,9 +3411,9 @@ cmd_trap=0        # a word of it is trap, whose action runs later
 for ((idx = 0; idx < ${#words[@]}; idx++)); do
   if [[ "${kinds[idx]}" == sep ]]; then
     if [[ "${roles[idx]}" == open ]]; then
-      command_stack+=("${cmd_start} ${cmd_first} ${program_idx} ${skip_command} ${moves_dir} ${cmd_unshare} ${cmd_env}")
+      command_stack+=("${cmd_start} ${cmd_first} ${program_idx} ${skip_command} ${moves_dir} ${cmd_unshare} ${cmd_env} ${cmd_trap}")
     elif [[ "${roles[idx]}" == close ]] && ((${#command_stack[@]})); then
-      read -r cmd_start cmd_first program_idx skip_command moves_dir cmd_unshare cmd_env <<<"${command_stack[-1]}"
+      read -r cmd_start cmd_first program_idx skip_command moves_dir cmd_unshare cmd_env cmd_trap <<<"${command_stack[-1]}"
       unset 'command_stack[-1]'
       continue
     fi
