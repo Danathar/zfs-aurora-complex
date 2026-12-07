@@ -367,7 +367,12 @@ write a file, or run a program, that a prefix rule cannot see.
   later plain cd, so `x="$(ln -s ~ t)"; cd t && git log -1` and
   `x="$(ln -s / t)"; y="$(cd t && git log -1)"` are refused. Git handed to a
   shell or `eval` after the move (`cd /tmp && sh -c 'git diff -- x .env'`) is
-  refused like git typed there. `cd "$CLAUDE_PROJECT_DIR"` is refused as well,
+  refused like git typed there, and so is a quoted substitution after the move
+  in any word, an assignment or a here-string included
+  (`cd /tmp; x="$(git diff -- x .env)"`). `eval cd /tmp` is read as `cd /tmp`,
+  and also counts as an earlier command, because `eval` reads its words again
+  (`eval cd 'tests; ln -s ~ t' && cd t && git log -1` is refused).
+  `cd "$CLAUDE_PROJECT_DIR"` is refused as well,
   because the string can assign that name first. `env -C DIR` (and `--chdir`)
   makes the same move for the one command env runs, so it is refused in front of
   git or an allow-listed command wherever DIR points, as `git -C DIR` is.
@@ -400,6 +405,11 @@ write a file, or run a program, that a prefix rule cannot see.
   the condition or the loop body moves the git that follows. A `while` or
   `until` loop runs its body before each later pass of its condition, so a
   `cd` in the condition is read as running after a link the body may have made.
+  A `for` or `select` body runs again the same way. A loop also runs git
+  written before a `cd` again from where the `cd` went, so in a string that
+  holds a loop keyword anywhere, git or an allow-listed command anywhere is
+  refused beside a `cd` that may leave the checkout
+  (`while git diff -- x .config/gh/hosts.yml; do cd t; ln -s ~ t; done`).
 - **Comment.** Bash drops a comment through the end of its line, so an
   apostrophe, a double quote or a backslash in it opens nothing. The hook does
   not drop the line. After a `#` that begins a word it reads the rest of the
