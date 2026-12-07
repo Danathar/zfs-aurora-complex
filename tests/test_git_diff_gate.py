@@ -4577,6 +4577,37 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "directory change",
+        "bash <<<'git log -1' >out",
+        "refused",
+        "a here-string's script inherits the command's writing redirection",
+        "is a program this gate neither checks nor steps over",
+    ),
+    Row(
+        "directory change",
+        'bash <<<"`git log -1`"',
+        "allowed",
+        "a here-string that is one quoted backtick substitution is read as its body, not as a name",
+    ),
+    Row(
+        "directory change",
+        "<<<'git diff /dev/null ./.env'; bash",
+        "allowed",
+        "a here-string with no program ends with its command and feeds no later shell",
+    ),
+    Row(
+        "directory change",
+        "-p $x",
+        "allowed",
+        "-p with no time before it is the command's name, so the next word is an argument",
+    ),
+    Row(
+        "directory change",
+        "true; -p $x",
+        "allowed",
+        "only time takes -p, so after another command -p is still the name",
+    ),
+    Row(
+        "directory change",
         'x="$(git log -1)"; cd tests',
         "allowed",
         "a substitution before a cd, outside a loop, has already run",
