@@ -598,6 +598,7 @@ open_heredocs() {
 quoted_bodies=()  # the bodies to read
 quoted_unended=() # the text after each one with no end found
 quoted_starts=()  # where in the string each body to read starts
+quoted_typed=()   # each one found, as typed with its delimiters
 quoted_end=-1     # index of the character that closes the one being passed
 quoted_resync=0   # 1 until the state of the split is checked there
 quoted_extglob=0  # extglob_depth where that substitution opened
@@ -747,6 +748,7 @@ quoted_substitution() {
       body+="${c}"
     done
     quoted_bodies+=("${body}")
+    quoted_typed+=("${command_string:$1:k-$1+1}")
     quoted_starts+=("$1")
     quoted_end=${k}
   elif matching_paren "$(($1 + 2))"; then
@@ -758,6 +760,7 @@ quoted_substitution() {
       return 0
     fi
     quoted_bodies+=("${command_string:$1+2:k-$1-2}")
+    quoted_typed+=("${command_string:$1:k-$1+1}")
     quoted_starts+=("$1")
     quoted_end=${k}
   else
@@ -1098,6 +1101,7 @@ wrapper_name=''
 in_backtick=0
 array_values=0 # inside `NAME=(`, no word but a quoted substitution seen yet
 time_options=0 # the word before was `time` or its -p, so -p or -- is its own
+coproc_at=-2   # index of the last `coproc` read as a keyword
 name_stack=() # the outer command's state, while a `$(...)` is being read
 
 # Whether a word in the name position is spelled literally: no `$`, no
@@ -1307,11 +1311,18 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   fi
   time_options=0
   [[ "${word}" == time ]] && time_options=1
-  if ((idx)) && [[ "${raw_words[idx - 1]}" == coproc ]]; then
+  if ((coproc_at == idx - 1)); then
     case "${raw_words[idx + 1]-}" in
     '{' | if | while | until | for | select | case | '[[') continue ;;
     *) ;;
     esac
+  fi
+  # `coproc` is a keyword only unquoted and where bash takes a reserved word:
+  # not behind a wrapper, an assignment or a redirection. Spelled the same
+  # elsewhere (`<<<coproc cd if`), the word after it is the command's name.
+  if [[ "${raw_word}" == coproc ]] && ((!after_wrapper)) &&
+    { ((!idx)) || { [[ "${kinds[idx - 1]}" != target ]] && ((!${name_assignments[idx - 1]:-0})); }; }; then
+    coproc_at=${idx}
   fi
   case "${word}" in
   '{' | '}' | '!' | if | then | else | elif | fi | do | done | while | until | time | coproc)
@@ -3326,11 +3337,12 @@ string_context() {
 # in the same loop or function included.
 read_here_string() {
   # A word that is one quoted substitution and nothing else is read with the
-  # quoted bodies. Matched against each body found, not by its first and last
-  # characters: `"$(true); git diff /dev/null ./.env; $(true)"` has both.
-  local body
-  for body in "${quoted_bodies[@]+"${quoted_bodies[@]}"}"; do
-    [[ "${raw_words[$1]}" == "\"\$(${body})\"" || "${raw_words[$1]}" == "\"\`${body}\`\"" ]] && return 0
+  # quoted bodies. Matched against each substitution found, not by its first and
+  # last characters: `"$(true); git diff /dev/null ./.env; $(true)"` has both.
+  # As typed, since a backtick body is stored with its escapes removed.
+  local typed
+  for typed in "${quoted_typed[@]+"${quoted_typed[@]}"}"; do
+    [[ "${raw_words[$1]}" == "\"${typed}\"" ]] && return 0
   done
   unquote_word "${raw_words[$1]}"
   local text="${unquoted//$'\\\n'/}"
