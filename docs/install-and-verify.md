@@ -15,7 +15,7 @@ ZFS actually works afterwards, and verifying the image signature by hand.
 > daily-driven on real hardware with real ZFS pools — but that means the bar it
 > has cleared is "safe enough for one person's own machines," not a vendor
 > support commitment to anyone else. The pipeline builds, signs, and promotes
-> automatically (see "Safety Model" above), but nothing in it currently boots
+> automatically (see ["Safety Model"](./safety-model.md#safety-model)), but nothing in it currently boots
 > the image or imports a pool before `:latest` moves. Switching a machine you
 > depend on onto this image means trusting that bar, not a guarantee.
 

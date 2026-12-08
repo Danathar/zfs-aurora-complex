@@ -24,7 +24,7 @@ docs/                                 teaching-style documentation
 - `.github/workflows/build.yml`
   - main push/schedule/manual workflow
   - candidate-first build and promotion
-  - scheduled runs skip when the upstream Aurora base image has not advanced since the last promoted image (see "Safety Model" above)
+  - scheduled runs skip when the upstream Aurora base image has not advanced since the last promoted image (see ["Scheduled-Build Gate"](./architecture-overview.md#0-scheduled-build-gate))
 - `.github/workflows/build-pr.yml`
   - pull request (PR) validation build
   - no push and no signing
