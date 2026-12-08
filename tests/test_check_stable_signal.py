@@ -1333,7 +1333,17 @@ class PushPathsIgnoreTests(unittest.TestCase):
     def test_unsupported_filter_syntax_is_refused(self) -> None:
         # GitHub reads `?` as "zero or one of the preceding character", not as
         # one wildcard character, so it is refused rather than translated.
-        for pattern in ("!docs/**", "docs/[ab].md", "a+.md", "a?b", "docs/*.md?"):
+        # Three stars are refused because GitHub does not define them and the
+        # two natural readings of `a/***/b` disagree about whether `a/b` matches.
+        for pattern in (
+            "!docs/**",
+            "docs/[ab].md",
+            "a+.md",
+            "a?b",
+            "docs/*.md?",
+            "a/***/b",
+            "***",
+        ):
             with self.subTest(pattern=pattern), self.assertRaisesRegex(
                 CiToolError, "Unsupported path filter syntax"
             ):

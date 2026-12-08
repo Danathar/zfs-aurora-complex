@@ -143,6 +143,21 @@ class ZfsLineNoticeMainTests(unittest.TestCase):
                 self.assertEqual(outputs, {"notify": "false", "title": "", "body": ""})
                 self.assertEqual(summary, "")
 
+    def test_a_manifest_value_cannot_break_out_of_its_code_span(self) -> None:
+        outputs, _summary = self.run_main(
+            inputs={
+                "latest_zfs_minor_version": "2.4",
+                "zfs_minor_version": "2.5",
+                "zfs_version": "2.5.1`\r\n# injected",
+                "kernel_release": "",
+            },
+            promoted="true",
+        )
+        body = outputs["body"]
+        self.assertIn("OpenZFS `2.5.1# injected`", body)
+        self.assertNotIn("\n# injected", body)
+        self.assertIn("kernel `unknown`", body)
+
     def test_without_a_step_summary_the_outputs_are_still_written(self) -> None:
         # Outside Actions there is no GITHUB_STEP_SUMMARY. The notice must still
         # reach the step outputs, and no summary file is invented.
