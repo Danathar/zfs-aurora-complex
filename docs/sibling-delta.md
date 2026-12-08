@@ -40,8 +40,10 @@ to the sister repository too, open a port issue there and mark the row
 
 Last sister commit reviewed: `0ef54590cd9feb038259ea79a82b24bbc282f473`
 
-The rows that cite #368 were compared again with the sister at
-`b7fbf65`. The other rows were not part of that comparison.
+The rows that cite #368, and the `akmods_build_and_publish.py` and
+`cli.py` rows, were compared again with the sister at
+`b7fbf65bdbcf31bedeea33923f0f6e1eb35e16d8`. The other rows were not part
+of that comparison.
 
 ## Modules
 
