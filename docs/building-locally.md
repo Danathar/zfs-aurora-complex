@@ -21,7 +21,7 @@ into content-addressed chunks with [Chunkah](https://github.com/coreos/chunkah)
 before it is pushed and signed. The ZFS install step inspects every detected
 kernel, treats only the newest as the supported primary kernel, and installs
 just that kernel's `kmod-zfs` package — older bundled kernels are not treated
-as supported ZFS targets, matching the recovery policy above. For the full
+as supported ZFS targets, matching the [recovery policy](./safety-model.md#assumptions-and-recovery-policy). For the full
 build steps, the Fedora-version detection details, and the Chunkah rechunk
 mechanics, see ["Input Resolution"](./architecture-overview.md#1-input-resolution) through
 ["Content-Based Layering With Chunkah"](./architecture-overview.md#content-based-layering-with-chunkah) in the
