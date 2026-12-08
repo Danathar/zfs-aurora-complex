@@ -294,6 +294,38 @@ class FailureSummaryTests(unittest.TestCase):
         self.assertIn("A new key needs the owner", summary)
         self.assertIn("nothing in this pipeline adds one", summary)
 
+    def test_a_network_error_in_the_same_log_does_not_hide_the_signing_key(self) -> None:
+        log = (
+            "Curl error (28): Timeout was reached for https://example.invalid\n"
+            "gpg:                using RSA key 0123456789ABCDEF0123456789ABCDEF01234567\n"
+            "gpg: Can't check signature: No public key\n"
+            "ZFS tarball signature verification FAILED! See README.md for OpenZFS key updates.\n"
+        )
+
+        kind, _matched = classify_log_text(log, kernel_release="7.3.1-100.fc45.x86_64")
+        summary = build_failure_summary(
+            failure_kind=kind,
+            kernel_release="7.3.1-100.fc45.x86_64",
+            log_text=log,
+        )
+
+        self.assertEqual(kind, FAILURE_KIND_TRANSIENT_NETWORK)
+        self.assertIn("key `0123456789ABCDEF0123456789ABCDEF01234567`", summary)
+
+    def test_a_passed_signature_check_before_another_failure_is_not_reported(self) -> None:
+        summary = build_failure_summary(
+            failure_kind=FAILURE_KIND_TRANSIENT_NETWORK,
+            kernel_release="7.3.1-100.fc45.x86_64",
+            log_text=(
+                "gpg:                using RSA key 0123456789ABCDEF0123456789ABCDEF01234567\n"
+                'gpg: Good signature from "OpenZFS"\n'
+                "Curl error (28): Timeout was reached for https://example.invalid\n"
+            ),
+        )
+
+        self.assertIn("download mirror or network service", summary)
+        self.assertNotIn("signing key", summary)
+
     def test_a_signature_failure_without_a_key_line_still_says_so(self) -> None:
         summary = build_failure_summary(
             failure_kind=FAILURE_KIND_UNKNOWN,

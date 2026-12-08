@@ -28,6 +28,11 @@ def _line(value: object) -> tuple[int, int] | None:
     return int(match.group(1)), int(match.group(2))
 
 
+def _plain(value: object) -> str:
+    """A manifest value as one plain line that cannot close a code span."""
+    return re.sub(r"[`\r\n]", "", str(value or ""))
+
+
 def line_move(inputs: dict, *, promoted: bool) -> tuple[str, str] | None:
     """
     Return `(previous line, new line)` when this build moved `:latest` to a newer line.
@@ -62,7 +67,15 @@ def notice_body(
     locked_zfs_version: bool = False,
     run_url: str,
 ) -> str:
-    """Word the notice from what the manifest records, not from a guessed cause."""
+    """
+    Word the notice from what the manifest records, not from a guessed cause.
+
+    There are three causes. A replay whose lock pinned an OpenZFS version took
+    it from the lock. A replay whose lock named no version chose it as usual
+    for the replayed base's kernel. Any other run either moved on its own
+    because only the newer line supports the kernel, or built after a change to
+    the configured line was merged.
+    """
     facts = (
         f"`:latest` now runs OpenZFS `{zfs_version}`, on the {selected} line. The image "
         f"before it ran the {previous} line."
@@ -129,8 +142,8 @@ def main() -> None:
     body = notice_body(
         previous=previous,
         selected=selected,
-        zfs_version=str(inputs.get("zfs_version") or ""),
-        kernel_release=str(inputs.get("kernel_release") or "unknown"),
+        zfs_version=_plain(inputs.get("zfs_version")),
+        kernel_release=_plain(inputs.get("kernel_release")) or "unknown",
         replayed_lock=inputs.get("use_input_lock") is True,
         locked_zfs_version=inputs.get("zfs_version_locked") is True,
         run_url=run_url,
