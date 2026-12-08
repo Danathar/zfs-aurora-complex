@@ -144,6 +144,17 @@ def zfs_max_kernel_is_below_resolved_kernel(log_text: str, kernel_release: str) 
 
 def build_failure_summary(*, failure_kind: str, kernel_release: str, log_text: str) -> str:
     """Build the human-readable reason shown in artifacts and job summaries."""
+    # Ahead of every failure kind: the build stops at a failed signature check, so
+    # other matches in the log, such as a mirror dnf failed over from, did not stop it.
+    if OPENZFS_SIGNATURE_FAILED_RE.search(log_text):
+        key_match = GPG_SIGNING_KEY_RE.search(log_text)
+        key = f"key `{key_match.group(1).upper()}`" if key_match else "no key id"
+        return (
+            "The OpenZFS signature did not verify with a pinned OpenZFS signing key. "
+            f"gpg reported {key}. Possible reasons: a corrupt or incomplete download, or a "
+            "release signed with a new key. A new key needs the owner, and nothing in this "
+            "pipeline adds one. The build fails closed and image promotion was skipped."
+        )
     zfs_version, max_kernel = zfs_metadata_from_log(log_text)
     if (
         failure_kind == FAILURE_KIND_UPSTREAM_COMPAT
@@ -177,15 +188,6 @@ def build_failure_summary(*, failure_kind: str, kernel_release: str, log_text: s
             "`build.yml` or wait for the next scheduled run; if it fails the same way again, "
             "read the log, because a mirror that failed over can leave these lines behind a "
             "different error. Image promotion was skipped."
-        )
-    if OPENZFS_SIGNATURE_FAILED_RE.search(log_text):
-        key_match = GPG_SIGNING_KEY_RE.search(log_text)
-        key = f"key `{key_match.group(1).upper()}`" if key_match else "no key id"
-        return (
-            "The OpenZFS signature did not verify with a pinned OpenZFS signing key. "
-            f"gpg reported {key}. Possible reasons: a corrupt or incomplete download, or a "
-            "release signed with a new key. A new key needs the owner, and nothing in this "
-            "pipeline adds one. The build fails closed and image promotion was skipped."
         )
     return "The akmods build failed, but no known compatibility pattern matched the log."
 
