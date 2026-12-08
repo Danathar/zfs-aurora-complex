@@ -9,7 +9,8 @@ Whether a difference really is deliberate is a review question. Whether a
 `same` row is true is not: given a checkout of the sister repository in
 SIBLING_DELTA_SISTER_CHECKOUT, SameRowsMatchSisterTests compares every `same`
 row byte for byte. Without that variable it is skipped, so the suite still
-runs offline; this file never fetches the sister itself.
+runs offline; this file never fetches the sister itself. The `suite` job of
+.github/workflows/nightly-compliance.yml checks out the sister and sets it.
 """
 
 from __future__ import annotations

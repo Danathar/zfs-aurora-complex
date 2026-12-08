@@ -21,6 +21,12 @@ fails when a module, build step, test tool, safety-critical test module or image
 build file has no row, when a row names one that no longer
 exists, or when a status is not one of the forms below.
 
+Those checks do not read the sister repository. The nightly run
+([`nightly-compliance.yml`](../.github/workflows/nightly-compliance.yml)) does:
+it checks out the sister's default branch and fails when a `same` row is not
+byte-identical there, or the sister has no such file. A change made in either
+repository can turn it red. It does not check the other statuses.
+
 **When to update it:** in the same pull request that changes a `ci_tools/`
 module, a `.github/actions/` build step, a test tool, a safety-critical test
 module or an image build file,
