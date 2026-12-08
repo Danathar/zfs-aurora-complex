@@ -2,12 +2,13 @@
 Script: tests/test_workflow_nightly_compliance.py
 What: Tests the shell bodies of .github/workflows/nightly-compliance.yml -- the published-image
 job's signature check and the suite job's coverage-gate step -- by extracting them from the
-workflow and executing them against recording stubs.
+workflow and executing them against recording stubs, and reads the suite job's two steps that
+compare docs/sibling-delta.md's `same` rows with the sister repository.
 Doing: Parses the workflow with PyYAML, pulls out the `run:` body of a named step, and runs it
 under the same shell GitHub uses for `shell: bash`, with `skopeo`, `cosign` and `python3`
 replaced by scripts on PATH that record their argv instead of reaching a registry.
 Why: Every other signature check in this repository runs at publish time against an image the
-same run just built. This workflow's two shell bodies run only at 05:00 UTC, with nothing
+same run just built. Those two shell bodies run only at 05:00 UTC, with nothing
 executing them on a pull request. That left three claims resting on shell alone -- that cosign verifies the digest skopeo just inspected rather than the moving tag,
 that the workflow verifies with the same flags docs/install-and-verify.md tells users to pass,
 and that a red coverage gate is not swallowed by the `| tee` that copies it into the step
@@ -50,6 +51,7 @@ import unittest
 from pathlib import Path
 
 from tests.bash_launcher import BASH, run_bash
+from tests.test_sibling_delta_doc import SISTER_ENV
 
 try:
     import yaml
@@ -66,6 +68,8 @@ VERIFY_STEP = "Verify the published :latest signature"
 COVERAGE_STEP = "Check per-file coverage decisions"
 NIGHTLY_TEST_STEP = "Run tests"
 NIGHTLY_LINT_INSTALL_STEP = "Install test runner and linter"
+SISTER_STEP = "Check same rows against the sister"
+SISTER_REPOSITORY = "Danathar/zfs-kinoite-complex"
 
 # What GitHub runs a `shell: bash` step with. The flags are not decoration: `-o pipefail` is the
 # only reason the coverage step's exit status is check_coverage.py's rather than tee's, and the
@@ -436,6 +440,61 @@ class CoverageDecisionStepTests(unittest.TestCase):
             "the pipeline reported success while the coverage gate failed; without `-o pipefail` "
             "-- which only `shell: bash` supplies -- this step can never turn the nightly run red",
         )
+
+
+@unittest.skipIf(yaml is None, "PyYAML is not installed")
+class SisterComparisonStepTests(unittest.TestCase):
+    """
+    The comparison of `same` rows is skipped unless a sister checkout is named, and a skipped
+    test passes. So the nightly job must both fetch the sister and point the test at it.
+    """
+
+    def setUp(self) -> None:
+        workflow = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+        self.steps = workflow["jobs"]["suite"]["steps"]
+        self.compare = _step(SISTER_STEP)
+        checkouts = [
+            step
+            for step in self.steps
+            if step.get("with", {}).get("repository") == SISTER_REPOSITORY
+        ]
+        self.assertEqual(len(checkouts), 1, "the suite job must check out the sister once")
+        self.checkout = checkouts[0]
+
+    def test_the_step_runs_the_comparison_on_the_checked_out_sister(self) -> None:
+        self.assertEqual(
+            _run_body(SISTER_STEP).strip(), "python3 -m unittest tests.test_sibling_delta_doc -v"
+        )
+        self.assertEqual(
+            self.compare.get("env", {}).get(SISTER_ENV),
+            "${{ github.workspace }}/" + self.checkout["with"]["path"],
+            "without this variable naming the sister checkout the comparison is skipped and "
+            "the step passes having compared nothing",
+        )
+
+    def test_the_sister_checkout_is_pinned_and_keeps_no_credential(self) -> None:
+        self.assertEqual(self.checkout["uses"], self.steps[0]["uses"])
+        self.assertRegex(self.checkout["uses"], r"^actions/checkout@[0-9a-f]{40}$")
+        self.assertEqual(
+            self.checkout["with"],
+            {"repository": SISTER_REPOSITORY, "path": "sister", "persist-credentials": False},
+            "no `ref`: the rows are compared with the sister's default branch",
+        )
+
+    def test_the_sister_is_fetched_after_the_suite_and_before_the_comparison(self) -> None:
+        names = [step.get("name") for step in self.steps]
+        checkout = self.steps.index(self.checkout)
+        self.assertLess(
+            names.index(COVERAGE_STEP),
+            checkout,
+            "a sister checkout made earlier would sit in the tree the lint and suite read",
+        )
+        self.assertLess(checkout, names.index(SISTER_STEP))
+
+    def test_a_difference_turns_the_job_red(self) -> None:
+        for step in (self.checkout, self.compare):
+            self.assertNotIn("continue-on-error", step)
+            self.assertNotIn("if", step)
 
 
 @unittest.skipIf(yaml is None, "PyYAML is not installed")

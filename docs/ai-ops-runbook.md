@@ -132,7 +132,9 @@ Every file in `.github/workflows/` has an entry here.
   - `published-image` red: the artifact a user would pull now no longer verifies
     against the committed `cosign.pub`. No commit is needed to cause that.
   - `suite` red with no recent commit: something in the runner changed, such as a
-    Python release or a dependency.
+    Python release or a dependency, or the sister repository changed a file that
+    [`sibling-delta.md`](./sibling-delta.md) records as `same` (the step "Check
+    same rows against the sister" fails and names the file).
 - **First:** for `published-image`, run the verify command from
   [`install-and-verify.md`](./install-and-verify.md) yourself. If it fails too,
   treat it as an incident and stop; do not re-tag or re-sign anything

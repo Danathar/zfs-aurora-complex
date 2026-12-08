@@ -66,6 +66,22 @@ jobs:
         shell: bash
         run: python3 tests/check_coverage.py | tee "${GITHUB_STEP_SUMMARY}"
 
+      # docs/sibling-delta.md says which shared files are byte-identical in
+      # the sister repository. The unit suite cannot see the sister, so a
+      # change made only there leaves a false `same` row green; this compares
+      # them. It runs after the suite so the sister checkout is not collected.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Danathar/zfs-kinoite-complex
+          path: sister
+          persist-credentials: false
+
+      - name: Check same rows against the sister
+        shell: bash
+        env:
+          SIBLING_DELTA_SISTER_CHECKOUT: ${{ github.workspace }}/sister
+        run: python3 -m unittest tests.test_sibling_delta_doc -v
+
   published-image:
     name: published-image
     runs-on: ubuntu-26.04

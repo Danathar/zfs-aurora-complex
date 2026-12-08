@@ -29,7 +29,7 @@ refuse to let a green signal stand in for it. The closest signal is
 | --- | --- | --- |
 | **build** | Actions status for `build.yml` on `main` | Did the last production run pass? |
 | **tests** | Actions status for `test.yml` on `main` | Did ruff, the unit suite and the per-module coverage floors pass on `main`? |
-| **nightly compliance** | Actions status for `nightly-compliance.yml` on `main` | Does the suite still pass, and does the published `:latest` still verify against the committed `cosign.pub`? |
+| **nightly compliance** | Actions status for `nightly-compliance.yml` on `main` | Does the suite still pass, are the files recorded as `same` still identical in the sister repository, and does the published `:latest` still verify against the committed `cosign.pub`? |
 | **last good build** | `status` branch payload written from the published `:latest` image | Is there a usable signed image, and how old is it? |
 | **OpenZFS/kernel status** | `status` branch payload written by `akmods-failure-triage.yml` | If the build is red, is it because ZFS cannot be built for the current kernel? |
 
@@ -197,7 +197,10 @@ documented command would test something users are not doing.
 It also re-runs the unit suite and the coverage gate. That is deliberate
 duplication: a dependency of the *runner* can break those with no commit on this
 side, and that failure is worth seeing on its own rather than landing on whoever
-opens the next pull request. It reads, it does not repair: it holds
+opens the next pull request. After those, the same job checks out the sister
+repository and compares every file [`sibling-delta.md`](./sibling-delta.md)
+records as `same`, because a change made only there starts no run here. It
+reads, it does not repair: it holds
 `contents: read` and nothing else.
 
 ## The checks that actually protect a booted machine
