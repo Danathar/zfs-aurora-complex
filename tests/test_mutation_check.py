@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import types
 import unittest
@@ -494,62 +495,147 @@ class CheckHookTests(unittest.TestCase):
         self.original = b"a=1\r\nb=1\n[[ x == y ]]\n"
         self.hook.write_bytes(self.original)
 
-    def run_check(self, run_mutant):
+    def run_check(self, run_mutant, *, processors=1, baseline=None):
         git = mock.Mock(return_value="@@ -1,2 +1,2 @@\n@@ -3 +3 @@\n")
-        baseline = mock.Mock()
+        # Wrapped, so the first call can be checked when a test passes a function.
+        baseline = mock.Mock(side_effect=baseline)
         with mock.patch.multiple(
             mutation_check, ROOT=self.root, git=git, run_mutant=run_mutant, baseline=baseline
-        ):
+        ), mock.patch.object(mutation_check.os, "cpu_count", return_value=processors):
             try:
                 return mutation_check.check_hook("origin/main")
             finally:
                 git.assert_called_once_with("diff", "-U0", "origin/main", "--", HOOK)
-                baseline.assert_called_once_with(HOOK_TESTS)
+                self.assertEqual(baseline.call_args_list[0], mock.call(HOOK_TESTS))
 
-    def test_runs_the_hook_tests_against_each_mutant_written_in_place(self) -> None:
-        seen = []
+    # The three mutants of `original`, in line order.
+    MUTANTS = (
+        b"a=0\r\nb=1\n[[ x == y ]]\n",
+        b"a=1\r\nb=0\n[[ x == y ]]\n",
+        b"a=1\r\nb=1\n[[ x != y ]]\n",
+    )
 
-        def run_mutant(tests):
-            seen.append(self.hook.read_bytes())
+    def test_runs_the_hook_tests_against_each_mutant_in_a_copy(self) -> None:
+        (self.root / "cosign.key").write_text("stand-in\n")
+        seen, copies = [], []
+
+        def run_mutant(tests, cwd):
             self.assertEqual(tests, HOOK_TESTS)
-            return ["killed", "survived", "timeout"][len(seen) - 1]
+            self.assertNotEqual(cwd, self.root)
+            self.assertFalse((cwd / "cosign.key").exists())
+            self.assertEqual(self.hook.read_bytes(), self.original)
+            copies.append(cwd)
+            seen.append((cwd / HOOK).read_bytes())
+            return ["killed", "survived", "killed"][self.MUTANTS.index(seen[-1])]
 
         counts, found = self.run_check(run_mutant)
-        self.assertEqual(
-            seen,
-            [
-                b"a=0\r\nb=1\n[[ x == y ]]\n",
-                b"a=1\r\nb=0\n[[ x == y ]]\n",
-                b"a=1\r\nb=1\n[[ x != y ]]\n",
-            ],
-        )
-        self.assertEqual(counts, {"killed": 1, "survived": 1, "timeout": 1})
+        self.assertEqual(seen, list(self.MUTANTS))
+        self.assertEqual(counts, {"killed": 2, "survived": 1})
         self.assertEqual(
             found,
             [{"module": HOOK, "line_number": 2, "operator": "bash/FlipFlag_1_0", "line": "b=1"}],
         )
         self.assertEqual(self.hook.read_bytes(), self.original)
+        self.assertFalse(any(copy.exists() for copy in copies))
 
-    def test_restores_the_original_bytes_when_a_run_is_interrupted(self) -> None:
+    def test_runs_one_mutant_per_processor_at_once_each_in_its_own_copy(self) -> None:
+        # Each barrier is passed only when three callers wait at it together,
+        # so one mutant after another breaks it.
+        baselines = threading.Barrier(3, timeout=30)
+        mutants = threading.Barrier(3, timeout=30)
+        copies = []
+
+        def baseline(tests, cwd=None):
+            if cwd is not None:
+                self.assertEqual((cwd / HOOK).read_bytes(), self.original)
+                baselines.wait()
+
+        def run_mutant(tests, cwd):
+            text = (cwd / HOOK).read_bytes()
+            mutants.wait()
+            self.assertEqual((cwd / HOOK).read_bytes(), text)
+            copies.append(cwd)
+            return "killed"
+
+        counts, _ = self.run_check(run_mutant, processors=3, baseline=baseline)
+        self.assertEqual(counts, {"killed": 3})
+        self.assertEqual(len(set(copies)), 3)
+
+    def test_makes_no_more_copies_than_there_are_mutants(self) -> None:
+        baseline = mock.Mock()
+        self.run_check(mock.Mock(return_value="killed"), processors=8, baseline=baseline)
+        # One in the checkout, then one in each copy.
+        self.assertEqual(len(baseline.call_args_list), 1 + len(self.MUTANTS))
+
+    def test_lists_survivors_in_line_order_whatever_order_they_finish_in(self) -> None:
+        last_finished = threading.Event()
+
+        def run_mutant(tests, cwd):
+            index = self.MUTANTS.index((cwd / HOOK).read_bytes())
+            if index == 0:
+                self.assertTrue(last_finished.wait(timeout=30))
+            elif index == 2:
+                last_finished.set()
+            return "survived"
+
+        _, found = self.run_check(run_mutant, processors=3)
+        self.assertEqual([survivor["line_number"] for survivor in found], [1, 2, 3])
+
+    def test_a_timeout_beside_other_mutants_is_decided_by_a_run_alone(self) -> None:
+        # The first mutant survives once it has the machine to itself, the
+        # second still times out, the third is never run again.
+        runs = []
+
+        def run_mutant(tests, cwd):
+            index = self.MUTANTS.index((cwd / HOOK).read_bytes())
+            again = index in runs
+            runs.append(index)
+            if index == 2:
+                return "killed"
+            return "survived" if again and index == 0 else "timeout"
+
+        counts, found = self.run_check(run_mutant, processors=3)
+        self.assertEqual(sorted(runs), [0, 0, 1, 1, 2])
+        self.assertEqual(runs[3:], [0, 1])
+        self.assertEqual(counts, {"killed": 1, "survived": 1, "timeout": 1})
+        self.assertEqual([survivor["line_number"] for survivor in found], [1])
+
+    def test_a_baseline_that_fails_in_a_copy_stops_before_any_mutant_runs(self) -> None:
+        def baseline(tests, cwd=None):
+            if cwd is not None:
+                raise subprocess.CalledProcessError(1, ["pytest"], output="1 failed\n")
+
+        run_mutant = mock.Mock()
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_check(run_mutant, processors=3, baseline=baseline)
+        run_mutant.assert_not_called()
+
+    def test_a_run_that_is_interrupted_gives_no_verdict(self) -> None:
         with self.assertRaises(KeyboardInterrupt):
             self.run_check(mock.Mock(side_effect=KeyboardInterrupt))
         self.assertEqual(self.hook.read_bytes(), self.original)
 
-    def test_restores_the_original_bytes_when_the_run_is_terminated(self) -> None:
-        # A real process and a real signal: a mock cannot show that a
-        # `finally` runs, because SIGTERM's default action skips it.
+    def test_removes_the_copies_when_the_run_is_terminated(self) -> None:
+        # A real process and a real signal: SIGTERM's default action would
+        # skip the cleanup of the temporary directory.
         started = self.root / "started"
+        scratch_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch_dir.cleanup)
+        scratch = Path(scratch_dir.name)
         child = textwrap.dedent(
             f"""
-            import sys, time
+            import sys, tempfile, time
             from pathlib import Path
             from unittest import mock
             sys.path.insert(0, {str(ROOT / "tests")!r})
             import mutation_check
 
-            def run_mutant(tests):
+            tempfile.tempdir = {str(scratch)!r}
+
+            def run_mutant(tests, cwd):
                 Path({str(started)!r}).touch()
-                time.sleep(60)
+                time.sleep(3)
+                return "killed"
 
             with mock.patch.multiple(
                 mutation_check,
@@ -564,7 +650,6 @@ class CheckHookTests(unittest.TestCase):
         for number in mutation_check.STOP_SIGNALS:
             with self.subTest(signal=signal.Signals(number).name):
                 started.unlink(missing_ok=True)
-                self.hook.write_bytes(self.original)
                 process = subprocess.Popen([sys.executable, "-c", child])
                 self.addCleanup(process.kill)
                 deadline = time.monotonic() + 30
@@ -572,10 +657,11 @@ class CheckHookTests(unittest.TestCase):
                     self.assertIsNone(process.poll(), "the child ended before mutating")
                     self.assertLess(time.monotonic(), deadline, "no mutant was written")
                     time.sleep(0.05)
-                self.assertEqual(self.hook.read_bytes(), b"a=0\r\nb=1\n[[ x == y ]]\n")
+                self.assertEqual(len(list(scratch.rglob("gate-git-diff.sh"))), 1)
+                self.assertEqual(self.hook.read_bytes(), self.original)
                 process.send_signal(number)
                 self.assertEqual(process.wait(timeout=30), 128 + number)
-                self.assertEqual(self.hook.read_bytes(), self.original)
+                self.assertEqual(list(scratch.rglob("gate-git-diff.sh")), [])
 
     def test_puts_the_previous_signal_handlers_back(self) -> None:
         before = {number: signal.getsignal(number) for number in mutation_check.STOP_SIGNALS}
@@ -842,6 +928,49 @@ class CheckYamlTests(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             self.run_check(mock.Mock(side_effect=KeyboardInterrupt))
         self.assertEqual(self.path.read_bytes(), self.original)
+
+    def test_restores_the_original_bytes_when_the_run_is_terminated(self) -> None:
+        # A real process and a real signal: a mock cannot show that a
+        # `finally` runs, because SIGTERM's default action skips it.
+        started = self.root / "started"
+        child = textwrap.dedent(
+            f"""
+            import sys, time
+            from pathlib import Path
+            from unittest import mock
+            sys.path.insert(0, {str(ROOT / "tests")!r})
+            import mutation_check
+
+            def run_mutant(tests):
+                Path({str(started)!r}).touch()
+                time.sleep(60)
+
+            with mock.patch.multiple(
+                mutation_check,
+                ROOT=Path({str(self.root)!r}),
+                git=mock.Mock(return_value="@@ -4 +4 @@\\n"),
+                baseline=mock.Mock(),
+                yaml_tests=mock.Mock(return_value=("tests/test_w.py",)),
+                run_mutant=run_mutant,
+            ):
+                mutation_check.check_yaml({self.TARGET!r}, "origin/main")
+            """
+        )
+        for number in mutation_check.STOP_SIGNALS:
+            with self.subTest(signal=signal.Signals(number).name):
+                started.unlink(missing_ok=True)
+                self.path.write_bytes(self.original)
+                process = subprocess.Popen([sys.executable, "-c", child])
+                self.addCleanup(process.kill)
+                deadline = time.monotonic() + 30
+                while not started.exists():
+                    self.assertIsNone(process.poll(), "the child ended before mutating")
+                    self.assertLess(time.monotonic(), deadline, "no mutant was written")
+                    time.sleep(0.05)
+                self.assertNotEqual(self.path.read_bytes(), self.original)
+                process.send_signal(number)
+                self.assertEqual(process.wait(timeout=30), 128 + number)
+                self.assertEqual(self.path.read_bytes(), self.original)
 
     def test_a_change_with_no_wiring_line_runs_nothing(self) -> None:
         run_mutant = mock.Mock()
@@ -1119,7 +1248,11 @@ class CheckTests(unittest.TestCase):
         with mock.patch.object(subprocess, "run") as run:
             mutation_check.baseline(tests)
         run.assert_called_once_with(
-            mutation_check.test_command(tests), check=True, capture_output=True, text=True
+            mutation_check.test_command(tests),
+            check=True,
+            capture_output=True,
+            text=True,
+            cwd=None,
         )
         command = json.dumps(" ".join(mutation_check.test_command(tests)))
         self.assertIn(command, config_text("m.py", tests))
