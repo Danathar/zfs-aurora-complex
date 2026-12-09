@@ -45,9 +45,15 @@ and its file name apart, or for an action its directory (see names_target). A ch
 reported the way a module no test imports is. Their survivors go in the same
 report and the same ledger (#349).
 
-It mutates the files in place, one mutant at a time, and restores each file
-afterwards: cosmic-ray for a Python module, a try/finally that rewrites the
-original bytes for the hook and the YAML. Run it in a checkout you are not editing.
+It mutates the Python modules and the YAML in place, one mutant at a time, and
+restores each file afterwards: cosmic-ray for a Python module, a try/finally
+that rewrites the original bytes for the YAML. Run it in a checkout you are not
+editing.
+
+The hook's mutants run in parallel, because one at a time a large change to it
+came close to the job's time limit (#466). Each processor gets a throwaway copy
+of the checkout that holds one mutant at a time, so the hook in the checkout is
+never written (see mutate_in_copies).
 
 Exit status: 0 when no unaccepted mutant survives, 1 when one does or when a
 changed module has no test file that imports it (or a changed wiring line is
@@ -59,9 +65,14 @@ from __future__ import annotations
 
 import argparse
 import ast
+import concurrent.futures
+import contextlib
+import functools
 import json
 import os
+import queue
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -112,6 +123,10 @@ WIRING_FILES = (
 )
 
 TIMEOUT_SECONDS = 120.0
+
+# What a throwaway copy of the checkout leaves out: compiled files, and the
+# private signing key a maintainer's checkout may hold, which no test needs.
+NOT_COPIED = ("__pycache__", "cosign.key", "cosign.key.*")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 # The bash mutants other than a dropped case alternative. Each pattern must
@@ -601,13 +616,13 @@ def cosmic_ray(*args: str) -> str:
     ).stdout
 
 
-def baseline(tests: tuple[str, ...]) -> None:
+def baseline(tests: tuple[str, ...], cwd: Path | None = None) -> None:
     """Run `tests` against the unmodified code; raise CalledProcessError when they fail.
 
     A test that fails without any mutant, at collection or because of the
     environment, fails against every mutant too, so each would count as killed.
     """
-    subprocess.run(test_command(tests), check=True, capture_output=True, text=True)
+    subprocess.run(test_command(tests), check=True, capture_output=True, text=True, cwd=cwd)
 
 
 def check(
@@ -626,8 +641,8 @@ def check(
     return outcomes(dump), survivors(dump, ROOT)
 
 
-def run_mutant(tests: tuple[str, ...]) -> str:
-    """Run `tests` against the mutant on disk: killed, survived or timeout."""
+def run_mutant(tests: tuple[str, ...], cwd: Path | None = None) -> str:
+    """Run `tests` against the mutant on disk in `cwd`: killed, survived or timeout."""
     try:
         result = subprocess.run(
             test_command(tests),
@@ -635,6 +650,7 @@ def run_mutant(tests: tuple[str, ...]) -> str:
             capture_output=True,
             text=True,
             timeout=TIMEOUT_SECONDS,
+            cwd=cwd,
         )
     except subprocess.TimeoutExpired:
         return "timeout"
@@ -652,6 +668,47 @@ def stop_on_signal(number: int, _frame) -> None:
     raise SystemExit(128 + number)
 
 
+@contextlib.contextmanager
+def stop_signals_raise():
+    """Turn each of STOP_SIGNALS into SystemExit for the length of the block."""
+    previous = {number: signal.signal(number, stop_on_signal) for number in STOP_SIGNALS}
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
+def with_mutant(rows: list[str], number: int, mutated: str | None) -> bytes:
+    """The file made of `rows` with line `number` replaced, or deleted when `mutated` is None."""
+    row = rows[number - 1]
+    ending = row[len(row.rstrip("\r\n")) :]
+    replacement = [] if mutated is None else [mutated + ending]
+    return "".join([*rows[: number - 1], *replacement, *rows[number:]]).encode("utf-8")
+
+
+def tally(
+    target: str,
+    rows: list[str],
+    mutants: list[tuple[int, str, str | None]],
+    verdicts: list[str],
+) -> tuple[dict[str, int], list[dict]]:
+    """Count the verdicts and key each survivor for the ledger, in the order of `mutants`."""
+    counts, found = {}, []
+    for (number, operator, _), outcome in zip(mutants, verdicts, strict=True):
+        counts[outcome] = counts.get(outcome, 0) + 1
+        if outcome == "survived":
+            found.append(
+                {
+                    "module": target,
+                    "line_number": number,
+                    "operator": operator,
+                    "line": rows[number - 1].strip(),
+                }
+            )
+    return counts, found
+
+
 def mutate_in_place(
     target: str, tests: tuple[str, ...], mutants: list[tuple[int, str, str | None]]
 ) -> tuple[dict[str, int], list[dict]]:
@@ -663,35 +720,74 @@ def mutate_in_place(
     path = ROOT / target
     original = path.read_bytes()
     rows = original.decode("utf-8").splitlines(keepends=True)
-    counts, found = {}, []
+    verdicts = []
     # SIGTERM and SIGHUP end Python without running a `finally`, which would
-    # leave a mutant in place, for the hook as the live PreToolUse hook: a
-    # timeout(1), a closed terminal or a cancelled tool call sends one.
-    # Raising instead lets the `finally` below write the original back (#332).
-    previous = {number: signal.signal(number, stop_on_signal) for number in STOP_SIGNALS}
-    try:
-        for number, operator, mutated in mutants:
-            row = rows[number - 1]
-            ending = row[len(row.rstrip("\r\n")) :]
-            replacement = [] if mutated is None else [mutated + ending]
-            text = "".join([*rows[: number - 1], *replacement, *rows[number:]])
-            path.write_bytes(text.encode("utf-8"))
-            outcome = run_mutant(tests)
-            counts[outcome] = counts.get(outcome, 0) + 1
-            if outcome == "survived":
-                found.append(
-                    {
-                        "module": target,
-                        "line_number": number,
-                        "operator": operator,
-                        "line": row.strip(),
-                    }
-                )
-    finally:
-        path.write_bytes(original)
-        for number, handler in previous.items():
-            signal.signal(number, handler)
-    return counts, found
+    # leave a mutant in place: a timeout(1), a closed terminal or a cancelled
+    # tool call sends one. Raising instead lets the `finally` below write the
+    # original back (#332).
+    with stop_signals_raise():
+        try:
+            for number, _, mutated in mutants:
+                path.write_bytes(with_mutant(rows, number, mutated))
+                verdicts.append(run_mutant(tests))
+        finally:
+            path.write_bytes(original)
+    return tally(target, rows, mutants, verdicts)
+
+
+def mutate_in_copies(
+    target: str, tests: tuple[str, ...], mutants: list[tuple[int, str, str | None]]
+) -> tuple[dict[str, int], list[dict]]:
+    """Run `tests` against each mutant of `target`, one per processor at a time.
+
+    Each worker has a copy of the checkout of its own: a mutant in a shared one
+    would be seen by the other workers' tests. The unmodified tests first run in
+    every copy at once, so a test that cannot share the machine with itself
+    stops the run instead of killing every mutant. A mutant that timed out
+    beside the others is run again alone, and that verdict stands: otherwise a
+    busy machine could turn a survivor into a timeout, which does not fail the
+    check.
+    """
+    if not mutants:
+        return {}, []
+    original = (ROOT / target).read_bytes()
+    rows = original.decode("utf-8").splitlines(keepends=True)
+    workers = min(os.cpu_count() or 1, len(mutants))
+    # The signals raise so that the copies are removed on the way out.
+    with stop_signals_raise(), tempfile.TemporaryDirectory() as workdir:
+        copies = [Path(workdir, str(index), ROOT.name) for index in range(workers)]
+        free = queue.SimpleQueue()
+        for copy in copies:
+            ignore = shutil.ignore_patterns(*NOT_COPIED)
+            shutil.copytree(ROOT, copy, symlinks=True, ignore=ignore)
+            free.put(copy)
+
+        def run_in(copy: Path, mutant: tuple[int, str, str | None]) -> str:
+            number, _, mutated = mutant
+            (copy / target).write_bytes(with_mutant(rows, number, mutated))
+            try:
+                return run_mutant(tests, copy)
+            finally:
+                (copy / target).write_bytes(original)
+
+        def run_in_a_free_copy(mutant: tuple[int, str, str | None]) -> str:
+            copy = free.get()
+            try:
+                return run_in(copy, mutant)
+            finally:
+                free.put(copy)
+
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+        try:
+            list(pool.map(functools.partial(baseline, tests), copies))
+            verdicts = list(pool.map(run_in_a_free_copy, mutants))
+        finally:
+            pool.shutdown(cancel_futures=True)
+        verdicts = [
+            run_in(copies[0], mutant) if verdict == "timeout" else verdict
+            for mutant, verdict in zip(mutants, verdicts, strict=True)
+        ]
+    return tally(target, rows, mutants, verdicts)
 
 
 def check_hook(base: str) -> tuple[dict[str, int], list[dict]]:
@@ -699,7 +795,7 @@ def check_hook(base: str) -> tuple[dict[str, int], list[dict]]:
     baseline(HOOK_TESTS)
     source = (ROOT / HOOK).read_bytes().decode("utf-8")
     lines = changed_lines(git("diff", "-U0", base, "--", HOOK))
-    return mutate_in_place(HOOK, HOOK_TESTS, bash_mutants(source, lines))
+    return mutate_in_copies(HOOK, HOOK_TESTS, bash_mutants(source, lines))
 
 
 def check_yaml(target: str, base: str) -> tuple[dict[str, int], list[dict]] | None:

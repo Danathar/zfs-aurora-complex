@@ -301,9 +301,11 @@ It also covers the git guard hook, `.claude/hooks/gate-git-diff.sh`, which is
 bash and so not a measured module. When a pull request changes it, the check
 breaks each changed line in a few fixed ways (drops one alternative from a
 `case` pattern, turns a `refuse` call into `:`, swaps `-eq`/`-ne` and
-`==`/`!=`, flips a `x=1` or `x=0` assignment), runs the three test files that
-run the hook against each one, and puts the original file back afterwards.
-Its survivors go in the same report and the same ledger (#329).
+`==`/`!=`, flips a `x=1` or `x=0` assignment) and runs the three test files
+that run the hook against each one. These run in parallel, one throwaway copy
+of the checkout per processor, so your own copy of the hook is never written; a
+break that times out beside the others is run again alone (#466). Its
+survivors go in the same report and the same ledger (#329).
 
 It covers the workflows in `.github/workflows/` and the composite actions in
 `.github/actions/` too. A changed line of the form `<key>: ${{ <expr> }}`
