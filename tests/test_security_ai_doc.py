@@ -1,7 +1,7 @@
 """
 Script: tests/test_security_ai_doc.py
 What: Joins docs/SECURITY-AI.md to the workflows, actions and tools its claims about secrets, workflow triggers and the safety-critical file list rest on.
-Doing: Reads the workflows as text, and for the signing-key guard also as decoded YAML. Checks that the seven files the page lists as needing a human decision are the ones AGENTS.md section 0 rule 2 names, that `SIGNING_SECRET` is read only by build.yml jobs that declare the `production-signing` environment, that no secret other than `SIGNING_SECRET` and `GITHUB_TOKEN` is referenced anywhere, and that each workflow's trigger is what the trigger table says. A workflow or composite action other than build.yml may not reach the key by any spelling: it may not contain an `environment` key at all (any indent, quoted or not, block or flow mapping), the word `inherit` (`secrets: inherit`), or a reusable workflow from another repository (`owner/repo/.github/workflows/`); every file, build.yml included, uses the `secrets` context only as `secrets.NAME` (not `secrets[...]`, `toJSON(secrets)` or the bare context) anywhere in its text, a `secrets:` key that opens its line aside. Each of the first three is a whole-line match on any line that is not comment-only, so a trailing comment such as `# environment: x` is refused too: reword it. The same rules then run on the file as PyYAML's BaseLoader decodes it, so an escape (`"\\x65nvironment"`), an explicit `? key`, an alias used as a key or a double-quoted line continuation cannot spell a forbidden word the text checks do not see; a file that does not parse is refused. A workflow that really needs an environment is a change to this test, which the owner makes.
+Doing: Reads the workflows as text, and for the signing-key guard also as decoded YAML. Checks that the seven files the page lists as needing a human decision are the ones AGENTS.md section 0 rule 2 names, that `SIGNING_SECRET` is read only by build.yml jobs that declare the `production-signing` environment, that no secret other than `SIGNING_SECRET` and `GITHUB_TOKEN` is referenced anywhere, and that each workflow's trigger is what the trigger table says. A workflow or composite action other than build.yml may not reach the key by any spelling: it may not contain an `environment` key at all (any indent, quoted or not, block or flow mapping), the word `inherit` (`secrets: inherit`), or a reusable workflow from another repository (`owner/repo/.github/workflows/`); every file, build.yml included, uses the `secrets` context only as `secrets.NAME` (not `secrets[...]`, `toJSON(secrets)` or the bare context; lower case only, so not `Secrets.NAME`) anywhere in its text, a `secrets:` key that opens its line aside. Each of the first three is a whole-line match on any line that is not comment-only, so a trailing comment such as `# environment: x` is refused too: reword it. The same rules then run on the file as PyYAML's BaseLoader decodes it, so an escape (`"\\x65nvironment"`), an explicit `? key`, an alias used as a key or a double-quoted line continuation cannot spell a forbidden word the text checks do not see; a file that does not parse is refused. A workflow that really needs an environment is a change to this test, which the owner makes.
 Why: The page is the statement of what an agent may touch and what a branch can cause. Its secret inventory and trigger table are copies of workflow facts; a second secret, a signing step outside the protected environment, or a changed trigger makes the page understate the blast radius.
 Goal: Make a new secret, an unprotected use of the signing secret or a changed trigger fail here until the page says so.
 
@@ -49,17 +49,22 @@ def uncommented(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
 
+# A job header may carry trailing spaces or a comment; missed, its job would pass as part of the one above.
+JOB_HEADER_RE = re.compile(r"(?m)^  ([\w-]+):[ \t]*(?:#.*)?\n")
+
+
 def jobs(text: str) -> dict[str, str]:
     body = text.split("\njobs:\n", 1)[1]
-    parts = re.split(r"(?m)^  ([\w-]+):\n", body)
+    parts = JOB_HEADER_RE.split(body)
     return dict(zip(parts[1::2], parts[2::2]))
 
 
 BUILD_KEY = "workflows/build.yml"
 SIGNING_ENV = "production-signing"
 # `secrets` as a word that is not the start of `secrets.NAME`: `secrets[`, `toJSON(secrets)`, `secrets ` and so on.
+# Any other capitalisation (`Secrets.NAME`) is refused too: the checks for a named secret match lower case only.
 # A leading dot is a property of something else (`needs.x.outputs.secrets`), not the context.
-SECRETS_CONTEXT_MISUSE_RE = re.compile(r"(?<![.\w])secrets\b(?!\.[A-Za-z_])", re.IGNORECASE)
+SECRETS_CONTEXT_MISUSE_RE = re.compile(r"(?<![.\w])(?!(?-i:secrets)\.[A-Za-z_])secrets\b", re.IGNORECASE)
 # Whole-line checks, applied to every line that is not comment-only; no YAML structure is parsed.
 ENVIRONMENT_KEY_RE = re.compile(r"""["']?\benvironment\b["']?\s*:""")
 INHERIT_RE = re.compile(r"\binherit\b")
@@ -341,12 +346,21 @@ class SigningSecretBoundaryNegativeTests(unittest.TestCase):
             "${{ secrets == '' }}",
             "${{ secrets . X }}",
             "${{ secrets.* }}",
+            "${{ Secrets.SIGNING_SECRET }}",
+            "${{ SECRETS.GITHUB_TOKEN }}",
         ):
             with self.subTest(expression=expression):
                 other = self.job(f"    runs-on: x\n    steps:\n      - run: echo {expression}\n")
                 self.assertTrue(self.refused(other))
         multiline = self.job("    runs-on: x\n    steps:\n      - run: echo ${{\n          toJSON(secrets)\n          }}\n")
         self.assertTrue(self.refused(multiline))
+
+    def test_a_job_header_with_a_trailing_comment_starts_its_own_job(self) -> None:
+        for header in ("  leak:  # c", "  leak: # c", "  leak: "):
+            with self.subTest(header=header):
+                found = jobs(self.BUILD + header + "\n    runs-on: x\n")
+                self.assertEqual(list(found), ["sign", "leak"])
+                self.assertNotIn("environment:", found["leak"])
 
     def test_the_secrets_context_in_a_bare_if_condition_is_refused(self) -> None:
         other = self.job("    runs-on: x\n    steps:\n      - if: toJSON(secrets) != ''\n        run: echo hi\n")
