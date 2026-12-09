@@ -1,7 +1,7 @@
 """
 Script: tests/test_security_ai_doc.py
 What: Joins docs/SECURITY-AI.md to the workflows, actions and tools its claims about secrets, workflow triggers and the safety-critical file list rest on.
-Doing: Reads the workflows as text, and for the signing-key guard also as decoded YAML. Checks that the seven files the page lists as needing a human decision are the ones AGENTS.md section 0 rule 2 names, that `SIGNING_SECRET` is read only by build.yml jobs (as PyYAML parses them) that declare the `production-signing` environment, that no secret other than `SIGNING_SECRET` and `GITHUB_TOKEN` is referenced anywhere, and that each workflow's trigger is what the trigger table says. A workflow or composite action other than build.yml may not reach the key by any spelling: it may not contain an `environment` key at all (any indent, quoted or not, block or flow mapping), the word `inherit` (`secrets: inherit`), or a reusable workflow from another repository (`owner/repo/.github/workflows/`); every file, build.yml included, uses the `secrets` context only as `secrets.NAME` (not `secrets[...]`, `toJSON(secrets)` or the bare context; lower case only, so not `Secrets.NAME`) anywhere in its text, a `secrets:` key that opens its line aside. Each of the first three is a whole-line match on any line that is not comment-only, so a trailing comment such as `# environment: x` is refused too: reword it. The same rules then run on the file as PyYAML's BaseLoader decodes it, so an escape (`"\\x65nvironment"`), an explicit `? key`, an alias used as a key or a double-quoted line continuation cannot spell a forbidden word the text checks do not see; a file that does not parse is refused. A workflow that really needs an environment is a change to this test, which the owner makes.
+Doing: Reads the workflows as text, and for the signing-key guard also as decoded YAML. Checks that the seven files the page lists as needing a human decision are the ones AGENTS.md section 0 rule 2 names, that `SIGNING_SECRET` is read only by build.yml jobs (as PyYAML parses them) that declare the `production-signing` environment and by nothing in build.yml outside `jobs`, that no secret other than `SIGNING_SECRET` and `GITHUB_TOKEN` is referenced anywhere, and that each workflow's trigger is what the trigger table says. A workflow or composite action other than build.yml may not reach the key by any spelling: it may not contain an `environment` key at all (any indent, quoted or not, block or flow mapping), the word `inherit` (`secrets: inherit`), or a reusable workflow from another repository (`owner/repo/.github/workflows/`); every file, build.yml included, uses the `secrets` context only as `secrets.NAME` (not `secrets[...]`, `toJSON(secrets)` or the bare context; lower case only, so not `Secrets.NAME`) anywhere in its text, a `secrets:` key that opens its line aside. Each of the first three is a whole-line match on any line that is not comment-only, so a trailing comment such as `# environment: x` is refused too: reword it. The same rules then run on the file as PyYAML's BaseLoader decodes it, so an escape (`"\\x65nvironment"`), an explicit `? key`, an alias used as a key or a double-quoted line continuation cannot spell a forbidden word the text checks do not see; a file that does not parse is refused. A workflow that really needs an environment is a change to this test, which the owner makes.
 Why: The page is the statement of what an agent may touch and what a branch can cause. Its secret inventory and trigger table are copies of workflow facts; a second secret, a signing step outside the protected environment, or a changed trigger makes the page understate the blast radius.
 Goal: Make a new secret, an unprotected use of the signing secret or a changed trigger fail here until the page says so.
 
@@ -173,6 +173,21 @@ def jobs_reading_key_without_environment(build_text: str) -> list[str]:
     ]
 
 
+def build_keys_reading_key_outside_jobs(build_text: str) -> list[str]:
+    """The build.yml top-level keys other than `jobs` under which the signing secret is read.
+
+    A workflow-level `env` reaches every step of every job, with no job naming the secret.
+    """
+
+    if yaml is None:
+        raise AssertionError("PyYAML is not installed, so build.yml's top level cannot be checked")
+    return [
+        key
+        for key, value in yaml.load(build_text, Loader=yaml.BaseLoader).items()
+        if key != "jobs" and any("secrets.SIGNING_SECRET" in scalar for scalar, _ in node_scalars(value))
+    ]
+
+
 def signing_boundary_violations(texts: dict[str, str]) -> list[str]:
     """What keeps a file other than build.yml from reaching the signing key, as `path: reason` lines.
 
@@ -247,6 +262,9 @@ class SecretInventoryTests(unittest.TestCase):
 
     def test_every_job_that_reads_it_declares_the_production_signing_environment(self) -> None:
         self.assertEqual(jobs_reading_key_without_environment(workflow("build.yml")), [])
+
+    def test_build_yml_does_not_read_it_outside_its_jobs(self) -> None:
+        self.assertEqual(build_keys_reading_key_outside_jobs(workflow("build.yml")), [])
 
     def test_no_file_other_than_build_yml_reaches_the_signing_key_by_any_spelling(self) -> None:
         self.assertEqual(signing_boundary_violations(ci_texts()), [])
@@ -370,6 +388,16 @@ class SigningSecretBoundaryNegativeTests(unittest.TestCase):
         for header in ("  leak:", "  leak:  # c", "  leak: ", '  "leak":', "  'leak':", "  leak :", "  leak: &a"):
             with self.subTest(header=header):
                 self.assertEqual(jobs_reading_key_without_environment(self.BUILD + header + body), ["leak"])
+
+    def test_the_key_read_outside_the_jobs_of_build_yml_is_caught(self) -> None:
+        self.assertEqual(build_keys_reading_key_outside_jobs(self.BUILD), [])
+        for key, block in (
+            ("env", "env:\n  K: ${{ secrets.SIGNING_SECRET }}\n"),
+            ("env", 'env: {K: "${{ secrets.SIGNING\\x5fSECRET }}"}\n'),
+            ("run-name", "run-name: ${{ secrets.SIGNING_SECRET }}\n"),
+        ):
+            with self.subTest(block=block):
+                self.assertEqual(build_keys_reading_key_outside_jobs(block + self.BUILD), [key])
 
     def test_the_secrets_context_in_a_bare_if_condition_is_refused(self) -> None:
         other = self.job("    runs-on: x\n    steps:\n      - if: toJSON(secrets) != ''\n        run: echo hi\n")
