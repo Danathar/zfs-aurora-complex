@@ -407,6 +407,8 @@ brace_would_expand() {
 raw_words=()
 words=()
 kinds=()
+# The names a `{name}>` redirection assigns a descriptor number to.
+descriptor_names=()
 redirects=() # the operator, for a `target`; empty for anything else
 globs=()     # 1 when the word carries a `*`, `?`, `[` or extglob bash would expand
 offsets=()   # where each entry starts in the command string
@@ -900,6 +902,12 @@ for ((i = 0; i < ${#command_string}; i++)); do
   '<' | '>')
     # `2>` and `10<`: the digits are the descriptor, not a word, and so is
     # bash's `{name}>` form, which allocates a descriptor into the variable.
+    # That stores the descriptor's number in the name, so `exec {HOME}>f` or
+    # `: {PATH}<<<x` sets a variable git reads with no NAME=value word: the
+    # name is kept for the settings and reach passes below.
+    if ((!redirect_pending)) && [[ "${raw_word}" =~ ^\{([A-Za-z_][A-Za-z0-9_]*)\}$ ]]; then
+      descriptor_names+=("${BASH_REMATCH[1]}")
+    fi
     if ((!redirect_pending)) && [[ "${raw_word}" =~ ^([0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})$ ]]; then
       raw_word=''
       raw_glob=0
@@ -2120,6 +2128,26 @@ names_settings_env() {
   [[ "${1%%=*}" == GIT_CONFIG* ]]
 }
 
+# The names a `declare`, `typeset` or `local` with -i or -n gave an attribute
+# that makes a later plain assignment to them reach another variable: an
+# integer's value is arithmetic (`declare -i n; n=HOME=5` assigns HOME), and
+# assigning a reference assigns the variable it names, or, before it names one,
+# picks that variable (`declare -n r; r=HOME; r=/tmp`). Filled by the settings
+# pass, which reads the whole string before the reach pass starts, so a name
+# declared later in the string counts too, which can only refuse more.
+typed_names=()
+
+# Whether `$1` (`NAME=value`, quotes removed) assigns a name in typed_names.
+assigns_typed_name() {
+  local name="${1%%=*}" typed
+  name="${name%%\[*}"
+  name="${name%+}"
+  for typed in "${typed_names[@]+"${typed_names[@]}"}"; do
+    [[ "${typed}" == "${name}" ]] && return 0
+  done
+  return 1
+}
+
 # One simple command, as the quote-removed words between two separators:
 # refuse it when it takes the settings environment away from what runs after
 # it. Read on its own pass, after every other refusal, so the messages the
@@ -2147,6 +2175,9 @@ check_settings_env_segment() {
   # command; one in front of a command changes it for that command.
   while ((i < n)) && [[ "${seg[i]}" =~ ^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?= ]]; do
     names_settings_env "${seg[i]}" && refuse "${SETTINGS_ENV_MSG}"
+    if assigns_typed_name "${seg[i]}" && [[ "${seg[i]#*=}" == *GIT_CONFIG* ]]; then
+      refuse "${SETTINGS_ENV_MSG}"
+    fi
     ((i++))
   done
   # The wrapper chain (`timeout 5 env -i git`, `nice -n 5 exec -c git`).
@@ -2248,11 +2279,14 @@ check_settings_env_segment() {
     '') break ;; # the command's name
     *)
       # Any other wrapper: step over its options, an option's value and a bare
-      # number or duration (`timeout -s KILL 5`, `nice -n 5`).
+      # number or duration (`timeout -s KILL 5`, `nice -n 5`). No option of
+      # `command` or `builtin` takes a value: the word after `command -p` is
+      # the command it runs (`command -p read GIT_CONFIG_COUNT`).
       if [[ "${word}" == -*=* ]]; then
         prev_opt=0
       elif [[ "${word}" == -* ]]; then
         prev_opt=1
+        [[ "${cur}" == command || "${cur}" == builtin ]] && prev_opt=0
       elif [[ "${word}" =~ ^[0-9.]+[smhd]?$ ]] || ((prev_opt)); then
         prev_opt=0
       else
@@ -2275,13 +2309,22 @@ check_settings_env_segment() {
   export | declare | typeset | local | readonly)
     # `export -n NAME` and `declare/typeset/local +x NAME` stop exporting it;
     # an assignment through any of them sets a new value.
-    local unexports=0
+    local unexports=0 typed=0
     for word in "${rest[@]}"; do
       [[ "${name}" == export && "${word}" =~ ^-[^-]*n ]] && unexports=1
       [[ "${name}" != export && "${word}" =~ ^\+.*x ]] && unexports=1
+      # -i and -n (see typed_names); export and readonly take neither, and
+      # `export -n` is the unexport read above.
+      [[ "${name}" != export && "${name}" != readonly && "${word}" =~ ^-[^-]*[in] ]] && typed=1
     done
     for word in "${rest[@]}"; do
       [[ "${word}" == [-+]* ]] && continue
+      if ((typed)); then
+        # The value is arithmetic, or the name of the variable referred to:
+        # `local -i n=GIT_CONFIG_COUNT=0`, `local -n r=GIT_CONFIG_COUNT`.
+        [[ "${word#*=}" == *GIT_CONFIG* ]] && refuse "${SETTINGS_ENV_MSG}"
+        typed_names+=("${word%%[[+=]*}")
+      fi
       names_settings_env "${word}" || continue
       ((unexports)) && refuse "${SETTINGS_ENV_MSG}"
       [[ "${word}" == *=* ]] && refuse "${SETTINGS_ENV_MSG}"
@@ -2381,6 +2424,9 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   esac
 done
 check_settings_env_segment "${segment_words[@]}"
+for descriptor_name in "${descriptor_names[@]+"${descriptor_names[@]}"}"; do
+  names_settings_env "${descriptor_name}" && refuse "${SETTINGS_ENV_MSG}"
+done
 
 # env -C in front of git or an allow-listed command (see `check_gated_command`).
 ((saw_env_chdir)) && refuse "${ENV_CHDIR_MSG}"
@@ -2430,6 +2476,9 @@ check_reach_segment() {
   while ((i < n)); do
     piece="${words[at[i]]}"
     [[ "${piece}" =~ ^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?= ]] || break
+    # An integer's value is arithmetic and a reference's names the variable
+    # it assigns (see typed_names), in front of a command or not.
+    assigns_typed_name "${piece}" && expr_names_reach_env "${piece#*=}" && note_reach "${at[i]}"
     ((i++))
   done
   if ((i == n)); then
@@ -2438,8 +2487,13 @@ check_reach_segment() {
     done
     return 0
   fi
+  # `command` and `builtin` run the builtin they name, after any option of
+  # their own (`command -p read HOME`); none of those options takes a value.
   while ((i < n)) && [[ "${words[at[i]]}" == command || "${words[at[i]]}" == builtin ]]; do
     ((i++))
+    while ((i < n)) && [[ "${words[at[i]]}" == -* ]]; do
+      ((i++))
+    done
   done
   ((i < n)) || return 0
   case "${words[at[i]]}" in
@@ -2482,6 +2536,23 @@ check_reach_segment() {
     # `let PATH=1` makes bash look git up in a folder named 1.
     for ((k = i + 1; k < n; k++)); do
       expr_names_reach_env "${words[at[k]]}" && note_reach "${at[k]}"
+    done
+    ;;
+  declare | typeset | local)
+    # `local HOME=/tmp` in a function sets HOME, still exported, for the git
+    # the function runs; declare and typeset assignments are refused by the
+    # export family rule as well. With -i or -n the value is arithmetic or
+    # the name of the variable referred to (`declare -i n=HOME=1`, `local -n
+    # r=HOME`), so a value naming one of them counts too.
+    local typed=0
+    for ((k = i + 1; k < n; k++)); do
+      [[ "${words[at[k]]}" =~ ^-[^-]*[in] ]] && typed=1
+    done
+    for ((k = i + 1; k < n; k++)); do
+      piece="${words[at[k]]}"
+      [[ "${piece}" == [-+]* ]] && continue
+      [[ "${piece}" == *=* ]] && names_reach_env "${piece}" && note_reach "${at[k]}"
+      ((typed)) && expr_names_reach_env "${piece#*=}" && note_reach "${at[k]}"
     done
     ;;
   *) ;;
@@ -2534,6 +2605,77 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   esac
 done
 check_reach_segment "${reach_segment[@]+"${reach_segment[@]}"}"
+
+# The places bash reads arithmetic inside one word, each of which can assign a
+# name it holds: an arithmetic expansion, quoted or not (`x="$((HOME=1))"`),
+# its legacy `$[ ]` spelling (`echo $[HOME=7]`), and the offset and length of
+# a substring expansion (`${x:HOME=1}`, `${x:0:HOME=1}`). `${x:-w}`, `${x:=w}`,
+# `${x:?w}` and `${x:+w}` are the default-value forms, not a substring, and
+# their word is not read. Sets `arith_texts` to each expression, cut at its
+# close, and `arith_close` to the text that closes one the word leaves open,
+# or to nothing: a space inside the expression splits it into several words
+# here, though bash reads it as one.
+# shellcheck disable=SC2016 # the literal `$[`, `$((` and `${` are the text matched
+word_arith_texts() {
+  local rest opener close
+  arith_texts=()
+  arith_close=''
+  for opener in '$[' '$((' '${'; do
+    case "${opener}" in
+    '$[') close=']' ;;
+    '${') close='}' ;;
+    *) close='))' ;;
+    esac
+    rest="$1"
+    while [[ "${rest}" == *"${opener}"* ]]; do
+      rest="${rest#*"${opener}"}"
+      if [[ "${opener}" == '${' ]]; then
+        [[ "${rest}" =~ ^([A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?|[0-9]+|[@*]):([^-=?+].*)?$ ]] || continue
+        arith_texts+=("${BASH_REMATCH[3]%%"${close}"*}")
+        [[ "${BASH_REMATCH[3]}" == *"${close}"* ]] || arith_close="${close}"
+      else
+        arith_texts+=("${rest%%"${close}"*}")
+        [[ "${rest}" == *"${close}"* ]] || arith_close="${close}"
+      fi
+    done
+  done
+  return 0
+}
+
+# Reads every word for those, and both operands of a `[[ ]]` number test, which
+# bash reads as arithmetic as well: `[[ x=HOME=1 -eq 1 ]]` assigns HOME. A
+# settings name in one is refused outright, as the settings pass does; HOME,
+# XDG_CONFIG_HOME or PATH counts as an assignment for the reach test below.
+arith_open=''
+in_number_test=0
+for ((idx = 0; idx < ${#words[@]}; idx++)); do
+  [[ "${kinds[idx]}" == word ]] || continue
+  if [[ -n "${arith_open}" ]]; then
+    arith_texts=("${words[idx]%%"${arith_open}"*}")
+    [[ "${words[idx]}" == *"${arith_open}"* ]] && arith_open=''
+  else
+    word_arith_texts "${words[idx]}"
+    arith_open="${arith_close}"
+    case "${words[idx]}" in
+    '[[') in_number_test=1 ;;
+    ']]') in_number_test=0 ;;
+    -eq | -ne | -lt | -le | -gt | -ge)
+      ((in_number_test)) && arith_texts+=("${words[idx - 1]}" "${words[idx + 1]-}")
+      ;;
+    *) ;;
+    esac
+  fi
+  for arith_text in "${arith_texts[@]+"${arith_texts[@]}"}"; do
+    [[ "${arith_text}" == *GIT_CONFIG* ]] && refuse "${SETTINGS_ENV_MSG}"
+    expr_names_reach_env "${arith_text}" && note_reach "${idx}"
+  done
+done
+
+# A `{name}>` redirection naming one of them (see descriptor_names) is refused
+# wherever it stands: on git's own command it assigns before git starts.
+for descriptor_name in "${descriptor_names[@]+"${descriptor_names[@]}"}"; do
+  names_reach_env "${descriptor_name}" && refuse "${REACH_ENV_MSG}"
+done
 ((reach_idx >= 0 && gate_idx > reach_idx)) && refuse "${REACH_ENV_MSG}"
 
 # The whole string with quoting removed, for the one test that is a substring

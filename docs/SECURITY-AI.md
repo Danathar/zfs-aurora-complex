@@ -341,8 +341,13 @@ write a file, or run a program, that a prefix rule cannot see.
   variables (`GIT_CONFIG_COUNT=0;`). git then reads `planted/.gitconfig`, or runs
   a `git` file a branch committed under `planted/`. The other ways to assign a
   name are refused as well: `read HOME`, `printf -v HOME`, `mapfile PATH`,
-  `let PATH=1`, an arithmetic command or expansion (`(( PATH = 1 ))`),
-  `getopts a PATH`, `select` and `for HOME in ...`.
+  `let PATH=1`, an arithmetic command or expansion (`(( PATH = 1 ))`), quoted or
+  not, and the other places bash reads arithmetic: `$[HOME=7]`, a substring's
+  offset or length (`${x:0:HOME=1}`) and a `[[ ]]` number test
+  (`[[ x=HOME=1 -eq 1 ]]`), `getopts a PATH`, `select`, `for HOME in ...`,
+  `local HOME=...` in a function, a `declare`/`local` `-i` or `-n` variable
+  whose value or later assignment names one of them, a descriptor variable
+  (`exec {HOME}>/dev/null`), and `read` or `printf -v` behind `command -p`.
 - **Directory change.** Every operand check resolves paths against the checkout,
   so `cd /some/dir && git diff -- a.env b` passed as two in-tree operands, then
   git ran outside any repository, fell back to `--no-index` on its own and printed
