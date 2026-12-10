@@ -53,7 +53,7 @@ OPTIONAL_FIELDS = {"wraps", "cwd"}
 
 # SHA-256 of the canonical tests/fixtures/gate-refusal-corpus.json in
 # Danathar/atomic-image-builder. Copy the file from there; never edit it here.
-CANONICAL_SHA256 = "9bf108524b77b02aa1feeb3b96c129a6fe27df902314bc728e9b0d396e7479af"
+CANONICAL_SHA256 = "a861f50cdb2e0fee0874c68d501c9a49f64d6d4d56dcbb0bf931450d1e44e510"
 
 # Allow rows this gate refuses on purpose, each with the rule that refuses it.
 # They are still run: each one is asserted to be refused, so a gate that
@@ -70,6 +70,11 @@ OVER_REFUSED: dict[str, str] = {
         "a cd target with a `$` in it counts as leaving the checkout (CHDIR_MSG), "
         "since the hook cannot know what it expands to, so `cd \"$CLAUDE_PROJECT_DIR\"` "
         "is refused with or without CDPATH"
+    ),
+    "config-reach-allow-declare-integer": (
+        "an assignment through declare is refused before git or an allow-listed command "
+        "whatever it names (EXPORT_ENV_MSG): the builtin is refused rather than its "
+        "options read, so `declare -i n=1` is refused like `declare -x n=1`"
     ),
 }
 
