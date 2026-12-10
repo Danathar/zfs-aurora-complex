@@ -377,6 +377,11 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             """x="${a:-${y:-"'"}}"; git log --output=cosign.pub -1""",
             """x="${y#'"'}"; git log -p --output=cosign.pub -1""",
             """HOME=/tmp; x="${y:-"'"}"; git log -p""",
+            # Bash pairs these apostrophes even after `:-`, so the expansion
+            # ends past the first `}"` and the git command runs.
+            """echo "${x:-'}"'}"; git log --output=x -1; echo '""",
+            """echo "${v#'a'}${v#'}'}"; git log -1""",
+            r"""echo "${v#$'\''}${y:-"'"}"; git log -1""",
         ):
             with self.subTest(command=command):
                 self.assertRefused(command, "holds quotes of its own")
@@ -386,6 +391,10 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             """echo "${x:-don't}"; git log -1""",
             r"""echo "${v//\"/}"; git log -1""",
             'echo "${x:-";"}"',
+            # A closing quote is not an opener for a run into later commands.
+            """echo "${v#'v'}"; git log --format='%h' -1""",
+            """x="${f%'.txt'}"; git log --grep='fix' -1""",
+            """echo "${x:-'a'}"; git log --format='%h' -1""",
         ):
             with self.subTest(command=command):
                 self.assertAllowed(command)

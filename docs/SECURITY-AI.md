@@ -350,9 +350,9 @@ write a file, or run a program, that a prefix rule cannot see.
   (`exec {HOME}>/dev/null`), and `read` or `printf -v` behind `command -p`.
 - **Quotes nested in a quoted expansion.** Bash nests the quotes inside
   `"${ }"` and the gate pairs them flat, so `x="${y:-"'"}"` hid every later
-  command from it. Such an expansion whose inner quotes hold a quote mark, a
-  brace, an operator or a `#` is refused in a string that names git or an
-  allow-listed command.
+  command from it. Such an expansion is refused in a string that names git or an
+  allow-listed command when inner double quotes hold a quote mark, an operator or
+  a `#`, or inner single quotes hold a double quote or a brace.
 - **Directory change.** Every operand check resolves paths against the checkout,
   so `cd /some/dir && git diff -- a.env b` passed as two in-tree operands, then
   git ran outside any repository, fell back to `--no-index` on its own and printed

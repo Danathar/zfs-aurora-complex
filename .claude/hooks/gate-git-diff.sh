@@ -302,7 +302,7 @@ HEREDOC_BODY_MSG='blocked: the body of a here-document with an unquoted delimite
 UNENDED_SUBST_MSG='blocked: a `$(...)` inside double quotes has no end this gate can find -- a `case` inside it closes its patterns with a `)` that is not modelled, or the `(` is never closed -- and git or an allow-listed command is named after it opens. A quote mark in there can hide that command from the rest of the reading. Run the commands separately, or move the `case` out of the double quotes.'
 
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal text
-NESTED_QUOTE_MSG='blocked: a `${ }` inside double quotes holds quotes of its own around a quote mark, a brace, an operator or a `#`, and the command names git or an allow-listed command. Bash nests those quotes and this gate pairs them flat, so a command can be hidden from it. Set the value in a variable first, or run the commands separately.'
+NESTED_QUOTE_MSG='blocked: a `${ }` inside double quotes holds quotes of its own: inner double quotes around a quote mark, an operator or a `#`, or inner single quotes around a double quote or a brace, and the command names git or an allow-listed command. Bash nests those quotes and this gate pairs them flat, so a command can be hidden from it. Set the value in a variable first, or run the commands separately.'
 
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal text
 GATED_ENV_MSG='blocked: an assignment before a command (`NAME=value cmd ...`) is an environment the command runs under rather than a word of it, and for the commands this gate covers that environment changes what runs or where it goes. A git invocation carries both primitives refused elsewhere here: `GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD` runs prog once per changed path, `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external GIT_CONFIG_VALUE_0=prog` reaches that same driver under another name, `PATH=dir git diff HEAD` runs a different git, and `GIT_DIR` and `GIT_INDEX_FILE` re-point the repository the operand scan was reasoning about -- each of them from a string the allow rows match on their `git diff` prefix. The other allow-listed families are the same: `GH_HOST=other gh pr list` and `GH_CONFIG_DIR=dir gh run view 1` send the token somewhere else. A deny list of variable names is the wrong shape for this, since it would have to track git'"'"'s own environment as git grows it. Run the command without the assignment.'
@@ -807,7 +807,13 @@ nested_quote_misleads() {
       [[ "${c}" == [\;\&\|\<\>\(\)\#\'$'\n'] ]] && differs=1
     elif [[ "${c}" == "'" ]]; then
       run="${command_string:k+1}"
-      [[ "${run}" == *"'"* && "${run%%\'*}" == *[\"\{\}]* ]] && return 0
+      if [[ "${run}" == *"'"* ]]; then
+        run="${run%%\'*}"
+        [[ "${run}" == *[\"\{\}]* ]] && return 0
+        # Go on after the partner, so a closing quote is not read as an opener.
+        # In `$'..\'` that quote may be escaped, so it is not skipped there.
+        [[ "${command_string:k-1:1}" == '$' && "${run}" == *\\ ]] || k=$((k + ${#run} + 1))
+      fi
     elif [[ "${c}" == '}' ]]; then
       stack="${stack%?}"
       if [[ -z "${stack}" ]]; then
