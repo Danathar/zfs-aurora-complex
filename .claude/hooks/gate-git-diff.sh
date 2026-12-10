@@ -2847,9 +2847,39 @@ check_reach_segment "${reach_segment[@]+"${reach_segment[@]}"}"
 # `${x:?w}` and `${x:+w}` are the default-value forms, not a substring, and
 # their word is not read.
 
-# A bracket quoted or escaped on its own (`"}"`, `\)`) is text to bash, but
-# counts once quotes are removed, so the matching close cannot be trusted.
-quoted_bracket_re='(\\|['\''"])[][(){}]['\''"]|\\[][(){}]'
+# A bracket that bash reads as text, because it is quoted or escaped inside an
+# expansion (`${y%"x}"}`, `\)`), counts once quotes are removed, so the
+# matching close cannot then be trusted. Reads $1, as typed, on from the state
+# in `br_stack`, one character for each expansion, bracket and quote still
+# open, and sets `br_hit` on such a bracket. Quotes nest inside an expansion,
+# as bash nests them.
+br_stack=''
+br_hit=0
+scan_brackets() {
+  local text="$1" k c top
+  for ((k = 0; k < ${#text}; k++)); do
+    c="${text:k:1}"
+    top="${br_stack: -1}"
+    if [[ "${c}" == $'\\' && "${top}" != "'" ]]; then
+      k=$((k + 1))
+      [[ "${br_stack}" == *[\{\(\[]* && "${text:k:1}" == [][\(\)\{\}] ]] && br_hit=1
+    elif [[ "${top}" == [\'\"] && "${c}" == "${top}" ]]; then
+      br_stack="${br_stack%?}"
+    elif [[ "${top}" != "'" && "${text:k:2}" == '$'[\{\(\[] ]]; then
+      br_stack+="${text:k+1:1}"
+      k=$((k + 1))
+    elif [[ "${top}" == [\'\"] ]]; then
+      [[ "${br_stack}" == *[\{\(\[]* && "${c}" == [][\(\)\{\}] ]] && br_hit=1
+    elif [[ "${c}" == [\'\"] ]]; then
+      br_stack+="${c}"
+    elif [[ -n "${br_stack}" && "${c}" == [\{\(\[] ]]; then
+      br_stack+="${c}"
+    elif [[ "${top}${c}" == '{}' || "${top}${c}" == '()' || "${top}${c}" == '[]' ]]; then
+      br_stack="${br_stack%?}"
+    fi
+  done
+  return 0
+}
 
 # Finds each `$` of the as-typed word $1 that bash may expand. Sets `plain` to
 # the word with its quoting removed, `dollar_at` to each such `$`'s index in it
@@ -2914,13 +2944,14 @@ cut_at_close() {
 # Sets `arith_texts` to each expression word $1 opens, cut at its matching
 # close. A space or an operator inside an unquoted one splits it into several
 # entries here, though bash reads it as one, so those are joined up to the
-# close, never past a `;`, which no expression holds. With no close at all
+# close, never past a `;` of the string itself. One inside a `$(...)`, a
+# subshell or backticks within the expression is part of it. With no close at all
 # only the word itself is read: bash would run nothing, and in a comment or a
 # here-document the opener is text that must not reach the commands after it.
 # $2 is as for `scan_dollars`.
 # shellcheck disable=SC2016 # the literal `$[`, `$((` and `${` are the text matched
 word_arith_texts() {
-  local idx="$1" n at tail open close text more j untrusted
+  local idx="$1" n at tail open close text more j depth tick in_case
   arith_texts=()
   [[ "${words[idx]}" == *'$'* ]] || return 0
   scan_dollars "${raw_words[idx]}" "$2"
@@ -2936,23 +2967,44 @@ word_arith_texts() {
       ;;
     *) continue ;;
     esac
-    untrusted=0
-    [[ "${raw_words[idx]}" =~ ${quoted_bracket_re} ]] && untrusted=1
-    if cut_at_close "${text}" "${open}" "${close}" && ((!untrusted)); then
+    br_stack=''
+    br_hit=0
+    scan_brackets "${raw_words[idx]}"
+    # An evaluated word is read again once its outer quotes are gone.
+    if (($2)) && [[ "${raw_words[idx]}" == [\'\"]* ]]; then
+      br_stack=''
+      scan_brackets "${raw_words[idx]:1:${#raw_words[idx]}-2}"
+    fi
+    if cut_at_close "${text}" "${open}" "${close}" && ((!br_hit)); then
       arith_texts+=("${matched}")
       continue
     fi
     more="${text}"
-    if [[ -z "${dollar_quote[n]}" ]]; then
+    # A quoted expression is one word, unless the split cut it at a quote
+    # nested inside it.
+    if [[ -z "${dollar_quote[n]}" || "${br_stack}" == *[\{\(\[]*[\'\"]* ]] || ((br_hit)); then
+      depth=0 tick=0 in_case=0
       for ((j = idx + 1; j < ${#words[@]}; j++)); do
-        [[ "${kinds[j]}" == sep && "${command_string:offsets[j]:1}" == ';' ]] && break
+        if [[ "${kinds[j]}" == sep ]]; then
+          case "${words[j]}" in
+          '(' | '$(') ((depth++)) ;;
+          ')' | '$)') ((depth--)) ;;
+          '`') tick=$((!tick)) ;;
+          *) ;;
+          esac
+          # A `case` pattern's `)` upsets the count, so no `;` ends it then.
+          ((depth <= 0 && !tick && !in_case)) &&
+            [[ "${command_string:offsets[j]:1}" == ';' ]] && break
+        elif [[ "${words[j]}" == case ]] && ((depth > 0 || tick)); then
+          in_case=1
+        fi
         more+=" ${words[j]}"
-        [[ "${raw_words[j]}" =~ ${quoted_bracket_re} ]] && untrusted=1
-        ((untrusted)) && continue
+        scan_brackets " ${raw_words[j]}"
+        ((br_hit)) && continue
         [[ "${words[j]}" == *"${close:0:1}"* ]] && cut_at_close "${more}" "${open}" "${close}" && break
       done
     fi
-    if ((untrusted)); then
+    if ((br_hit)); then
       arith_texts+=("${more}")
     elif cut_at_close "${more}" "${open}" "${close}"; then
       arith_texts+=("${matched}")
