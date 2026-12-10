@@ -2459,7 +2459,8 @@ names_reach_env() {
 # the permission prompt.
 reach_idx=-1
 note_reach() {
-  ((reach_idx < 0)) && reach_idx=$1
+  # The earliest one counts: the passes below each start from the first word.
+  ((reach_idx < 0 || $1 < reach_idx)) && reach_idx=$1
   return 0
 }
 check_reach_segment() {
@@ -2609,35 +2610,122 @@ check_reach_segment "${reach_segment[@]+"${reach_segment[@]}"}"
 # The places bash reads arithmetic inside one word, each of which can assign a
 # name it holds: an arithmetic expansion, quoted or not (`x="$((HOME=1))"`),
 # its legacy `$[ ]` spelling (`echo $[HOME=7]`), and the offset and length of
-# a substring expansion (`${x:HOME=1}`, `${x:0:HOME=1}`). `${x:-w}`, `${x:=w}`,
+# a substring expansion (`${x:HOME=1}`, `${!x:0:HOME=1}`). `${x:-w}`, `${x:=w}`,
 # `${x:?w}` and `${x:+w}` are the default-value forms, not a substring, and
-# their word is not read. Sets `arith_texts` to each expression, cut at its
-# close, and `arith_close` to the text that closes one the word leaves open,
-# or to nothing: a space inside the expression splits it into several words
-# here, though bash reads it as one.
+# their word is not read.
+
+# A bracket quoted or escaped on its own (`"}"`, `\)`) is text to bash, but
+# counts once quotes are removed, so the matching close cannot be trusted.
+quoted_bracket_re='(\\|['\''"])[][(){}]['\''"]|\\[][(){}]'
+
+# Finds each `$` of the as-typed word $1 that bash may expand. Sets `plain` to
+# the word with its quoting removed, `dollar_at` to each such `$`'s index in it
+# and `dollar_quote` to the quote it stands in. A single-quoted or escaped `$`
+# is text (`grep '$((' f`) and is left out, unless $2 is 1: the word is then
+# run or evaluated later (see below).
+scan_dollars() {
+  local raw="$1" all="$2" quote='' escaped=0 c k
+  plain=''
+  dollar_at=()
+  dollar_quote=()
+  for ((k = 0; k < ${#raw}; k++)); do
+    c="${raw:k:1}"
+    if [[ "${c}" == '$' ]]; then
+      if ((all)) || { ((!escaped)) && [[ "${quote}" != [\'a] ]]; }; then
+        dollar_at+=("${#plain}")
+        dollar_quote+=("${quote}")
+      fi
+    fi
+    [[ "${c}" == [\'\"\\] ]] || plain+="${c}"
+    if ((escaped)); then
+      escaped=0
+    elif [[ "${c}" == $'\\' && "${quote}" != "'" ]]; then
+      escaped=1
+    elif [[ -n "${quote}" ]]; then
+      # `a` is `$'...'`, which a `'` closes and in which a backslash escapes.
+      [[ "${c}" == "${quote}" || ("${quote}" == a && "${c}" == "'") ]] && quote=''
+    elif [[ "${c}" == [\'\"] ]]; then
+      quote="${c}"
+      [[ "${c}" == "'" && k -gt 0 && "${raw:k-1:1}" == '$' ]] && quote=a
+    fi
+  done
+  return 0
+}
+
+# Cuts $1 at the `$3` that matches the opener already read, counting the nested
+# `$2 ... ` pairs, into `matched`. Fails, leaving all of $1, when there is none.
+cut_at_close() {
+  local rest="$1" open="$2" close="$3" depth=0 chunk c
+  matched=''
+  while [[ "${rest}" == *["[](){}"]* ]]; do
+    chunk="${rest%%["[](){}"]*}"
+    matched+="${chunk}"
+    rest="${rest:${#chunk}}"
+    c="${rest:0:1}"
+    if [[ "${c}" == "${open}" ]]; then
+      ((depth++))
+    elif [[ "${c}" == "${close:0:1}" ]]; then
+      if ((depth)); then
+        ((depth--))
+      elif [[ "${rest}" == "${close}"* ]]; then
+        return 0
+      fi
+    fi
+    matched+="${c}"
+    rest="${rest:1}"
+  done
+  matched="$1"
+  return 1
+}
+
+# Sets `arith_texts` to each expression word $1 opens, cut at its matching
+# close. A space or an operator inside an unquoted one splits it into several
+# entries here, though bash reads it as one, so those are joined up to the
+# close, never past a `;`, which no expression holds. With no close at all
+# only the word itself is read: bash would run nothing, and in a comment or a
+# here-document the opener is text that must not reach the commands after it.
+# $2 is as for `scan_dollars`.
 # shellcheck disable=SC2016 # the literal `$[`, `$((` and `${` are the text matched
 word_arith_texts() {
-  local rest opener close
+  local idx="$1" n at tail open close text more j untrusted
   arith_texts=()
-  arith_close=''
-  for opener in '$[' '$((' '${'; do
-    case "${opener}" in
-    '$[') close=']' ;;
-    '${') close='}' ;;
-    *) close='))' ;;
+  [[ "${words[idx]}" == *'$'* ]] || return 0
+  scan_dollars "${raw_words[idx]}" "$2"
+  for ((n = 0; n < ${#dollar_at[@]}; n++)); do
+    at="${dollar_at[n]}"
+    tail="${plain:at}"
+    case "${tail}" in
+    '$['*) open='[' close=']' text="${tail:2}" ;;
+    '$(('*) open='(' close='))' text="${tail:3}" ;;
+    '${'*)
+      [[ "${tail:2}" =~ ^!?([A-Za-z_][A-Za-z0-9_]*(\[.*\])?|[0-9]+|[@*]):([^-=?+].*)?$ ]] || continue
+      open='{' close='}' text="${BASH_REMATCH[3]}"
+      ;;
+    *) continue ;;
     esac
-    rest="$1"
-    while [[ "${rest}" == *"${opener}"* ]]; do
-      rest="${rest#*"${opener}"}"
-      if [[ "${opener}" == '${' ]]; then
-        [[ "${rest}" =~ ^([A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?|[0-9]+|[@*]):([^-=?+].*)?$ ]] || continue
-        arith_texts+=("${BASH_REMATCH[3]%%"${close}"*}")
-        [[ "${BASH_REMATCH[3]}" == *"${close}"* ]] || arith_close="${close}"
-      else
-        arith_texts+=("${rest%%"${close}"*}")
-        [[ "${rest}" == *"${close}"* ]] || arith_close="${close}"
-      fi
-    done
+    untrusted=0
+    [[ "${raw_words[idx]}" =~ ${quoted_bracket_re} ]] && untrusted=1
+    if cut_at_close "${text}" "${open}" "${close}" && ((!untrusted)); then
+      arith_texts+=("${matched}")
+      continue
+    fi
+    more="${text}"
+    if [[ -z "${dollar_quote[n]}" ]]; then
+      for ((j = idx + 1; j < ${#words[@]}; j++)); do
+        [[ "${kinds[j]}" == sep && "${command_string:offsets[j]:1}" == ';' ]] && break
+        more+=" ${words[j]}"
+        [[ "${raw_words[j]}" =~ ${quoted_bracket_re} ]] && untrusted=1
+        ((untrusted)) && continue
+        [[ "${words[j]}" == *"${close:0:1}"* ]] && cut_at_close "${more}" "${open}" "${close}" && break
+      done
+    fi
+    if ((untrusted)); then
+      arith_texts+=("${more}")
+    elif cut_at_close "${more}" "${open}" "${close}"; then
+      arith_texts+=("${matched}")
+    else
+      arith_texts+=("${text}")
+    fi
   done
   return 0
 }
@@ -2646,25 +2734,25 @@ word_arith_texts() {
 # bash reads as arithmetic as well: `[[ x=HOME=1 -eq 1 ]]` assigns HOME. A
 # settings name in one is refused outright, as the settings pass does; HOME,
 # XDG_CONFIG_HOME or PATH counts as an assignment for the reach test below.
-arith_open=''
 in_number_test=0
+runs_words=0 # after `eval` or `trap`, which run a quoted string in this shell
 for ((idx = 0; idx < ${#words[@]}; idx++)); do
+  [[ "${kinds[idx]}" == sep ]] && runs_words=0
   [[ "${kinds[idx]}" == word ]] || continue
-  if [[ -n "${arith_open}" ]]; then
-    arith_texts=("${words[idx]%%"${arith_open}"*}")
-    [[ "${words[idx]}" == *"${arith_open}"* ]] && arith_open=''
-  else
-    word_arith_texts "${words[idx]}"
-    arith_open="${arith_close}"
-    case "${words[idx]}" in
-    '[[') in_number_test=1 ;;
-    ']]') in_number_test=0 ;;
-    -eq | -ne | -lt | -le | -gt | -ge)
-      ((in_number_test)) && arith_texts+=("${words[idx - 1]}" "${words[idx + 1]-}")
-      ;;
-    *) ;;
-    esac
-  fi
+  # A quoted array reference is evaluated by the builtin given it
+  # (`printf -v 'a[$((HOME=1))]' x`), so its quotes hide nothing either.
+  evaluated=${runs_words}
+  [[ "${words[idx]}" =~ ^[A-Za-z_][A-Za-z0-9_]*\[ ]] && evaluated=1
+  word_arith_texts "${idx}" "${evaluated}"
+  case "${words[idx]}" in
+  eval | trap) runs_words=1 ;;
+  '[[') in_number_test=1 ;;
+  ']]') in_number_test=0 ;;
+  -eq | -ne | -lt | -le | -gt | -ge)
+    ((in_number_test)) && arith_texts+=("${words[idx - 1]}" "${words[idx + 1]-}")
+    ;;
+  *) ;;
+  esac
   for arith_text in "${arith_texts[@]+"${arith_texts[@]}"}"; do
     [[ "${arith_text}" == *GIT_CONFIG* ]] && refuse "${SETTINGS_ENV_MSG}"
     expr_names_reach_env "${arith_text}" && note_reach "${idx}"
