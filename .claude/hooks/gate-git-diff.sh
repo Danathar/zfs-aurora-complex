@@ -1078,10 +1078,17 @@ for ((i = 0; i < ${#command_string}; i++)); do
     # That stores the descriptor's number in the name, so `exec {HOME}>f` or
     # `: {PATH}<<<x` sets a variable git reads with no NAME=value word: the
     # name is kept for the settings and reach passes below.
-    if ((!redirect_pending)) && [[ "${raw_word}" =~ ^\{([A-Za-z_][A-Za-z0-9_]*)\}$ ]]; then
+    # `{name[0]}>` stores it in an element, and element 0 of a plain variable
+    # is the variable, so the bare name is kept. The index is arithmetic, so a
+    # name it holds is kept too.
+    if ((!redirect_pending)) && [[ "${raw_word}" =~ ^\{([A-Za-z_][A-Za-z0-9_]*)(\[(.*)\])?\}$ ]]; then
       descriptor_names+=("${BASH_REMATCH[1]}")
+      # shellcheck disable=SC2086 # split into names; no glob character is left
+      for index_name in ${BASH_REMATCH[3]//[!A-Za-z0-9_]/ }; do
+        descriptor_names+=("${index_name}")
+      done
     fi
-    if ((!redirect_pending)) && [[ "${raw_word}" =~ ^([0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})$ ]]; then
+    if ((!redirect_pending)) && [[ "${raw_word}" =~ ^([0-9]+|\{[A-Za-z_][A-Za-z0-9_]*(\[.*\])?\})$ ]]; then
       raw_word=''
       raw_glob=0
     else
@@ -2542,6 +2549,7 @@ check_settings_env_segment() {
       *) break ;;
       esac
       names_settings_env "${value}" && refuse "${SETTINGS_ENV_MSG}"
+      assigns_typed_name "${value}" && refuse "${SETTINGS_ENV_MSG}"
     done
     ;;
   read | mapfile | readarray)
@@ -2552,7 +2560,12 @@ check_settings_env_segment() {
     for word in "${rest[@]}"; do
       [[ "${word}" =~ ^-[^-]*a(.+)$ ]] && word="${BASH_REMATCH[1]}"
       names_settings_env "${word}" && refuse "${SETTINGS_ENV_MSG}"
+      assigns_typed_name "${word}" && refuse "${SETTINGS_ENV_MSG}"
     done
+    # With no name given, they fill these.
+    word=MAPFILE
+    [[ "${name}" == read ]] && word=REPLY
+    assigns_typed_name "${word}" && refuse "${SETTINGS_ENV_MSG}"
     ;;&
   let)
     # Each word is an arithmetic expression that may assign any name in it
@@ -2572,6 +2585,15 @@ check_settings_env_segment() {
     # `for NAME in ...` (or `for NAME; do`) assigns NAME on each pass, and
     # `select NAME in ...` assigns the word picked from its menu the same way.
     names_settings_env "${rest[0]-}" && refuse "${SETTINGS_ENV_MSG}"
+    assigns_typed_name "${rest[0]-}" && refuse "${SETTINGS_ENV_MSG}"
+    # select also puts the line it reads in REPLY.
+    [[ "${name}" == select ]] && assigns_typed_name REPLY && refuse "${SETTINGS_ENV_MSG}"
+    ;;&
+  getopts)
+    for word in "${rest[@]}"; do
+      names_settings_env "${word}" && refuse "${SETTINGS_ENV_MSG}"
+      assigns_typed_name "${word}" && refuse "${SETTINGS_ENV_MSG}"
+    done
     ;;&
   git | echo | grep | egrep | fgrep) ;; # git reads its own operands; the others only print or match
   *)
@@ -2655,6 +2677,13 @@ names_reach_env() {
   esac
 }
 
+# Whether a builtin that stores into the name $1 may assign one of them: the
+# name is one, or is in typed_names, where the value stored -- often read from
+# input this gate never sees -- is arithmetic or names the variable assigned.
+assigns_reach_name() {
+  names_reach_env "$1" || assigns_typed_name "$1"
+}
+
 # A statement of its own that assigns one of those variables reaches every
 # later command of the string, because the variable is already exported: a
 # leading `NAME=value` in front of git is refused by GATED_ENV_MSG, but
@@ -2715,17 +2744,21 @@ check_reach_segment() {
     for ((k = i + 1; k < n; k++)); do
       piece="${words[at[k]]}"
       [[ "${piece}" =~ ^-[^-]*a(.+)$ ]] && piece=${BASH_REMATCH[1]}
-      names_reach_env "${piece}" && note_reach "${at[k]}"
+      assigns_reach_name "${piece}" && note_reach "${at[k]}"
     done
+    # With no name given, they fill these.
+    piece=MAPFILE
+    [[ "${words[at[i]]}" == read ]] && piece=REPLY
+    assigns_typed_name "${piece}" && note_reach "${at[i]}"
     ;;
   printf)
     for ((k = i + 1; k < n; k++)); do
       piece="${words[at[k]]}"
       if [[ "${piece}" == -v ]]; then
-        ((k + 1 < n)) && names_reach_env "${words[at[k + 1]]}" && note_reach "${at[k + 1]}"
+        ((k + 1 < n)) && assigns_reach_name "${words[at[k + 1]]}" && note_reach "${at[k + 1]}"
         ((k++))
       elif [[ "${piece}" == -v?* ]]; then
-        names_reach_env "${piece#-v}" && note_reach "${at[k]}"
+        assigns_reach_name "${piece#-v}" && note_reach "${at[k]}"
       else
         k=${n} # the format: printf reads no option after it
       fi
@@ -2748,7 +2781,8 @@ check_reach_segment() {
     done
     ;;
   select | for)
-    ((i + 1 < n)) && names_reach_env "${words[at[i + 1]]}" && note_reach "${at[i + 1]}"
+    ((i + 1 < n)) && assigns_reach_name "${words[at[i + 1]]}" && note_reach "${at[i + 1]}"
+    [[ "${words[at[i]]}" == select ]] && assigns_typed_name REPLY && note_reach "${at[i]}"
     ;;
   getopts)
     # `getopts OPTSTRING NAME` stores the option it reads (or `?`) in NAME.
@@ -2756,7 +2790,7 @@ check_reach_segment() {
     # every word is read as a name; an argument after NAME that only looks
     # like one refuses more.
     for ((k = i + 1; k < n; k++)); do
-      names_reach_env "${words[at[k]]}" && note_reach "${at[k]}"
+      assigns_reach_name "${words[at[k]]}" && note_reach "${at[k]}"
     done
     ;;
   let)
@@ -2962,7 +2996,7 @@ word_arith_texts() {
     '$['*) open='[' close=']' text="${tail:2}" ;;
     '$(('*) open='(' close='))' text="${tail:3}" ;;
     '${'*)
-      [[ "${tail:2}" =~ ^!?([A-Za-z_][A-Za-z0-9_]*(\[.*\])?|[0-9]+|[@*]):([^-=?+].*)?$ ]] || continue
+      [[ "${tail:2}" =~ ^!?([A-Za-z_][A-Za-z0-9_]*(\[.*\])?|[0-9]+|[@*?#\$!-]):([^-=?+].*)?$ ]] || continue
       open='{' close='}' text="${BASH_REMATCH[3]}"
       ;;
     *) continue ;;
@@ -3015,7 +3049,8 @@ word_arith_texts() {
   return 0
 }
 
-# Reads every word for those, and both operands of a `[[ ]]` number test, which
+# Reads every word and redirection's text for those (a here-document's
+# delimiter is not expanded), and both operands of a `[[ ]]` number test, which
 # bash reads as arithmetic as well: `[[ x=HOME=1 -eq 1 ]]` assigns HOME. A
 # settings name in one is refused outright, as the settings pass does; HOME,
 # XDG_CONFIG_HOME or PATH counts as an assignment for the reach test below.
@@ -3023,21 +3058,26 @@ in_number_test=0
 runs_words=0 # after `eval` or `trap`, which run a quoted string in this shell
 for ((idx = 0; idx < ${#words[@]}; idx++)); do
   [[ "${kinds[idx]}" == sep ]] && runs_words=0
-  [[ "${kinds[idx]}" == word ]] || continue
-  # A quoted array reference is evaluated by the builtin given it
-  # (`printf -v 'a[$((HOME=1))]' x`), so its quotes hide nothing either.
-  evaluated=${runs_words}
-  [[ "${words[idx]}" =~ ^[A-Za-z_][A-Za-z0-9_]*\[ ]] && evaluated=1
-  word_arith_texts "${idx}" "${evaluated}"
-  case "${words[idx]}" in
-  eval | trap) runs_words=1 ;;
-  '[[') in_number_test=1 ;;
-  ']]') in_number_test=0 ;;
-  -eq | -ne | -lt | -le | -gt | -ge)
-    ((in_number_test)) && arith_texts+=("${words[idx - 1]}" "${words[idx + 1]-}")
-    ;;
-  *) ;;
-  esac
+  if [[ "${kinds[idx]}" == target ]]; then
+    [[ "${redirects[idx]}" == '<<' ]] && continue
+    word_arith_texts "${idx}" 0
+  else
+    # A quoted array reference is evaluated by the builtin given it
+    # (`printf -v 'a[$((HOME=1))]' x`), so its quotes hide nothing either.
+    evaluated=${runs_words}
+    [[ "${words[idx]}" =~ ^[A-Za-z_][A-Za-z0-9_]*\[ ]] && evaluated=1
+    word_arith_texts "${idx}" "${evaluated}"
+    case "${words[idx]}" in
+    eval | trap) runs_words=1 ;;
+    '[[') in_number_test=1 ;;
+    # Only a bare `]]` closes the test: a quoted one is a string in it.
+    ']]') [[ "${raw_words[idx]}" == ']]' ]] && in_number_test=0 ;;
+    -eq | -ne | -lt | -le | -gt | -ge)
+      ((in_number_test)) && arith_texts+=("${words[idx - 1]}" "${words[idx + 1]-}")
+      ;;
+    *) ;;
+    esac
+  fi
   for arith_text in "${arith_texts[@]+"${arith_texts[@]}"}"; do
     [[ "${arith_text}" == *GIT_CONFIG* ]] && refuse "${SETTINGS_ENV_MSG}"
     expr_names_reach_env "${arith_text}" && note_reach "${idx}"
