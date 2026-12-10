@@ -342,12 +342,14 @@ write a file, or run a program, that a prefix rule cannot see.
   a `git` file a branch committed under `planted/`. The other ways to assign a
   name are refused as well: `read HOME`, `printf -v HOME`, `mapfile PATH`,
   `let PATH=1`, an arithmetic command or expansion (`(( PATH = 1 ))`), quoted or
-  not, and the other places bash reads arithmetic: `$[HOME=7]`, a substring's
+  not, including in a redirection's text (`<<< $[HOME=1]`), and the other places
+  bash reads arithmetic: `$[HOME=7]`, a substring's
   offset or length (`${x:0:HOME=1}`) and a `[[ ]]` number test
   (`[[ x=HOME=1 -eq 1 ]]`), `getopts a PATH`, `select`, `for HOME in ...`,
   `local HOME=...` in a function, a `declare`/`local` `-i` or `-n` variable
   whose value or later assignment names one of them, a descriptor variable
-  (`exec {HOME}>/dev/null`), and `read` or `printf -v` behind `command -p`.
+  (`exec {HOME}>/dev/null`, `{HOME[0]}`), `read` or another builtin storing into
+  such an `-i` or `-n` variable, and `read` or `printf -v` behind `command -p`.
 - **Quotes nested in a quoted expansion.** Bash nests the quotes inside
   `"${ }"` and the gate pairs them flat, so `x="${y:-"'"}"` hid every later
   command from it. Such an expansion is refused in a string that names git or an

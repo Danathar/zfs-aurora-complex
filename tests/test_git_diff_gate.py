@@ -382,6 +382,8 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             """echo "${x:-'}"'}"; git log --output=x -1; echo '""",
             """echo "${v#'a'}${v#'}'}"; git log -1""",
             r"""echo "${v#$'\''}${y:-"'"}"; git log -1""",
+            # `\'` does not close `$'..'`, so the brace after it is quoted.
+            r"""echo "${v#$'\'}'"'"}"; git log --output=x -1""",
         ):
             with self.subTest(command=command):
                 self.assertRefused(command, "holds quotes of its own")
@@ -395,6 +397,8 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             """echo "${v#'v'}"; git log --format='%h' -1""",
             """x="${f%'.txt'}"; git log --grep='fix' -1""",
             """echo "${x:-'a'}"; git log --format='%h' -1""",
+            r"""echo "${v%$'\\'}"; git log --format='%h' -1""",
+            r"""echo "${v#$'\''}"; git log --format='%h' -1""",
         ):
             with self.subTest(command=command):
                 self.assertAllowed(command)
@@ -3356,6 +3360,204 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "environment",
+        ': <<< "$((HOME=1))"; git log -p',
+        "refused",
+        "a here-string's arithmetic assigns in this shell",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        ": <<< $[HOME=1]; git log -p",
+        "refused",
+        "an unquoted here-string is expanded the same way",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        ': >"$[PATH=1]"; git log -p',
+        "refused",
+        "a redirection's file name is expanded too",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        'x=abc; : <<<"${x:HOME=1}"; git log -p',
+        "refused",
+        "a substring offset in a here-string",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        ": <<< $[GIT_CONFIG_COUNT=1]; git log -p",
+        "refused",
+        "a here-string sets the settings count",
+        "settings environment",
+    ),
+    Row(
+        "environment",
+        ": {HOME[0]}</dev/null; git log -p",
+        "refused",
+        "a descriptor variable may carry an index",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        ": {PATH[0]}<<<x; git log -p",
+        "refused",
+        "element 0 of PATH is PATH",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        ": {x[HOME=1]}</dev/null; git log -p",
+        "refused",
+        "the index of a descriptor variable is arithmetic",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "echo ${?:HOME=1}; git log -p",
+        "refused",
+        "$? has a substring too",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "echo ${-:HOME=1}; git log -p",
+        "refused",
+        "$- has a substring too",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "echo ${#:HOME=1}; git log -p",
+        "refused",
+        "$# has a substring too",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        'echo "${$:HOME=1}"; git log -p',
+        "refused",
+        "$$ has a substring too",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "echo ${!:HOME=1}; git log -p",
+        "refused",
+        "$! has a substring too",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "[[ x != ']]' && HOME=1 -eq 1 ]]; git log -p",
+        "refused",
+        "a quoted ]] does not end the test",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "declare -i n; read n <<< HOME=5; git log -p",
+        "refused",
+        "read into an integer is arithmetic",
+        "settings environment",
+    ),
+    Row(
+        "environment",
+        "declare -i n; printf -v n HOME=5; git log -p",
+        "refused",
+        "so is printf -v",
+        "settings environment",
+    ),
+    Row(
+        "environment",
+        "declare -i n; for n in HOME=5; do :; done; git log -p",
+        "refused",
+        "so is a for loop",
+        "settings environment",
+    ),
+    Row(
+        "environment",
+        "declare -i n; mapfile n <<< HOME=5; git log -p",
+        "refused",
+        "so is mapfile",
+        "settings environment",
+    ),
+    Row(
+        "environment",
+        "declare -i n; getopts a n; git log -p",
+        "refused",
+        "so is getopts",
+        "settings environment",
+    ),
+    Row(
+        "environment",
+        "declare -n r; read r <<< HOME; r=/tmp; git log -p",
+        "refused",
+        "read picks a nameref's target",
+        "settings environment",
+    ),
+    Row(
+        "environment",
+        "declare -i REPLY; read <<< HOME=5; git log -p",
+        "refused",
+        "read with no name fills REPLY",
+        "settings environment",
+    ),
+    Row(
+        "environment",
+        "f() { read n <<< HOME=5; }; declare -i n; f; git log -p",
+        "refused",
+        "declared after the function that reads",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "f() { printf -v n HOME=5; }; declare -i n; f; git log -p",
+        "refused",
+        "the same for printf -v",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "f() { for n in HOME=5; do :; done; }; declare -i n; f; git log -p",
+        "refused",
+        "the same for a loop",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        'cat <<< "$HOME"; git log -1',
+        "allowed",
+        "a here-string that only reads HOME",
+    ),
+    Row(
+        "environment",
+        "exec {fds[0]}>/dev/null; git log -1",
+        "allowed",
+        "an indexed descriptor variable git takes nothing from",
+    ),
+    Row(
+        "environment",
+        "[[ x != ']]' ]]; git log -1",
+        "allowed",
+        "a quoted ]] in a test with no assignment",
+    ),
+    Row(
+        "environment",
+        "echo ${?} ${-} ${$:-1}; git log -1",
+        "allowed",
+        "special parameters with no substring",
+    ),
+    Row(
+        "environment",
+        "declare -i n; n=1; read x; git log -1",
+        "allowed",
+        "read into a name that is not typed",
+    ),
+    Row(
+        "environment",
         "( echo GIT_CONFIG_COUNT ); git log -1",
         "allowed",
         "one opening parenthesis at the start is a subshell, whose words only print the name",
@@ -6082,8 +6284,8 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
     ),
     (
         "read naming the settings environment",
-        'names_settings_env "${word}" && refuse "${SETTINGS_ENV_MSG}"\n    done\n    ;;&',
-        'names_settings_env "${word}" && true\n    done\n    ;;&',
+        'names_settings_env "${word}" && refuse "${SETTINGS_ENV_MSG}"\n      assigns_typed_name "${word}" && refuse "${SETTINGS_ENV_MSG}"\n    done\n    # With no name',
+        'names_settings_env "${word}" && true\n      assigns_typed_name "${word}" && refuse "${SETTINGS_ENV_MSG}"\n    done\n    # With no name',
         "read GIT_CONFIG_COUNT <<< 0; git log -p -1",
     ),
     (
@@ -6130,8 +6332,8 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
     ),
     (
         "getopts naming HOME, XDG_CONFIG_HOME or PATH",
-        "  getopts)\n",
-        "  getopts-never)\n",
+        "  getopts)\n    # `getopts OPTSTRING",
+        "  getopts-never)\n    # `getopts OPTSTRING",
         "getopts a PATH; git log -1",
     ),
     (
@@ -6337,7 +6539,7 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
     (
         "reading every word after getopts as a name",
         (
-            '    for ((k = i + 1; k < n; k++)); do\n      names_reach_env "${words[at[k]]}" && '
+            '    for ((k = i + 1; k < n; k++)); do\n      assigns_reach_name "${words[at[k]]}" && '
             'note_reach "${at[k]}"\n    done\n    ;;\n  let)'
         ),
         (
