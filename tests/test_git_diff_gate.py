@@ -371,6 +371,25 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             with self.subTest(command=command):
                 self.assertAllowed(command)
 
+    def test_quotes_nested_in_a_quoted_expansion_hide_no_command(self) -> None:
+        for command in (
+            """x="${y:-"'"}"; git log -p --output=cosign.pub -1""",
+            """x="${a:-${y:-"'"}}"; git log --output=cosign.pub -1""",
+            """x="${y#'"'}"; git log -p --output=cosign.pub -1""",
+            """HOME=/tmp; x="${y:-"'"}"; git log -p""",
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, "holds quotes of its own")
+        for command in (
+            """x="${XDG_CONFIG_HOME:-"$HOME/.config"}"; git log -1""",
+            """echo "${x:-"a b"}"; git log -1""",
+            """echo "${x:-don't}"; git log -1""",
+            r"""echo "${v//\"/}"; git log -1""",
+            'echo "${x:-";"}"',
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
     def test_a_here_document_read_inside_a_quoted_substitution_hides_no_later_command(
         self,
     ) -> None:
@@ -3192,6 +3211,48 @@ CORPUS: tuple[Row, ...] = (
         ": ${x:${y:-\"}\"}+(HOME=1)}; git log -p",
         "refused",
         "a quoted brace does not close the substring",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "x=abc; : ${x:$(true; echo 1)+(HOME=1)}; git log -p",
+        "refused",
+        "a ; inside $( ) does not end the expression",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "x=abc; : ${x:`true; echo 1`+(HOME=1)}; git log -p",
+        "refused",
+        "a ; inside backticks does not end the expression",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        ": $[ $( (true); echo 1) , HOME=1 ]; git log -p",
+        "refused",
+        "a subshell inside the substitution does not end it either",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "x=abc; y=1; : ${x:${y%\"x}\"}+(HOME=1)}; git log -p",
+        "refused",
+        "a quoted brace beside other text is still text",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        ": \"${x:${y%\" }\"}+(HOME=1)}\"; git log -p",
+        "refused",
+        "a quoted brace in a quoted substring is text too",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "eval ': ${x:${y%\"x}\"}+(HOME=1)}'; git log -p",
+        "refused",
+        "eval reads the nested quotes again",
         "assigns HOME, XDG_CONFIG_HOME or PATH",
     ),
     Row(

@@ -302,6 +302,9 @@ HEREDOC_BODY_MSG='blocked: the body of a here-document with an unquoted delimite
 UNENDED_SUBST_MSG='blocked: a `$(...)` inside double quotes has no end this gate can find -- a `case` inside it closes its patterns with a `)` that is not modelled, or the `(` is never closed -- and git or an allow-listed command is named after it opens. A quote mark in there can hide that command from the rest of the reading. Run the commands separately, or move the `case` out of the double quotes.'
 
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal text
+NESTED_QUOTE_MSG='blocked: a `${ }` inside double quotes holds quotes of its own around a quote mark, a brace, an operator or a `#`, and the command names git or an allow-listed command. Bash nests those quotes and this gate pairs them flat, so a command can be hidden from it. Set the value in a variable first, or run the commands separately.'
+
+# shellcheck disable=SC2016 # the message quotes shell spellings as literal text
 GATED_ENV_MSG='blocked: an assignment before a command (`NAME=value cmd ...`) is an environment the command runs under rather than a word of it, and for the commands this gate covers that environment changes what runs or where it goes. A git invocation carries both primitives refused elsewhere here: `GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD` runs prog once per changed path, `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external GIT_CONFIG_VALUE_0=prog` reaches that same driver under another name, `PATH=dir git diff HEAD` runs a different git, and `GIT_DIR` and `GIT_INDEX_FILE` re-point the repository the operand scan was reasoning about -- each of them from a string the allow rows match on their `git diff` prefix. The other allow-listed families are the same: `GH_HOST=other gh pr list` and `GH_CONFIG_DIR=dir gh run view 1` send the token somewhere else. A deny list of variable names is the wrong shape for this, since it would have to track git'"'"'s own environment as git grows it. Run the command without the assignment.'
 
 # Fail closed. This gate stands in front of the pre-approved commands that can
@@ -772,6 +775,51 @@ quoted_substitution() {
   quoted_resync=1
 }
 
+# Inside `"${ }"` bash nests quotes: in `"${y:-"'"}"` the `'` is text of an
+# inner string. The split below pairs the double quotes flat, so it reads that
+# inner string as unquoted, where a quote mark can hide every later command
+# and an operator or a `#` can cut one in two. A `'...'` that holds a `"` or a
+# brace misleads it the same way. This reads the expansion whose `${` is at $1
+# with the quotes nested, leaving its last index in `brace_end`. Succeeds when
+# the two readings may differ like that. With no end found bash runs none of
+# it, so that is not counted.
+brace_end=-1
+nested_quote_misleads() {
+  local k c stack='{' run differs=0
+  for ((k = $1 + 2; k < ${#command_string}; k++)); do
+    c="${command_string:k:1}"
+    if [[ "${c}" == $'\\' ]]; then
+      k=$((k + 1))
+    elif [[ "${command_string:k:2}" == '${' ]]; then
+      stack+='{'
+      k=$((k + 1))
+    elif [[ "${command_string:k:2}" == '$(' ]]; then
+      matching_paren "$((k + 2))" || return "$((!differs))"
+      k=${match_end}
+    elif [[ "${c}" == '`' ]]; then
+      for ((k = k + 1; k < ${#command_string}; k++)); do
+        [[ "${command_string:k:1}" == '`' ]] && break
+        [[ "${command_string:k:1}" == $'\\' ]] && k=$((k + 1))
+      done
+    elif [[ "${c}" == '"' ]]; then
+      if [[ "${stack: -1}" == '"' ]]; then stack="${stack%?}"; else stack+='"'; fi
+    elif [[ "${stack: -1}" == '"' ]]; then
+      [[ "${c}" == [\;\&\|\<\>\(\)\#\'$'\n'] ]] && differs=1
+    elif [[ "${c}" == "'" ]]; then
+      run="${command_string:k+1}"
+      [[ "${run}" == *"'"* && "${run%%\'*}" == *[\"\{\}]* ]] && return 0
+    elif [[ "${c}" == '}' ]]; then
+      stack="${stack%?}"
+      if [[ -z "${stack}" ]]; then
+        brace_end=${k}
+        return "$((!differs))"
+      fi
+    fi
+  done
+  return 1
+}
+nested_quote_seen=0 # refused at the end when the string names a checked command
+
 for ((i = 0; i < ${#command_string}; i++)); do
   ch="${command_string:i:1}"
   next="${command_string:i+1:1}"
@@ -838,6 +886,9 @@ for ((i = 0; i < ${#command_string}; i++)); do
     quoted_extglob=${extglob_depth}
     quoted_heredoc="${#heredoc_delims[@]} ${heredoc_await} ${heredoc_end} ${redirect_pending} ${redirect_op}"
     quoted_substitution "${i}"
+  fi
+  if [[ "${raw_quote}" == '"' && "${ch}${next}" == '${' ]] && ((i > brace_end)); then
+    nested_quote_misleads "${i}" && nested_quote_seen=1
   fi
   if [[ -n "${raw_quote}" ]]; then
     raw_word+="${ch}"
@@ -2614,9 +2665,39 @@ check_reach_segment "${reach_segment[@]+"${reach_segment[@]}"}"
 # `${x:?w}` and `${x:+w}` are the default-value forms, not a substring, and
 # their word is not read.
 
-# A bracket quoted or escaped on its own (`"}"`, `\)`) is text to bash, but
-# counts once quotes are removed, so the matching close cannot be trusted.
-quoted_bracket_re='(\\|['\''"])[][(){}]['\''"]|\\[][(){}]'
+# A bracket that bash reads as text, because it is quoted or escaped inside an
+# expansion (`${y%"x}"}`, `\)`), counts once quotes are removed, so the
+# matching close cannot then be trusted. Reads $1, as typed, on from the state
+# in `br_stack`, one character for each expansion, bracket and quote still
+# open, and sets `br_hit` on such a bracket. Quotes nest inside an expansion,
+# as bash nests them.
+br_stack=''
+br_hit=0
+scan_brackets() {
+  local text="$1" k c top
+  for ((k = 0; k < ${#text}; k++)); do
+    c="${text:k:1}"
+    top="${br_stack: -1}"
+    if [[ "${c}" == $'\\' && "${top}" != "'" ]]; then
+      k=$((k + 1))
+      [[ "${br_stack}" == *[\{\(\[]* && "${text:k:1}" == [][\(\)\{\}] ]] && br_hit=1
+    elif [[ "${top}" == [\'\"] && "${c}" == "${top}" ]]; then
+      br_stack="${br_stack%?}"
+    elif [[ "${top}" != "'" && "${text:k:2}" == '$'[\{\(\[] ]]; then
+      br_stack+="${text:k+1:1}"
+      k=$((k + 1))
+    elif [[ "${top}" == [\'\"] ]]; then
+      [[ "${br_stack}" == *[\{\(\[]* && "${c}" == [][\(\)\{\}] ]] && br_hit=1
+    elif [[ "${c}" == [\'\"] ]]; then
+      br_stack+="${c}"
+    elif [[ -n "${br_stack}" && "${c}" == [\{\(\[] ]]; then
+      br_stack+="${c}"
+    elif [[ "${top}${c}" == '{}' || "${top}${c}" == '()' || "${top}${c}" == '[]' ]]; then
+      br_stack="${br_stack%?}"
+    fi
+  done
+  return 0
+}
 
 # Finds each `$` of the as-typed word $1 that bash may expand. Sets `plain` to
 # the word with its quoting removed, `dollar_at` to each such `$`'s index in it
@@ -2681,13 +2762,14 @@ cut_at_close() {
 # Sets `arith_texts` to each expression word $1 opens, cut at its matching
 # close. A space or an operator inside an unquoted one splits it into several
 # entries here, though bash reads it as one, so those are joined up to the
-# close, never past a `;`, which no expression holds. With no close at all
+# close, never past a `;` of the string itself. One inside a `$(...)`, a
+# subshell or backticks within the expression is part of it. With no close at all
 # only the word itself is read: bash would run nothing, and in a comment or a
 # here-document the opener is text that must not reach the commands after it.
 # $2 is as for `scan_dollars`.
 # shellcheck disable=SC2016 # the literal `$[`, `$((` and `${` are the text matched
 word_arith_texts() {
-  local idx="$1" n at tail open close text more j untrusted
+  local idx="$1" n at tail open close text more j depth tick in_case
   arith_texts=()
   [[ "${words[idx]}" == *'$'* ]] || return 0
   scan_dollars "${raw_words[idx]}" "$2"
@@ -2703,23 +2785,44 @@ word_arith_texts() {
       ;;
     *) continue ;;
     esac
-    untrusted=0
-    [[ "${raw_words[idx]}" =~ ${quoted_bracket_re} ]] && untrusted=1
-    if cut_at_close "${text}" "${open}" "${close}" && ((!untrusted)); then
+    br_stack=''
+    br_hit=0
+    scan_brackets "${raw_words[idx]}"
+    # An evaluated word is read again once its outer quotes are gone.
+    if (($2)) && [[ "${raw_words[idx]}" == [\'\"]* ]]; then
+      br_stack=''
+      scan_brackets "${raw_words[idx]:1:${#raw_words[idx]}-2}"
+    fi
+    if cut_at_close "${text}" "${open}" "${close}" && ((!br_hit)); then
       arith_texts+=("${matched}")
       continue
     fi
     more="${text}"
-    if [[ -z "${dollar_quote[n]}" ]]; then
+    # A quoted expression is one word, unless the split cut it at a quote
+    # nested inside it.
+    if [[ -z "${dollar_quote[n]}" || "${br_stack}" == *[\{\(\[]*[\'\"]* ]] || ((br_hit)); then
+      depth=0 tick=0 in_case=0
       for ((j = idx + 1; j < ${#words[@]}; j++)); do
-        [[ "${kinds[j]}" == sep && "${command_string:offsets[j]:1}" == ';' ]] && break
+        if [[ "${kinds[j]}" == sep ]]; then
+          case "${words[j]}" in
+          '(' | '$(') ((depth++)) ;;
+          ')' | '$)') ((depth--)) ;;
+          '`') tick=$((!tick)) ;;
+          *) ;;
+          esac
+          # A `case` pattern's `)` upsets the count, so no `;` ends it then.
+          ((depth <= 0 && !tick && !in_case)) &&
+            [[ "${command_string:offsets[j]:1}" == ';' ]] && break
+        elif [[ "${words[j]}" == case ]] && ((depth > 0 || tick)); then
+          in_case=1
+        fi
         more+=" ${words[j]}"
-        [[ "${raw_words[j]}" =~ ${quoted_bracket_re} ]] && untrusted=1
-        ((untrusted)) && continue
+        scan_brackets " ${raw_words[j]}"
+        ((br_hit)) && continue
         [[ "${words[j]}" == *"${close:0:1}"* ]] && cut_at_close "${more}" "${open}" "${close}" && break
       done
     fi
-    if ((untrusted)); then
+    if ((br_hit)); then
       arith_texts+=("${more}")
     elif cut_at_close "${more}" "${open}" "${close}"; then
       arith_texts+=("${matched}")
@@ -3653,6 +3756,13 @@ for text in "${quoted_unended[@]+"${quoted_unended[@]}"}"; do
     refuse "${UNENDED_SUBST_MSG}"
   fi
 done
+
+# Quotes nested inside `"${ }"` that the split misreads (see
+# `nested_quote_misleads`). The whole string is checked, since a command cut in
+# two there can have its name before the expansion.
+if ((nested_quote_seen)) && text_names_a_checked_command "${command_string//$'\\\n'/}"; then
+  refuse "${NESTED_QUOTE_MSG}"
+fi
 
 # The substitutions found inside double quotes (see `quoted_substitution`).
 # As behind a program, a body is read when it names git or a GATED_PREFIXES
