@@ -505,10 +505,22 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
         ):
             with self.subTest(command=command):
                 self.assertEqual(self.run_gate(command).returncode, 2, command)
+        # A `]` behind a `$`, a backtick or a quote mark does not end a `$[`.
+        for command in (
+            "echo $[ ${x:-]} + PATH ]; git log -1",
+            "echo $[ `echo ]` + PATH ]; git log -1",
+            "echo $[ ']' + PATH ]; git log -1",
+            'echo $[ "]" + PATH ]; git log -1',
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, reach)
         for command in (
             'echo "$((1 + 2))"; git log -1',
             'echo "$((MYPATH + 1))"; git log -1',
             "echo $[1 + 1]; git log -1",
+            # The expansion ends where it closes: a later read is outside it.
+            'echo $[1 + 1]; echo "$HOME"; git log -1',
+            'echo "$((1 + 2))"; echo "$HOME"; git log -1',
             "echo '$((HOME=1))'; git log -1",
             'echo "\\$((HOME=1))"; git log -1',
             # Nothing the gate covers runs, so the permission prompt decides.
@@ -523,6 +535,13 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
         for command in (
             "a=(; '\ngit log -p --output=cosign.pub -1",
             "a+=(; \"\ngit log --output=x -1",
+            # Each operator breaks the list on its own.
+            "a=(x;y)\ngit log -1",
+            "a=(x&y)\ngit log -1",
+            "a=(x|y)\ngit log -1",
+            "a=((x))\ngit log -1",
+            "a=(< x)\ngit log -1",
+            "a=(> x)\ngit log -1",
         ):
             with self.subTest(command=command):
                 self.assertRefused(command, "a list assignment (`a=(...)`) holds an operator")
@@ -535,6 +554,21 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
         for command in (
             "a=(\n  'x'\n  \"y\"\n)\ngit log -1",
             "a=(x y); echo 'z'\ngit log -1",
+            # An operator inside a quote or an expansion is text of the list.
+            "a=('x;y')\ngit log -1",
+            'a=("\\";")\ngit log -1',
+            "a=(y `true;date`)\ngit log -1",
+            "a=(y $(date))\ngit log -1",
+            "a=(y $x)\ngit log -1",
+            "a=(y ${x:-;})\ngit log -1",
+            "a=(<(echo x))\ngit log -1",
+            "a=(>(cat))\ngit log -1",
+            # So is one in a comment, after a blank, a new line or the `(`.
+            # `local` keeps the assignment check below out of the way.
+            "local a=(y #;\n)\ngit log -1",
+            "local a=(y\t#;\n)\ngit log -1",
+            "local a=(y\n#;\n)\ngit log -1",
+            "local a=(#;\n)\ngit log -1",
         ):
             with self.subTest(command=command):
                 self.assertAllowed(command)
