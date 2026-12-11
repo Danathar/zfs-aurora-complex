@@ -33,6 +33,9 @@ jobs:
     name: suite
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: read
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,7 +83,12 @@ jobs:
         shell: bash
         env:
           SIBLING_DELTA_SISTER_CHECKOUT: ${{ github.workspace }}/sister
-        run: python3 -m unittest tests.test_sibling_delta_doc -v
+          SIBLING_DELTA_ISSUE_STATES: ${{ runner.temp }}/issue-states.json
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh issue list --state all --limit 5000 --json number,state > "${SIBLING_DELTA_ISSUE_STATES}"
+          python3 -m unittest tests.test_sibling_delta_doc -v
 
   published-image:
     name: published-image

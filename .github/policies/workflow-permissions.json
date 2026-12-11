@@ -55,7 +55,9 @@
     },
     "nightly-compliance.yml": {
       "workflow": {"contents": "read"},
-      "jobs": {}
+      "jobs": {
+        "suite": {"contents": "read", "issues": "read"}
+      }
     },
     "test.yml": {
       "workflow": null,

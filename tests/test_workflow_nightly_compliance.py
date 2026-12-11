@@ -462,15 +462,30 @@ class SisterComparisonStepTests(unittest.TestCase):
         self.checkout = checkouts[0]
 
     def test_the_step_runs_the_comparison_on_the_checked_out_sister(self) -> None:
-        self.assertEqual(
-            _run_body(SISTER_STEP).strip(), "python3 -m unittest tests.test_sibling_delta_doc -v"
-        )
+        lines = _run_body(SISTER_STEP).strip().splitlines()
+        self.assertEqual(lines[-1].strip(), "python3 -m unittest tests.test_sibling_delta_doc -v")
         self.assertEqual(
             self.compare.get("env", {}).get(SISTER_ENV),
             "${{ github.workspace }}/" + self.checkout["with"]["path"],
             "without this variable naming the sister checkout the comparison is skipped and "
             "the step passes having compared nothing",
         )
+
+    def test_the_step_writes_the_issue_states_the_port_pending_check_reads(self) -> None:
+        env = self.compare.get("env", {})
+        self.assertEqual(
+            env.get("SIBLING_DELTA_ISSUE_STATES"),
+            "${{ runner.temp }}/issue-states.json",
+            "without this variable the open-issue check on `port pending` rows is skipped and "
+            "a skipped test passes",
+        )
+        lines = _run_body(SISTER_STEP).strip().splitlines()
+        self.assertEqual(
+            lines[0].strip(),
+            'gh issue list --state all --limit 5000 --json number,state > "${SIBLING_DELTA_ISSUE_STATES}"',
+            "the issue list must be written before the test that reads it",
+        )
+        self.assertEqual(env.get("GH_TOKEN"), "${{ github.token }}")
 
     def test_the_sister_checkout_is_pinned_and_keeps_no_credential(self) -> None:
         self.assertEqual(self.checkout["uses"], self.steps[0]["uses"])
