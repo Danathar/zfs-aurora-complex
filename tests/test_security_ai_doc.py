@@ -393,7 +393,10 @@ class SigningKeyPlacementNegativeTests(unittest.TestCase):
 
     def test_the_signing_step_reading_the_key_anywhere_else_is_refused(self) -> None:
         echo = "          echo ${{ secrets.SIGNING_SECRET }}\n"
-        self.assertEqual(self.changed(self.SIGN, echo + self.SIGN), [self.NOT_AS_ENV])
+        self.assertEqual(
+            self.changed(self.SIGN, echo + self.SIGN),
+            [self.NOT_AS_ENV, "sign: the signing script names SIGNING_SECRET"],
+        )
         self.assertEqual(self.changed("COSIGN_PRIVATE_KEY:", "OTHER_NAME:"), [self.NOT_AS_ENV])
 
     def test_a_key_step_that_does_not_end_in_the_signer_is_refused(self) -> None:
