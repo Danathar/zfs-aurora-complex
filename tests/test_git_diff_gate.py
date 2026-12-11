@@ -371,6 +371,114 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             with self.subTest(command=command):
                 self.assertAllowed(command)
 
+    def test_quotes_nested_in_a_quoted_expansion_hide_no_command(self) -> None:
+        # Inside `"${ }"` bash nests quotes, and the split pairs them flat, so
+        # an inner `'` opened a string that hid the git command bash ran
+        # (#474). A `\'` does not close a `$'..'`, so the brace after it is
+        # still quoted (#475).
+        for command in (
+            """x="${y:-"'"}"; git log -p --output=cosign.pub -1""",
+            """x="${a:-${y:-"'"}}"; git log --output=cosign.pub -1""",
+            """x="${y#'"'}"; git log -p --output=cosign.pub -1""",
+            """HOME=/tmp; x="${y:-"'"}"; git log -p""",
+            # Bash pairs these apostrophes even after `:-`, so the expansion
+            # ends past the first `}"` and the git command runs.
+            """echo "${x:-'}"'}"; git log --output=x -1; echo '""",
+            """echo "${v#'a'}${v#'}'}"; git log -1""",
+            r"""echo "${v#$'\''}${y:-"'"}"; git log -1""",
+            r"""echo "${v#$'\'}'"'"}"; git log --output=x -1""",
+            """echo "${v#$'}'}"; git log -1""",
+            # A substitution or the process id inside is stepped over, and
+            # the quotes after it are still read.
+            """x="${y:-`pwd`"'"}"; git log --output=x -1""",
+            """x="${y:-$(pwd)"'"}"; git log --output=x -1""",
+            """x="${y:-$$"'"}"; git log --output=x -1""",
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, "holds quotes of its own")
+        for command in (
+            """x="${XDG_CONFIG_HOME:-"$HOME/.config"}"; git log -1""",
+            """echo "${x:-"a b"}"; git log -1""",
+            """echo "${x:-don't}"; git log -1""",
+            r"""echo "${v//\"/}"; git log -1""",
+            'echo "${x:-";"}"',
+            # A closing quote is not an opener for a run into later commands.
+            """echo "${v#'v'}"; git log --format='%h' -1""",
+            """x="${f%'.txt'}"; git log --grep='fix' -1""",
+            """echo "${x:-'a'}"; git log --format='%h' -1""",
+            r"""echo "${v%$'\\'}"; git log --format='%h' -1""",
+            r"""echo "${v#$'\''}"; git log --format='%h' -1""",
+            # Quotes inside a substitution are its own.
+            """echo "${x:-`echo "'"`}"; git log -1""",
+            """echo "${x:-$(echo "'")}"; git log -1""",
+            # Only a `${` inside double quotes is read this way.
+            """echo "a" '"'; git log -1""",
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
+    def test_an_ansi_c_quote_ends_where_bash_ends_it(self) -> None:
+        # In `$'..'` a backslash escapes, so `$'\''` is one quote mark and the
+        # string ends after it. Ended at the `\'`, the next `'` opened a
+        # string that hid the commands after it from the gate (#476).
+        reach = "assigns HOME, XDG_CONFIG_HOME or PATH"
+        output = "--output=FILE"
+        for command, message in (
+            (r"""echo $'\''; HOME=/tmp; git log -p -1""", reach),
+            (r"""echo $'\''; git log --output=x -1""", output),
+            ("echo $'\\''; HOME=/tmp; git log -p -1; echo 'x\n'", reach),
+            # `$$` is the process id, and the quote after it is an ordinary one.
+            (r"""echo $$'\'; git log --output=x -1 #'""", output),
+            (r"""echo $$$'\''; git log --output=x -1""", output),
+            # A line continuation does not break the run of `$`.
+            ("echo $\\\n$'\\'; git log --output=x -1 #'", output),
+            ("echo $\\\n\\\n$'\\'; git log --output=x -1 #'", output),
+            ("echo $\\\n$'\\'; HOME=/tmp; git log -p -1 #'", reach),
+            ("echo $\\\n$'\\'; GIT_CONFIG_COUNT=0 #'", "GIT_CONFIG"),
+            # Nor does it part a `$` from its quote.
+            ("echo $\\\n'\\''; git log --output=x -1", output),
+            # Nor does a backslash escape in `'..'`, or after an escaped `$`.
+            (r"""echo 'a\'; git log --output=x -1 #'""", output),
+            (r"""echo \$'\'; git log --output=x -1 #'""", output),
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, message)
+        for command in (
+            r"""echo $'\''; git log -1""",
+            "echo $$'x'; git log -1",
+            r"""echo $'it\'s'; git log --format='%h' -1""",
+            r"""printf '%s\n' $'a\tb' 'c'; git log -1""",
+            # No escaped quote, so both readings end the string at one place.
+            "echo `date`; echo $'a`b'; git log -1",
+            # An escaped quote, with no backtick or `)#` that could end it early.
+            r"""echo $(date); echo $'it\'s'; git log -1""",
+            "(true); echo $'it\\'s'\ngit log -1",
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
+    def test_an_ansi_c_quote_bash_may_end_early_is_refused(self) -> None:
+        # A backtick substitution ends at the next backtick, and a comment at
+        # its line, even inside `$'..'`. Bash runs what follows, which a
+        # reading that honours the `\'` takes for quoted text.
+        for command in (
+            r"""echo `echo $'\'`; git log --output=x -1 #'""",
+            r"""echo `echo $'\'`; HOME=/tmp; git log -p -1 #'""",
+            r"""echo `echo $'\'` && git log --output=x -1 #'""",
+            "echo `echo $'\\'`\ngit log --output=x -1 #'",
+            r"""echo ${x:-`echo $'\'`}; git log --output=x -1 #'""",
+            r"""echo `echo $'\'`; GIT_CONFIG_COUNT=0 #'""",
+            # The string ends before the backtick, but the quotes after it pair
+            # differently once the `\'` is honoured.
+            "echo `echo \\'$'\\'$('a$'`; git log --output=x -1\n'",
+            r"""echo $'\''`echo $'`; git log --output=x -1 #'`""",
+            "echo `echo \n(true)# \"echo $'\\')\n git log --output=x -1 #`",
+            "(true)# $'\\'\ngit log --output=x -1 #'",
+            "(true)\\\n# $'\\'\ngit log --output=x -1 #'",
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, "bash can end that string where")
+
     def test_a_here_document_read_inside_a_quoted_substitution_hides_no_later_command(
         self,
     ) -> None:
@@ -2671,6 +2779,40 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "environment",
+        "printf -v 'a[b[0]+(GIT_CONFIG_COUNT=0)]' %d 5; git log -p",
+        "refused",
+        "the settings environment is read in a nested subscript too",
+        "settings environment",
+    ),
+    Row(
+        "environment",
+        "a[x[0]=GIT_CONFIG_COUNT++]=1; git log -p",
+        "refused",
+        "and in a statement that assigns the element",
+        "settings environment",
+    ),
+    Row(
+        "environment",
+        "a[GIT_CONFIG_COUNT=0]=1; git log -p",
+        "refused",
+        "an array subscript is arithmetic bash evaluates in this shell, so the count becomes 0",
+        "settings environment",
+    ),
+    Row(
+        "environment",
+        "printf -v 'a[GIT_CONFIG_COUNT=0]' %d 1; git log -p",
+        "refused",
+        "printf -v evaluates the subscript of the element it writes",
+        "settings environment",
+    ),
+    Row(
+        "environment",
+        "a[0]=GIT_CONFIG_COUNT; git log -p",
+        "allowed",
+        "the name in the value is text; only the subscript is evaluated",
+    ),
+    Row(
+        "environment",
         "printf -v FOO 0; git log -1",
         "allowed",
         "printf -v into a variable the settings environment does not set reaches nothing",
@@ -2987,6 +3129,150 @@ CORPUS: tuple[Row, ...] = (
         "refused",
         "printf takes the name joined to -v as well as after it",
         "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    # An array subscript is arithmetic bash evaluates in the current shell,
+    # so an assignment inside it sets that name (#474).
+    Row(
+        "environment",
+        "printf -v 'a[b[0]+(HOME=1)]' %d 5; git log -p",
+        "refused",
+        "a nested subscript is read to its matching bracket",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "a[x[0]=HOME++]=5 true; git log -p",
+        "refused",
+        "so is one in an assignment in front of a command",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "printf -v 'a[b[0]]' %s HOME; git log -1",
+        "allowed",
+        "the value written to a nested element is text",
+    ),
+    Row(
+        "environment",
+        "a[HOME=1]=5; git log -p",
+        "refused",
+        "the subscript of an assigned element sets HOME as it is evaluated",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "printf -v 'a[HOME=1]' %d 5; git log -p",
+        "refused",
+        "printf -v evaluates the subscript of the element it writes",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "declare 'a[HOME=1]=5'; git log -p -1",
+        "refused",
+        "the builtin evaluates the subscript of a quoted element",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "declare -a 'a[HOME=1]=5'; git log -p -1",
+        "refused",
+        "the builtin evaluates the subscript of a quoted element",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        'typeset "a[HOME=1]=5"; git log -p -1',
+        "refused",
+        "the builtin evaluates the subscript of a quoted element",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "command declare 'a[HOME=1]=5'; git log -p -1",
+        "refused",
+        "the builtin evaluates the subscript of a quoted element",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "f() { local 'a[HOME=1]=5'; }; f; git log -p -1",
+        "refused",
+        "the builtin evaluates the subscript of a quoted element",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "true & wait -n -p 'a[HOME=1]'; git log -p -1",
+        "refused",
+        "wait -p assigns the name it is given",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "true & wait -np'a[HOME=1]'; git log -p -1",
+        "refused",
+        "wait -p assigns the name it is given",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        'true & wait -n -p HOME; git log -p -1',
+        "refused",
+        "wait -p assigns the name it is given",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        'true & wait -n -p GIT_CONFIG_COUNT; git log -p -1',
+        "refused",
+        "wait -p assigns the name it is given",
+        "settings environment",
+    ),
+    Row(
+        "environment",
+        "true & wait -n -p 'a[GIT_CONFIG_COUNT=0]'; git log -p -1",
+        "refused",
+        "wait -p assigns the name it is given",
+        "settings environment",
+    ),
+    Row(
+        "environment",
+        'true & wait -npGIT_CONFIG_COUNT; git log -p -1',
+        "refused",
+        "wait -p takes the name in the option word too",
+        "settings environment",
+    ),
+    Row(
+        "environment",
+        "true & wait -n -p pid; git log -p -1",
+        "allowed",
+        "wait -p into another name leaves HOME and PATH alone",
+    ),
+    Row(
+        "environment",
+        "a[HOME=1]=5 true; git log -p",
+        "refused",
+        "the subscript is evaluated in this shell even in front of a command",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "a[0]=5; git log -p",
+        "allowed",
+        "a plain subscript assigns no other name",
+    ),
+    Row(
+        "environment",
+        "printf -v 'a[i]' %d 5; git log -p",
+        "allowed",
+        "a subscript naming another variable leaves HOME and PATH alone",
+    ),
+    Row(
+        "environment",
+        "a[MYHOME]=1; git log -p",
+        "allowed",
+        "MYHOME is another name than HOME",
     ),
     Row(
         "environment",
@@ -6064,6 +6350,42 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         "((cmd_gated == 0 && cmd_git == 0)) && cmd_env_chdir=1",
         "((cmd_gated == 0)) && cmd_env_chdir=1",
         "env git log -C -1",
+    ),
+    (
+        "reading an array subscript for HOME, XDG_CONFIG_HOME or PATH",
+        'subscript_reaches "$1" && return 0',
+        "false && return 0",
+        "printf -v 'a[HOME=1]' %d 5; git log -p",
+    ),
+    (
+        "reading the subscript of an assignment in front of a command",
+        'subscript_reaches "${piece}" && note_reach "${at[i]}"',
+        'false && note_reach "${at[i]}"',
+        "a[HOME=1]=5 true; git log -p",
+    ),
+    (
+        'reading the subscript of a declared element',
+        'subscript_reaches "${words[at[k]]}" && note_reach "${at[k]}"',
+        'false && note_reach "${at[k]}"',
+        "declare 'a[HOME=1]=5'; git log -p -1",
+    ),
+    (
+        'reading the name wait -p assigns',
+        '[[ "${piece}" =~ ^-[fn]*p(.+)$ ]] && piece=${BASH_REMATCH[1]}',
+        ':',
+        "true & wait -np'a[HOME=1]'; git log -p -1",
+    ),
+    (
+        'reading the settings name wait -p assigns',
+        '[[ "${word}" =~ ^-[fn]*p(.+)$ ]] && word="${BASH_REMATCH[1]}"',
+        ':',
+        'true & wait -npGIT_CONFIG_COUNT; git log -p -1',
+    ),
+    (
+        "reading an array subscript for the settings environment",
+        ' || { subscript_of "$1" && [[ "${subscript}" == *GIT_CONFIG* ]]; }',
+        "",
+        "a[GIT_CONFIG_COUNT=0]=1; git log -p",
     ),
 )
 
