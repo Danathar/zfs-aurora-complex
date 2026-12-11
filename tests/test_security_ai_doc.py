@@ -1,7 +1,7 @@
 """
 Script: tests/test_security_ai_doc.py
 What: Joins docs/SECURITY-AI.md to the workflows, actions and tools its claims about secrets, workflow triggers and the safety-critical file list rest on.
-Doing: Reads the workflows as text, and for the signing-key guard also as decoded YAML. Checks that the seven files the page lists as needing a human decision are the ones AGENTS.md section 0 rule 2 names, that `SIGNING_SECRET` is read only by build.yml jobs (as PyYAML parses them) that declare the `production-signing` environment and by nothing in build.yml outside `jobs`, that no secret other than `SIGNING_SECRET` and `GITHUB_TOKEN` is referenced anywhere, and that each workflow's trigger is what the trigger table says. A workflow or composite action other than build.yml may not reach the key by any spelling: it may not contain an `environment` key at all (any indent, quoted or not, block or flow mapping), the word `inherit` (`secrets: inherit`), or a reusable workflow from another repository (`owner/repo/.github/workflows/`); every file, build.yml included, uses the `secrets` context only as `secrets.NAME` (not `secrets[...]`, `toJSON(secrets)` or the bare context; lower case only, so not `Secrets.NAME`) anywhere in its text, a `secrets:` key that opens its line aside. Each of the first three is a whole-line match on any line that is not comment-only, so a trailing comment such as `# environment: x` is refused too: reword it. The same rules then run on the file as PyYAML's BaseLoader decodes it, so an escape (`"\\x65nvironment"`), an explicit `? key`, an alias used as a key or a double-quoted line continuation cannot spell a forbidden word the text checks do not see; a file that does not parse is refused. A workflow that really needs an environment is a change to this test, which the owner makes.
+Doing: Reads the workflows as text, and for the signing-key guard also as decoded YAML. Checks that the seven files the page lists as needing a human decision are the ones AGENTS.md section 0 rule 2 names, that `SIGNING_SECRET` is read only by build.yml jobs (as PyYAML parses them) that declare the `production-signing` environment and by nothing in build.yml outside `jobs`, that a job with that environment reads it outside its steps only as the `HAS_SIGNING_SECRET` presence check and in exactly one step (its `with:` inputs counted), as that step's `env.COSIGN_PRIVATE_KEY`, in a `run` that never names `COSIGN_PRIVATE_KEY` and whose last line runs `python3 -I ci_tools/sign_image.py`, that no secret other than `SIGNING_SECRET` and `GITHUB_TOKEN` is referenced anywhere, and that each workflow's trigger is what the trigger table says. The workflows and composite actions are read whether they end `.yml` or `.yaml`. A workflow or composite action other than build.yml may not reach the key by any spelling: it may not contain an `environment` key at all (any indent, quoted or not, block or flow mapping), the word `inherit` (`secrets: inherit`), or a reusable workflow from another repository (`owner/repo/.github/workflows/`); every file, build.yml included, uses the `secrets` context only as `secrets.NAME` (not `secrets[...]`, `toJSON(secrets)` or the bare context; lower case only, so not `Secrets.NAME`) anywhere in its text, a `secrets:` key that opens its line aside. Each of the first three is a whole-line match on any line that is not comment-only, so a trailing comment such as `# environment: x` is refused too: reword it. The same rules then run on the file as PyYAML's BaseLoader decodes it, so an escape (`"\\x65nvironment"`), an explicit `? key`, an alias used as a key or a double-quoted line continuation cannot spell a forbidden word the text checks do not see; a file that does not parse is refused. A workflow that really needs an environment is a change to this test, which the owner makes.
 Why: The page is the statement of what an agent may touch and what a branch can cause. Its secret inventory and trigger table are copies of workflow facts; a second secret, a signing step outside the protected environment, or a changed trigger makes the page understate the blast radius.
 Goal: Make a new secret, an unprotected use of the signing secret or a changed trigger fail here until the page says so.
 
@@ -11,8 +11,10 @@ The agent-permission table is joined to `.claude/settings.json` in tests/test_ag
 from __future__ import annotations
 
 import re
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.test_labeler_config import resolve, rule_2_paths, tracked_files
 
@@ -51,6 +53,13 @@ def uncommented(text: str) -> str:
 
 BUILD_KEY = "workflows/build.yml"
 SIGNING_ENV = "production-signing"
+SIGNER = "python3 -I ci_tools/sign_image.py"
+# The signing script's last line: the signer, after nothing but `NAME="${NAME}"` assignments.
+SIGNER_LINE_RE = re.compile(r'(?:[A-Z_]+="\$\{[A-Z_]+\}" )*' + re.escape(SIGNER))
+KEY_VALUE = "${{ secrets.SIGNING_SECRET }}"
+# A signing job's `env` may test that the secret is set: that yields a boolean, not the key.
+PRESENCE_CHECK = "${{ secrets.SIGNING_SECRET != '' }}"
+KEY_READ_RE = re.compile(r"secrets\.SIGNING_SECRET", re.IGNORECASE)
 # `secrets` as a word that is not the start of `secrets.NAME`: `secrets[`, `toJSON(secrets)`, `secrets ` and so on.
 # Any other capitalisation (`Secrets.NAME`) is refused too: the checks for a named secret match lower case only.
 # A leading dot is a property of something else (`needs.x.outputs.secrets`), not the context.
@@ -156,6 +165,10 @@ def decoded_violations(text: str, outside_build: bool) -> list[str]:
     return found
 
 
+def reads_key(node: object) -> bool:
+    return any(KEY_READ_RE.search(scalar) for scalar, _ in node_scalars(node))
+
+
 def jobs_reading_key_without_environment(build_text: str) -> list[str]:
     """The build.yml jobs that read the signing secret without `environment: production-signing`.
 
@@ -168,8 +181,7 @@ def jobs_reading_key_without_environment(build_text: str) -> list[str]:
     return [
         name
         for name, job in yaml.load(build_text, Loader=yaml.BaseLoader)["jobs"].items()
-        if any("secrets.SIGNING_SECRET" in scalar for scalar, _ in node_scalars(job))
-        and job.get("environment") != SIGNING_ENV
+        if reads_key(job) and job.get("environment") != SIGNING_ENV
     ]
 
 
@@ -184,8 +196,54 @@ def build_keys_reading_key_outside_jobs(build_text: str) -> list[str]:
     return [
         key
         for key, value in yaml.load(build_text, Loader=yaml.BaseLoader).items()
-        if key != "jobs" and any("secrets.SIGNING_SECRET" in scalar for scalar, _ in node_scalars(value))
+        if key != "jobs" and reads_key(value)
     ]
+
+
+def without_allowed_env(node: dict, name: str, value: str) -> dict:
+    """The job or step without `env.<name>`, if that entry is exactly `value`."""
+
+    env = node.get("env")
+    if not isinstance(env, dict) or env.get(name) != value:
+        return node
+    return {**node, "env": {key: other for key, other in env.items() if key != name}}
+
+
+def signing_key_placement_violations(build_text: str) -> list[str]:
+    """Where a signing job of build.yml holds the key other than in its one signing step.
+
+    A signing job is one that declares the production-signing environment. Outside `steps` it may
+    read the secret only as the presence check: a job-level `env` or a `container` block reaches
+    every step, the third-party actions included. Exactly one step reads it, as
+    `env.COSIGN_PRIVATE_KEY` and nowhere else in that step. Its script never names
+    `COSIGN_PRIVATE_KEY`, and its last line runs the isolated signer. This is not a reading of the
+    shell: a script that reaches the value without naming it (`env >> "$GITHUB_ENV"`) still passes.
+    """
+
+    if yaml is None:
+        raise AssertionError("PyYAML is not installed, so build.yml's signing jobs cannot be checked")
+    found = []
+    for name, job in yaml.load(build_text, Loader=yaml.BaseLoader)["jobs"].items():
+        if job.get("environment") != SIGNING_ENV:
+            continue
+        outside = without_allowed_env(job, "HAS_SIGNING_SECRET", PRESENCE_CHECK)
+        if reads_key({key: value for key, value in outside.items() if key != "steps"}):
+            found.append(f"{name}: reads the key outside its steps")
+        readers = [step for step in job.get("steps", []) if reads_key(step)]
+        if len(readers) != 1:
+            found.append(f"{name}: {len(readers)} steps read the key, not one")
+            continue
+        step = readers[0]
+        if reads_key(without_allowed_env(step, "COSIGN_PRIVATE_KEY", KEY_VALUE)):
+            found.append(f"{name}: the signing step reads the key other than as env.COSIGN_PRIVATE_KEY")
+        run = step.get("run", "")
+        if "COSIGN_PRIVATE_KEY" in run:
+            found.append(f"{name}: the signing script names COSIGN_PRIVATE_KEY")
+        lines = [line.strip() for line in run.rstrip().split("\n")]
+        continued = len(lines) > 1 and lines[-2].endswith("\\")
+        if continued or not SIGNER_LINE_RE.fullmatch(lines[-1]):
+            found.append(f"{name}: the step holding the key does not end in the isolated signer")
+    return found
 
 
 def signing_boundary_violations(texts: dict[str, str]) -> list[str]:
@@ -241,8 +299,8 @@ class SafetyCriticalListTests(unittest.TestCase):
 class SecretInventoryTests(unittest.TestCase):
     def test_no_secret_is_referenced_beyond_the_inventory(self) -> None:
         used: set[str] = set()
-        for path in [*WORKFLOWS.glob("*.yml"), *ACTIONS.glob("*/action.yml")]:
-            used.update(SECRET_REF_RE.findall(uncommented(path.read_text("utf-8"))))
+        for text in ci_texts().values():
+            used.update(SECRET_REF_RE.findall(uncommented(text)))
         self.assertEqual(used - INVENTORY, set(), "the page's inventory says nothing else in CI is secret")
         self.assertIn("SIGNING_SECRET", used)
 
@@ -252,10 +310,8 @@ class SecretInventoryTests(unittest.TestCase):
         self.assertEqual(listed, INVENTORY)
 
     def test_only_build_yml_reads_the_signing_secret(self) -> None:
-        readers = [
-            p.name for p in WORKFLOWS.glob("*.yml") if "secrets.SIGNING_SECRET" in uncommented(p.read_text("utf-8"))
-        ]
-        self.assertEqual(readers, ["build.yml"])
+        readers = [key for key, text in ci_texts().items() if "secrets.SIGNING_SECRET" in uncommented(text)]
+        self.assertEqual(readers, [BUILD_KEY])
         # The composite action receives it as an input, from build.yml's job.
         action = (ACTIONS / "publish-native-image" / "action.yml").read_text("utf-8")
         self.assertNotIn("secrets.", uncommented(action))
@@ -266,11 +322,133 @@ class SecretInventoryTests(unittest.TestCase):
     def test_build_yml_does_not_read_it_outside_its_jobs(self) -> None:
         self.assertEqual(build_keys_reading_key_outside_jobs(workflow("build.yml")), [])
 
+    def test_each_signing_job_holds_the_key_only_in_its_signing_step(self) -> None:
+        build = workflow("build.yml")
+        # Named here so the check cannot pass by finding no signing job.
+        jobs = yaml.load(build, Loader=yaml.BaseLoader)["jobs"]
+        gated = sorted(name for name, job in jobs.items() if job.get("environment") == SIGNING_ENV)
+        self.assertEqual(gated, ["sign-akmods-cache", "sign-candidate-image"])
+        self.assertEqual(signing_key_placement_violations(build), [])
+
     def test_no_file_other_than_build_yml_reaches_the_signing_key_by_any_spelling(self) -> None:
         self.assertEqual(signing_boundary_violations(ci_texts()), [])
 
     def test_the_secret_command_the_page_calls_good_names_this_repository(self) -> None:
         self.assertIn("gh secret set SIGNING_SECRET -R Danathar/zfs-aurora-complex < cosign.key", doc_text())
+
+
+class SigningKeyPlacementNegativeTests(unittest.TestCase):
+    """The placement check fails on each way a signing job can hand the key to more than its signer."""
+
+    PRESENCE = "      HAS_SIGNING_SECRET: ${{ secrets.SIGNING_SECRET != '' }}\n"
+    LOGIN = "          password: ${{ github.token }}\n"
+    SIGN = "          python3 -I ci_tools/sign_image.py\n"
+    BUILD = (
+        "jobs:\n  sign:\n    environment: production-signing\n    env:\n"
+        + PRESENCE
+        + "    steps:\n      - uses: docker/login-action@abc\n        with:\n"
+        + LOGIN
+        + "      - env:\n          COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}\n        run: |\n"
+        + SIGN
+    )
+    OUTSIDE = "sign: reads the key outside its steps"
+    NOT_AS_ENV = "sign: the signing step reads the key other than as env.COSIGN_PRIVATE_KEY"
+    NOT_SIGNER = "sign: the step holding the key does not end in the isolated signer"
+
+    def changed(self, old: str, new: str) -> list[str]:
+        self.assertEqual(self.BUILD.count(old), 1, old)
+        return signing_key_placement_violations(self.BUILD.replace(old, new))
+
+    def test_the_synthetic_signing_job_passes(self) -> None:
+        self.assertEqual(signing_key_placement_violations(self.BUILD), [])
+
+    def test_the_key_in_the_job_level_env_is_refused(self) -> None:
+        for line in (
+            "      COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}\n",
+            "      K: ${{ secrets.signing_secret }}\n",
+            "      K: \"${{ secrets.SIGNING\\x5fSECRET }}\"\n",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self.changed(self.PRESENCE, self.PRESENCE + line), [self.OUTSIDE])
+        value = "      HAS_SIGNING_SECRET: ${{ secrets.SIGNING_SECRET }}\n"
+        self.assertEqual(self.changed(self.PRESENCE, value), [self.OUTSIDE])
+
+    def test_the_key_in_a_job_container_is_refused(self) -> None:
+        block = "    container:\n      image: x\n      env:\n        K: ${{ secrets.SIGNING_SECRET }}\n"
+        self.assertEqual(self.changed("    steps:\n", block + "    steps:\n"), [self.OUTSIDE])
+
+    def test_a_second_step_reading_the_key_through_with_is_refused(self) -> None:
+        leak = "          password: ${{ secrets.SIGNING_SECRET }}\n"
+        self.assertEqual(self.changed(self.LOGIN, leak), ["sign: 2 steps read the key, not one"])
+
+    def test_a_signing_job_with_no_step_reading_the_key_is_refused(self) -> None:
+        key = "COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}"
+        self.assertEqual(self.changed(key, "X: y"), ["sign: 0 steps read the key, not one"])
+
+    def test_the_signing_step_reading_the_key_anywhere_else_is_refused(self) -> None:
+        echo = "          echo ${{ secrets.SIGNING_SECRET }}\n"
+        self.assertEqual(self.changed(self.SIGN, echo + self.SIGN), [self.NOT_AS_ENV])
+        self.assertEqual(self.changed("COSIGN_PRIVATE_KEY:", "OTHER_NAME:"), [self.NOT_AS_ENV])
+
+    def test_a_key_step_that_does_not_end_in_the_signer_is_refused(self) -> None:
+        self.assertEqual(self.changed(self.SIGN, self.SIGN + "          echo done\n"), [self.NOT_SIGNER])
+
+    def test_a_last_line_that_only_mentions_the_signer_is_refused(self) -> None:
+        for script in (
+            "          true  # python3 -I ci_tools/sign_image.py\n",
+            "          # python3 -I ci_tools/sign_image.py\n",
+            "          echo python3 -I ci_tools/sign_image.py\n",
+            "          echo \\\n" + self.SIGN,
+        ):
+            with self.subTest(script=script):
+                self.assertEqual(self.changed(self.SIGN, script), [self.NOT_SIGNER])
+
+    def test_a_signing_script_that_names_the_key_is_refused(self) -> None:
+        leak = '          echo "K=${COSIGN_PRIVATE_KEY}" >> "${GITHUB_ENV}"\n'
+        self.assertEqual(
+            self.changed(self.SIGN, leak + self.SIGN), ["sign: the signing script names COSIGN_PRIVATE_KEY"]
+        )
+
+    def test_another_letter_case_is_a_read_for_the_job_and_top_level_checks(self) -> None:
+        read = "${{ secrets.signing_secret }}"
+        build = f"env:\n  K: {read}\njobs:\n  leak:\n    env:\n      K: {read}\n"
+        self.assertEqual(jobs_reading_key_without_environment(build), ["leak"])
+        self.assertEqual(build_keys_reading_key_outside_jobs(build), ["env"])
+
+
+class YamlSuffixNegativeTests(unittest.TestCase):
+    """The secret-inventory and model-key checks read `.yaml` files, not only `.yml`."""
+
+    PATHS = ("workflows/extra.yaml", "actions/extra/action.yaml")
+
+    def failure(self, check: unittest.TestCase, path: str, text: str) -> str:
+        """What `check` fails with on a tree holding build.yml and `path`."""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {BUILD_KEY: "run: ${{ secrets.SIGNING_SECRET }}\n", path: text}
+            for name, body in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(body, encoding="utf-8")
+            with (
+                mock.patch(f"{__name__}.WORKFLOWS", root / "workflows"),
+                mock.patch(f"{__name__}.ACTIONS", root / "actions"),
+                self.assertRaises(AssertionError) as caught,
+            ):
+                check.debug()
+        return str(caught.exception)
+
+    def test_an_unlisted_secret_in_a_yaml_file_is_refused(self) -> None:
+        check = SecretInventoryTests("test_no_secret_is_referenced_beyond_the_inventory")
+        for path in self.PATHS:
+            with self.subTest(path=path):
+                self.assertIn("NEW_TOKEN", self.failure(check, path, "run: ${{ secrets.NEW_TOKEN }}\n"))
+
+    def test_a_model_provider_key_in_a_yaml_file_is_refused(self) -> None:
+        check = NoModelKeyTests("test_no_workflow_or_action_references_a_model_provider_key")
+        for path in self.PATHS:
+            with self.subTest(path=path):
+                self.assertIn("MODEL_API_KEY", self.failure(check, path, "env: MODEL_API_KEY\n"))
 
 
 class SigningSecretBoundaryNegativeTests(unittest.TestCase):
@@ -595,9 +773,9 @@ class TriggerTableTests(unittest.TestCase):
 class NoModelKeyTests(unittest.TestCase):
     def test_no_workflow_or_action_references_a_model_provider_key(self) -> None:
         self.assertIn("No workflow here holds a model API key", doc_text())
-        for path in [*WORKFLOWS.glob("*.yml"), *ACTIONS.glob("*/action.yml")]:
-            with self.subTest(path=path.name):
-                self.assertNotRegex(path.read_text("utf-8"), r"(?i)anthropic|openai|_api_key")
+        for key, text in ci_texts().items():
+            with self.subTest(path=key):
+                self.assertNotRegex(text, r"(?i)anthropic|openai|_api_key")
 
 
 if __name__ == "__main__":
