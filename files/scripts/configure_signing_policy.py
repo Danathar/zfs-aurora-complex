@@ -16,6 +16,9 @@ import re
 from pathlib import Path
 
 DEFAULT_POLICY_FILE = Path("/etc/containers/policy.json")
+# Where the base image ships its policy when `/etc` holds none. A file written
+# to `/etc` takes precedence over this one, so it has to start from its rules.
+DEFAULT_VENDOR_POLICY_FILE = Path("/usr/share/containers/policy.json")
 DEFAULT_REGISTRIES_DIR = Path("/etc/containers/registries.d")
 DEFAULT_KEYS_DIR = Path("/etc/pki/containers")
 REGISTRY_FILENAME_SAFE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
@@ -51,6 +54,13 @@ def policy_file_from_env() -> Path:
     return Path(override) if override else DEFAULT_POLICY_FILE
 
 
+def vendor_policy_file_from_env() -> Path:
+    """Return the base image's own `policy.json` path, allowing test overrides."""
+
+    override = os.environ.get("VENDOR_POLICY_FILE", "").strip()
+    return Path(override) if override else DEFAULT_VENDOR_POLICY_FILE
+
+
 def registries_dir_from_env() -> Path:
     """Return the target `registries.d` directory, allowing test overrides."""
 
@@ -65,12 +75,31 @@ def registry_file_path(*, image_repo: str, registries_dir: Path) -> Path:
     return registries_dir / f"{filename}.yaml"
 
 
-def load_policy(policy_path: Path) -> dict[str, object]:
-    """Load `policy.json`, or create the default root structure if absent."""
+def load_policy(*, policy_path: Path, vendor_policy_path: Path) -> dict[str, object]:
+    """
+    Load the policy currently in force: `policy_path`, else the base image's own.
 
-    if policy_path.exists():
-        return json.loads(policy_path.read_text(encoding="utf-8"))
-    return {"default": [{"type": "insecureAcceptAnything"}]}
+    Neither existing is an error. Inventing a policy here would shadow whatever
+    the base image meant to enforce.
+    """
+
+    for candidate in (policy_path, vendor_policy_path):
+        if candidate.exists():
+            return json.loads(candidate.read_text(encoding="utf-8"))
+    raise SystemExit(f"No base signing policy at {policy_path} or {vendor_policy_path}")
+
+
+def require_strict_default(policy_data: dict[str, object]) -> None:
+    """
+    Refuse a policy whose default accepts any image.
+
+    `rpm-ostree` will not run a signed update under such a policy, so a machine
+    that boots it can no longer update itself.
+    """
+
+    default = policy_data.get("default")
+    if not default or any(rule.get("type") == "insecureAcceptAnything" for rule in default):
+        raise SystemExit(f"Refusing to write a signing policy with a permissive default: {default}")
 
 
 def update_policy(*, policy_data: dict[str, object], image_repo: str, key_path: Path) -> dict[str, object]:
@@ -113,7 +142,11 @@ def main() -> None:
     registries_dir.mkdir(parents=True, exist_ok=True)
     policy_path.parent.mkdir(parents=True, exist_ok=True)
 
-    policy_data = load_policy(policy_path)
+    policy_data = load_policy(
+        policy_path=policy_path,
+        vendor_policy_path=vendor_policy_file_from_env(),
+    )
+    require_strict_default(policy_data)
     updated_policy = update_policy(
         policy_data=policy_data,
         image_repo=image_repo,
