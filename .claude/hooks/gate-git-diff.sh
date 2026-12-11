@@ -305,6 +305,12 @@ UNENDED_SUBST_MSG='blocked: a `$(...)` inside double quotes has no end this gate
 NESTED_QUOTE_MSG='blocked: a `${ }` inside double quotes holds quotes of its own: inner double quotes around a quote mark, an operator or a `#`, or inner single quotes around a double quote or a brace, and the command names git or an allow-listed command. Bash nests those quotes and this gate pairs them flat, so a command can be hidden from it. Set the value in a variable first, or run the commands separately.'
 
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal text
+ARRAY_LIST_MSG='blocked: a list assignment (`a=(...)`) holds an operator, a `(` or a quote mark or list that is never closed, so bash cannot parse it, and a later line names git or an allow-listed command. Bash reports the error, drops that line and runs the next one, while this gate reads on: a quote mark on the broken line hid the next line from it, so `a=(; '"'"'`, a new line and `git log -p --output=cosign.pub -1` wrote the file. Fix the list, or run the commands separately.'
+
+# shellcheck disable=SC2016 # the message quotes shell spellings as literal text
+EXTGLOB_OPEN_MSG='blocked: an extended glob opener (`@(`, `?(`, `*(`, `+(`, `!(`) stands inside `${...}` or `$[...]`, or is never closed, and git or an allow-listed command is named after it. Bash opens no pattern inside `${...}` (`${x:-@(}` ends at its `}`), while this gate reads the rest of the string as one pattern word, so `echo ${x:-@(}; git log --output=x -1` hid the write. Set the value in a variable first, or run the commands separately.'
+
+# shellcheck disable=SC2016 # the message quotes shell spellings as literal text
 ANSI_END_MSG='blocked: a `$'"'"'...'"'"'` holds an escaped quote mark, and the command also has a backtick, or a `)#` and a new line. Inside a backtick substitution or a comment bash can end that string where this gate reads on, so a command can be hidden from it. Write the text without `\'"'"'`, use `$(...)` for a substitution, or run the commands separately.'
 
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal text
@@ -867,6 +873,108 @@ dollar_end=-2
 dollar_run=''
 raw_ansi='' # 1 inside `$'...'`, where a backslash escapes the next character
 
+# An arithmetic expansion, `$(( ))` or the older `$[ ]`, outside single
+# quotes. Bash evaluates it in this shell, and it may assign any name it
+# holds, so `echo "$((HOME=1))"` and `echo $[ PATH=1 ]` re-point HOME or PATH
+# for the git that follows. The words of an unquoted `$(( ))` are read with
+# the separators (`check_reach_arith`), but inside double quotes the split
+# keeps it as letters of one word, and a `$[ ]` is plain words. Its text runs
+# to the `)` that closes it (see `matching_paren`), which steps over the
+# quotes of a substitution inside (`"$(( $(echo "(") HOME=1 ))"`), or to the
+# `]` that closes a `$[`. A `$`, a backtick or a quote mark inside a `$[ ]`,
+# or no end found, leaves its end unread, and the rest of the string counts.
+# Succeeds when that text names HOME, XDG_CONFIG_HOME or PATH as a whole name,
+# as `expr_names_reach_env` reads one; reading one refuses more, the safe side.
+arith_reach_at=-1 # where the first such expansion starts in the string
+arith_expansion_reaches() {
+  local k c depth=1 text="${command_string:$1}"
+  if [[ "${command_string:$1+1:1}" == '(' ]]; then
+    matching_paren "$(($1 + 2))" && text="${command_string:$1:match_end-$1+1}"
+  else
+    for ((k = $1 + 2; k < ${#command_string}; k++)); do
+      c="${command_string:k:1}"
+      case "${c}" in
+      '$' | '`' | "'" | '"') break ;;
+      $'\\') k=$((k + 1)) ;;
+      '[') depth=$((depth + 1)) ;;
+      ']')
+        depth=$((depth - 1))
+        if ((depth == 0)); then
+          text="${command_string:$1:k-$1+1}"
+          break
+        fi
+        ;;
+      *) ;;
+      esac
+    done
+  fi
+  [[ "${text}" =~ (^|[^A-Za-z0-9_])(HOME|XDG_CONFIG_HOME|PATH)([^A-Za-z0-9_]|$) ]]
+}
+
+# A list assignment, `a=(...)`, whose list bash cannot parse: an operator
+# (`;`, `&`, `|`, `<`, `>`) or a `(` in it, or a quote or the list itself
+# left open. Bash reports the syntax error, drops that line and runs the next
+# one. The split reads on, so a quote mark the broken line opened hid the
+# next line: `a=(; '`, a new line and `git log -p --output=cosign.pub -1`
+# wrote the file. Quotes, substitutions (`$(...)`, `<(...)`, backticks) and
+# `${...}` are stepped over as text of the list. Succeeds when the list whose
+# `(` is at $1 breaks; it is refused at the end of this file when the rest of
+# the string names a checked command.
+array_break_at=-1 # where the first such list opens
+array_list_breaks() {
+  local k c q
+  for ((k = $1 + 1; k < ${#command_string}; k++)); do
+    c="${command_string:k:1}"
+    case "${c}" in
+    ')') return 1 ;;
+    $'\\') k=$((k + 1)) ;;
+    "'" | '"' | '`')
+      q=${c}
+      for ((k = k + 1; k < ${#command_string}; k++)); do
+        c="${command_string:k:1}"
+        [[ "${c}" == "${q}" ]] && break
+        [[ "${c}" == $'\\' && "${q}" != "'" ]] && k=$((k + 1))
+      done
+      ((k < ${#command_string})) || return 0
+      ;;
+    '$' | '<' | '>')
+      if [[ "${command_string:k+1:1}" == '(' ]]; then
+        matching_paren "$((k + 2))" || return 0
+        k=${match_end}
+      elif [[ "${c}${command_string:k+1:1}" == '${' ]]; then
+        for ((k = k + 2; k < ${#command_string}; k++)); do
+          [[ "${command_string:k:1}" == '}' ]] && break
+        done
+        ((k < ${#command_string})) || return 0
+      elif [[ "${c}" != '$' ]]; then
+        return 0
+      fi
+      ;;
+    ';' | '&' | '|' | '(') return 0 ;;
+    '#')
+      # A comment between the elements runs to the end of its line.
+      case "${command_string:k-1:1}" in
+      ' ' | $'\t' | $'\n' | '(')
+        while ((k + 1 < ${#command_string})) && [[ "${command_string:k+1:1}" != $'\n' ]]; do
+          k=$((k + 1))
+        done
+        ;;
+      *) ;;
+      esac
+      ;;
+    *) ;;
+    esac
+  done
+  return 0
+}
+
+# An extended glob opener the split may misread (see the extended glob below):
+# where the first one inside `${...}` or `$[...]` opens, or else where one that
+# never closes opens. Refused at the end of this file when the rest of the
+# string names a checked command.
+extglob_open_at=-1
+extglob_doubt_at=-1
+
 for ((i = 0; i < ${#command_string}; i++)); do
   ch="${command_string:i:1}"
   next="${command_string:i+1:1}"
@@ -939,6 +1047,10 @@ for ((i = 0; i < ${#command_string}; i++)); do
   if [[ "${raw_quote}" == '"' && "${ch}${next}" == '${' ]] && ((i > brace_end)); then
     nested_quote_misleads "${i}" && nested_quote_seen=1
   fi
+  if [[ "${raw_quote}" != "'" && "${ch}" == '$' ]] && ((arith_reach_at < 0 && i > quoted_end)) &&
+    [[ "${next}" == '[' || "${command_string:i+1:2}" == '((' ]]; then
+    arith_expansion_reaches "${i}" && arith_reach_at=${i}
+  fi
   if [[ -n "${raw_quote}" ]]; then
     raw_word+="${ch}"
     if [[ "${ch}" == "${raw_quote}" ]]; then
@@ -974,6 +1086,17 @@ for ((i = 0; i < ${#command_string}; i++)); do
   elif ((!comment_text)) && [[ "${ch}" == '(' && "${raw_word}" == *[@?*+!] && "${raw_word}" != *$'\\'[@?*+!] ]]; then
     # In a comment, `@(` opens no pattern: kept open, it would run on past
     # the newline that ends the comment and hide the next line.
+    # Inside `${...}` or `$[...]` bash opens no pattern there: `${x:-@(}`
+    # ends at its `}`. Read as a pattern, it ran on and hid the commands
+    # after it (see `extglob_doubt_at`). Inside a quoted substitution the
+    # split reads flat, and the rest is read again where it ends instead.
+    extglob_open_at=-1
+    if ((i > quoted_end)); then
+      extglob_open_at=${i}
+      if ((extglob_doubt_at < 0)) && [[ "${raw_word}" == *'${'* || "${raw_word}" == *'$['* ]]; then
+        extglob_doubt_at=${i}
+      fi
+    fi
     extglob_depth=1
     raw_glob=1
     raw_word+="${ch}"
@@ -1114,6 +1237,13 @@ for ((i = 0; i < ${#command_string}; i++)); do
       push_sep '$('
       ((subst_depth++))
     else
+      # A list assignment, `a=(...)`, that bash cannot parse (see
+      # `array_list_breaks`).
+      if ((!comment_text && array_break_at < 0 && i > quoted_end)) &&
+        [[ "${raw_word}" =~ ^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=$ ]] &&
+        [[ "${command_string:i}" == *$'\n'* ]] && array_list_breaks "${i}"; then
+        array_break_at=${i}
+      fi
       push_sep '('
     fi
     token_start=1
@@ -1150,6 +1280,11 @@ for ((i = 0; i < ${#command_string}; i++)); do
   esac
 done
 end_word
+# An extended glob still open at the end read the rest of the string as one
+# word: `echo $[@( ]`, a new line and `git log --output=x -1` ran git.
+if ((extglob_depth && extglob_doubt_at < 0 && extglob_open_at >= 0)); then
+  extglob_doubt_at=${extglob_open_at}
+fi
 
 # Every scan below looks for a literal `git` word to open its scope, and the
 # allow rules in .claude/settings.json match a literal `git diff`/`git log`
@@ -1680,7 +1815,7 @@ GH_JQ_ENV_MSG='blocked: gh evaluates its --jq (-q) filter with gojq, which hands
 SETTINGS_ENV_MSG='blocked: this command takes git'"'"'s settings environment (GIT_CONFIG_COUNT, GIT_CONFIG_KEY_*, GIT_CONFIG_VALUE_*) away from git or overwrites it. .claude/settings.json sets safe.bareRepository=explicit through those variables so git refuses a bare repository a branch commits; without them git falls back to safe.bareRepository=all, and `git log -p` loads the planted folder'"'"'s config and runs the diff textconv program it names. `unset GIT_CONFIG_COUNT`, `export -n`, `declare +x` / `typeset +x` / `local +x`, `env -u GIT_CONFIG_COUNT` (or --unset), a bare `GIT_CONFIG_COUNT=0` statement, `printf -v GIT_CONFIG_COUNT 0`, `read GIT_CONFIG_COUNT`, `mapfile GIT_CONFIG_COUNT` (and `readarray`), `let GIT_CONFIG_COUNT=0`, `for GIT_CONFIG_COUNT in 0`, `select GIT_CONFIG_COUNT in 0`, an arithmetic command such as `(( GIT_CONFIG_COUNT = 0 ))`, and the two that empty the whole environment -- `env -i` (or a lone -, or --ignore-environment) and bash'"'"'s `exec -c` -- each made the planted program run, so they are refused wherever they stand in the string, behind any wrapper, whatever command follows. Run the command without touching those variables; removing or un-exporting any other variable is not affected.'
 
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal text
-REACH_ENV_MSG='blocked: this string assigns HOME, XDG_CONFIG_HOME or PATH in a statement of its own and then runs git or an allow-listed command. Those variables are already exported, so the new value reaches every later command of the string as surely as a leading `NAME=value` does: with HOME or XDG_CONFIG_HOME re-pointed, git reads planted/.gitconfig (or planted/git/config) as its global configuration, and a diff.external or diff textconv program a branch commits there runs under `git diff HEAD~1 HEAD` or `git log -p`; with PATH re-pointed, bash looks git up in a directory a branch commits and runs the file it finds there. `HOME=planted;`, `read HOME`, `printf -v HOME`, `mapfile PATH`, `for HOME in ...`, `getopts a PATH`, `let PATH=1` and `(( PATH = 1 ))` each assign it. Run the command without changing those variables; reading them (`cd "$HOME"`) and assigning any other name are not affected.'
+REACH_ENV_MSG='blocked: this string assigns HOME, XDG_CONFIG_HOME or PATH in a statement of its own and then runs git or an allow-listed command. Those variables are already exported, so the new value reaches every later command of the string as surely as a leading `NAME=value` does: with HOME or XDG_CONFIG_HOME re-pointed, git reads planted/.gitconfig (or planted/git/config) as its global configuration, and a diff.external or diff textconv program a branch commits there runs under `git diff HEAD~1 HEAD` or `git log -p`; with PATH re-pointed, bash looks git up in a directory a branch commits and runs the file it finds there. `HOME=planted;`, `read HOME`, `printf -v HOME`, `mapfile PATH`, `for HOME in ...`, `getopts a PATH`, `let PATH=1` and `(( PATH = 1 ))` each assign it, and so may any arithmetic bash evaluates: an arithmetic expansion (`"$((HOME=1))"`, `$[ PATH=1 ]`) or an array subscript (`a[HOME=1]=5`, `${a[HOME=1]}`, `unset '"'"'a[HOME=1]'"'"'`), so naming one there counts even as a read. Run the command without changing those variables; reading them outside arithmetic (`cd "$HOME"`) and assigning any other name are not affected.'
 
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal text
 CHDIR_MSG='blocked: an earlier command of this string runs cd, pushd or popd to a directory that may be outside this checkout, and git or an allow-listed command runs after it. Every operand check here resolves paths against the checkout, so `cd /some/dir && git diff -- a.env b` passed as two in-tree operands, then git ran outside any repository, fell back to --no-index on its own and printed both files. It is the shell'"'"'s spelling of `git -C DIR`, which is refused for the same reason. A cd into a literal relative path inside the checkout (`cd tests`) is not refused; a bare `cd`, `cd -`, an option, a `~`, `$`, backtick, brace or glob target, an absolute path other than the checkout itself, a `..` component, every `popd`, a symlink that points out, and a relative name while CDPATH is set or assigned in the string all count as leaving. Run the command from the checkout and name the paths.'
@@ -2566,6 +2701,10 @@ check_reach_segment() {
   local -a at=("$@")
   local n=${#at[@]} i=0 k first piece
   ((n)) || return 0
+  # An element read in any word (see `expansion_element_reaches`).
+  for ((k = 0; k < n; k++)); do
+    expansion_element_reaches "${words[at[k]]}" && note_reach "${at[k]}"
+  done
   while ((i < n)); do
     case "${words[at[i]]}" in
     '{' | '!' | if | then | else | elif | do | while | until | time) ((i++)) ;;
@@ -2632,6 +2771,15 @@ check_reach_segment() {
   select | for)
     ((i + 1 < n)) && names_reach_env "${words[at[i + 1]]}" && note_reach "${at[i + 1]}"
     ;;
+  unset | test | '[' | '[[')
+    # `unset 'a[HOME=1]'` and the `-v` test (`[[ -v a[HOME=1] ]]`, `test -v
+    # 'a[HOME=1]'`) evaluate the subscript of the element they name. Every
+    # word is read, so a word that only looks like one refuses more.
+    for ((k = i + 1; k < n; k++)); do
+      piece="${words[at[k]]}"
+      subscript_reaches "${piece}" && note_reach "${at[k]}"
+    done
+    ;;
   getopts)
     # `getopts OPTSTRING NAME` stores the option it reads (or `?`) in NAME.
     # A `--` may stand before OPTSTRING (`getopts -- ab PATH` sets PATH), so
@@ -2665,6 +2813,20 @@ expr_names_reach_env() {
 # those variables in its subscript, which bash reads as arithmetic.
 subscript_reaches() {
   subscript_of "$1" && expr_names_reach_env "${subscript}"
+}
+
+# Whether a word expands an array element anywhere in it (`${a[...]}`,
+# `${#a[...]}`, `${!a[...]}`) whose subscript names one of those variables.
+# Bash evaluates the subscript of an element it only reads the same way, so
+# `echo ${a[HOME=1]}` sets HOME. One it tests or removes is read in
+# `check_reach_segment`.
+expansion_element_reaches() {
+  local rest="$1"
+  while [[ "${rest}" =~ \$\{[#!]?[A-Za-z_][A-Za-z0-9_]*\[ ]]; do
+    rest="${rest#*"${BASH_REMATCH[0]}"}"
+    subscript_reaches "a[${rest}" && return 0
+  done
+  return 1
 }
 
 # An arithmetic command, `(( PATH = 1 ))`, or an arithmetic expansion after a
@@ -3589,6 +3751,17 @@ if ((nested_quote_seen)) && text_names_a_checked_command "${command_string//$'\\
   refuse "${NESTED_QUOTE_MSG}"
 fi
 
+# A list assignment bash cannot parse (see `array_list_breaks`), and an
+# extended glob opener the split may misread (see `extglob_doubt_at`). The
+# split's reading of the rest of the string is not bash's, so the rest is
+# held to the plain test.
+if ((array_break_at >= 0)) && text_names_a_checked_command "${command_string:array_break_at}"; then
+  refuse "${ARRAY_LIST_MSG}"
+fi
+if ((extglob_doubt_at >= 0)) && text_names_a_checked_command "${command_string:extglob_doubt_at}"; then
+  refuse "${EXTGLOB_OPEN_MSG}"
+fi
+
 # A quoted substitution with no end found (see `quoted_substitution`). Reading
 # the rest as one command is not enough: that reading splits it the same way
 # and passed `echo "$(case a in a) echo '"';; esac)"; git log --output=x -1`.
@@ -3626,6 +3799,12 @@ for ((body_idx = 0; body_idx < ${#quoted_bodies[@]}; body_idx++)); do
   reason="$(gate_reading "${text}" "${body_ran}")" ||
     refuse "blocked: a command substitution inside double quotes runs a command that is refused when it stands alone. ${reason#blocked: }"
 done
+
+# An arithmetic expansion that names HOME, XDG_CONFIG_HOME or PATH (see
+# `arith_expansion_reaches`), in a string where git or an allow-listed command
+# runs. Bash expands the words of a command before it starts it, so one in
+# git's own words reaches git too, and wherever it stands it is refused.
+((arith_reach_at >= 0 && ran_gated)) && refuse "${REACH_ENV_MSG}"
 
 # A loop runs its body again, so git or an allow-listed command written before
 # a directory change that may leave the checkout runs from there on a later

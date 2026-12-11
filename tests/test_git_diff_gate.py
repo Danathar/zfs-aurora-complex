@@ -479,6 +479,109 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             with self.subTest(command=command):
                 self.assertRefused(command, "bash can end that string where")
 
+    def test_arithmetic_in_double_quotes_or_old_brackets_reaches_the_environment(self) -> None:
+        # Bash evaluates `"$(( ))"` and `$[ ]` in this shell, so either can
+        # assign HOME or PATH before git runs. The split kept both as letters
+        # of a word and never read them (#476).
+        reach = "assigns HOME, XDG_CONFIG_HOME or PATH"
+        for command in (
+            'echo "$((HOME=1))"; git log -1',
+            'x="$((HOME=1))"; git log -p',
+            'echo "$(( XDG_CONFIG_HOME = 1 ))"; git log -p',
+            "echo $[ PATH=1 ]; git log -1",
+            "echo $[HOME=7]; git log -p",
+            'echo "$[HOME=7]"; git log -p',
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, reach)
+        for command in (
+            # Quoting the split misread before the expansion.
+            """echo $'x\\''"$((HOME=1))"; git log -p""",
+            """echo $[ $(echo $'\\']' >/dev/null) PATH=1 ]; git log -1""",
+            # A quote inside a substitution inside the expansion (#476, finding 2).
+            'echo "$(( $(echo "(" >/dev/null) HOME=1 ))"; git log -1',
+            # Bash expands git's own words before it starts git.
+            'git log -p "$((HOME=1))"',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_gate(command).returncode, 2, command)
+        for command in (
+            'echo "$((1 + 2))"; git log -1',
+            'echo "$((MYPATH + 1))"; git log -1',
+            "echo $[1 + 1]; git log -1",
+            "echo '$((HOME=1))'; git log -1",
+            'echo "\\$((HOME=1))"; git log -1',
+            # Nothing the gate covers runs, so the permission prompt decides.
+            'echo "$((HOME=1))"',
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
+    def test_a_list_assignment_bash_cannot_parse_hides_no_later_line(self) -> None:
+        # Bash drops the broken line and runs the next one, while the split
+        # carried the quote it opened onto the next line (#480).
+        for command in (
+            "a=(; '\ngit log -p --output=cosign.pub -1",
+            "a+=(; \"\ngit log --output=x -1",
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, "a list assignment (`a=(...)`) holds an operator")
+        for command in (
+            "a=(x | '\ngit log -p --output=x -1",
+            "a=(x 'y\ngit log --output=x -1",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_gate(command).returncode, 2, command)
+        for command in (
+            "a=(\n  'x'\n  \"y\"\n)\ngit log -1",
+            "a=(\n  x # it's one\n)\ngit log -1",
+            "a=(x y); echo 'z'\ngit log -1",
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
+    def test_an_extended_glob_opener_inside_an_expansion_hides_no_later_command(self) -> None:
+        # Bash opens no pattern inside `${...}` or `$[...]`, so the expansion
+        # ends at its `}` or `]`. The split read the rest of the string as one
+        # pattern word (#480).
+        for command in (
+            "echo ${x:-@(}; git log --output=x -1",
+            "echo $[@( ]\ngit log --output=x -1",
+            "echo ${x:-@(}\ngit log --output=x -1 #)",
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, "an extended glob opener")
+        for command in (
+            "echo ${x:-@}; git log -1",
+            "echo ${x:-a}; git log -1",
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
+    def test_an_element_read_tested_or_removed_reaches_the_environment(self) -> None:
+        # Bash evaluates the subscript of an element it only reads, tests or
+        # removes as arithmetic too, in this shell (#480).
+        reach = "assigns HOME, XDG_CONFIG_HOME or PATH"
+        for command in (
+            "echo ${a[HOME=1]}; git log -p",
+            'echo "${#a[PATH=1]}"; git log -1',
+            "echo ${!a[HOME=1]}; git log -p",
+            "[[ -v a[HOME=1] ]]; git log -p",
+            "test -v 'a[HOME=1]'; git log -p",
+            "[ -v 'a[HOME=1]' ]; git log -p",
+            "a=(); unset 'a[HOME=1]'; git log -p",
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, reach)
+        for command in (
+            "echo ${a[0]}; git log -1",
+            'echo "${a[MYHOME]}"; git log -1',
+            "[[ -v a[1] ]]; git log -1",
+            "a=(); unset 'a[1]'; git log -1",
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
     def test_a_here_document_read_inside_a_quoted_substitution_hides_no_later_command(
         self,
     ) -> None:
@@ -3158,6 +3261,70 @@ CORPUS: tuple[Row, ...] = (
         "refused",
         "the subscript of an assigned element sets HOME as it is evaluated",
         "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "echo ${a[HOME=1]}; git log -p",
+        "refused",
+        "the subscript of an element that is only read is evaluated the same way",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "[[ -v a[HOME=1] ]]; git log -p",
+        "refused",
+        "the -v test evaluates the subscript of the element it names",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        'echo "$((HOME=1))"; git log -1',
+        "refused",
+        "an arithmetic expansion in double quotes assigns in this shell like an unquoted one",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "echo $[ PATH=1 ]; git log -1",
+        "refused",
+        "the older $[ ] arithmetic expansion assigns in this shell too",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        'echo "$((1 + 2))"; git log -1',
+        "allowed",
+        "arithmetic that names none of those variables changes nothing git reads",
+    ),
+    Row(
+        "options",
+        "a=(; '\ngit log -p --output=cosign.pub -1",
+        "refused",
+        "bash drops the broken list line and runs the write on the next one, which the "
+        "quote on the broken line hid from the split",
+        "a list assignment (`a=(...)`) holds an operator",
+    ),
+    Row(
+        "options",
+        "echo ${x:-@(}; git log --output=x -1",
+        "refused",
+        "bash ends the expansion at its }, and runs the write the open pattern hid from the split",
+        "an extended glob opener",
+    ),
+    Row(
+        "options",
+        "echo ${x:-@(}\ngit log --output=x -1 #)",
+        "refused",
+        "the same, with the pattern the split opened closed again in a comment bash drops",
+        "an extended glob opener",
+    ),
+    Row(
+        "options",
+        "echo x@(\ngit log --output=x -1",
+        "refused",
+        "a pattern that never closes swallowed the rest of the string; where bash ends it "
+        "is not read, so it is refused when a checked command follows",
+        "an extended glob opener",
     ),
     Row(
         "environment",
@@ -6374,6 +6541,42 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         '[[ "${piece}" =~ ^-[fn]*p(.+)$ ]] && piece=${BASH_REMATCH[1]}',
         ':',
         "true & wait -np'a[HOME=1]'; git log -p -1",
+    ),
+    (
+        "reading an arithmetic expansion the split keeps as letters of a word",
+        'arith_expansion_reaches "${i}" && arith_reach_at=${i}',
+        "false && arith_reach_at=${i}",
+        'echo "$((HOME=1))"; git log -1',
+    ),
+    (
+        "reading the subscript of an element that is only expanded",
+        'expansion_element_reaches "${words[at[k]]}" && note_reach "${at[k]}"',
+        'false && note_reach "${at[k]}"',
+        "echo ${a[HOME=1]}; git log -p",
+    ),
+    (
+        "reading the subscript of an element unset or test -v names",
+        'subscript_reaches "${piece}" && note_reach "${at[k]}"',
+        'false && note_reach "${at[k]}"',
+        "[[ -v a[HOME=1] ]]; git log -p",
+    ),
+    (
+        "refusing a list assignment bash cannot parse",
+        "array_break_at=${i}",
+        ":",
+        "a=(; '\ngit log -p --output=cosign.pub -1",
+    ),
+    (
+        "refusing an extended glob opener inside an expansion",
+        "extglob_doubt_at=${i}",
+        ":",
+        "echo ${x:-@(}\ngit log --output=x -1 #)",
+    ),
+    (
+        "refusing an extended glob that never closes",
+        "extglob_doubt_at=${extglob_open_at}",
+        ":",
+        "echo x@(\ngit log --output=x -1",
     ),
     (
         'reading the settings name wait -p assigns',

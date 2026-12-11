@@ -348,6 +348,12 @@ write a file, or run a program, that a prefix rule cannot see.
   reads the subscript as arithmetic and runs the assignment in it. The same
   holds for a quoted element given to `declare`, `typeset` or `local`
   (`declare 'a[HOME=1]=5'`), and `wait -p NAME` assigns NAME like the others.
+  An element that is only read, tested or removed has its subscript evaluated
+  too (`${a[HOME=1]}`, `[[ -v a[HOME=1] ]]`, `test -v`, `unset 'a[HOME=1]'`),
+  and so does an arithmetic expansion inside double quotes (`"$((HOME=1))"`)
+  or the older `$[ PATH=1 ]`. A string with one of those that names `HOME`,
+  `XDG_CONFIG_HOME` or `PATH`, even only as a read, is refused when git or an
+  allow-listed command runs in it.
 - **Directory change.** Every operand check resolves paths against the checkout,
   so `cd /some/dir && git diff -- a.env b` passed as two in-tree operands, then
   git ran outside any repository, fell back to `--no-index` on its own and printed
@@ -456,6 +462,13 @@ write a file, or run a program, that a prefix rule cannot see.
   for text inside it. A backtick substitution, or a comment, can end such a
   string early all the same. So a `$'...'` with a `\'` in it is refused when the
   command also has a backtick anywhere, or a `)#` and a new line.
+- **Lines bash drops or ends early.** A list assignment bash cannot parse
+  (`a=(; '`, an operator or an unclosed quote in the list) makes bash drop
+  that line and run the next, while a quote on the broken line hid the next
+  line from the hook. An extended glob opener inside `${...}` or `$[...]`
+  (`${x:-@(}`), where bash opens no pattern, or one that never closes, made
+  the hook read the rest of the string as one word. Either is refused when
+  the rest of the string names git or an allow-listed command.
 - **Directory-changing wrapper.** `env -C DIR`, `unshare -w DIR`,
   `find -execdir` and `systemd-run` start the command they run in another
   directory. `bwrap`, `nsenter` and `flatpak-spawn` can also choose the
