@@ -354,7 +354,13 @@ write a file, or run a program, that a prefix rule cannot see.
   or the older `$[ PATH=1 ]`, and the offset or length of a text slice
   (`${x:HOME=1}`). A string with one of those that names `HOME`,
   `XDG_CONFIG_HOME` or `PATH`, even only as a read, is refused when git or an
-  allow-listed command runs in it.
+  allow-listed command runs in it. So is a variable that arithmetic reads
+  (`(( x ))`, `$[x]`, `let`, a subscript, a slice, `declare -i`, or an operand
+  of `-eq`, `-ne`, `-lt`, `-le`, `-gt`, `-ge` in `[[ ]]`) when any assignment to
+  it gives anything but a decimal literal, since bash evaluates the value as
+  an expression: `x=HOME=1; (( x ))`, `y=$'HOME=1'; (( y ))`,
+  `x=HO; x+=ME=1; (( x ))`, `read x <<< HOME=1; (( x ))` and
+  `[[ HOME=1 -eq 0 ]]` each assign `HOME`. `x=5; (( x ))` is not refused.
 - **Directory change.** Every operand check resolves paths against the checkout,
   so `cd /some/dir && git diff -- a.env b` passed as two in-tree operands, then
   git ran outside any repository, fell back to `--no-index` on its own and printed

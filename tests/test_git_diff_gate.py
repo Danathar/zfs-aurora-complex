@@ -494,6 +494,23 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             'x=HOME=1; (( x )); git log -p -1',
             'x=HOME=1; echo "$((x))"; git log -p -1',
             'x=HOME=1; echo $[x]; git log -p -1',
+            # The value may be built, escaped, ANSI-quoted, read or compared (#481).
+            "y=$'HOME=1'; (( y )); git log -p -1",
+            "y=HOM\\E=1; (( y )); git log -p -1",
+            "x=HO; y=${x}ME=1; (( y )); git log -p -1",
+            "x=HOME=1; [[ x -eq 1 ]]; git log -p -1",
+            "x=H\\OME=1; (( x )); git log -p -1",
+            "x=HO; x+=ME=1; (( x )); git log -p -1",
+            "read x <<< HOME=1; (( x )); git log -p -1",
+            "printf -v x %s HOME=1; (( x )); git log -p -1",
+            "for x in HOME=1; do (( x )); done; git log -p -1",
+            "x=HOME=1; [[ x -eq 0 ]]; git log -p -1",
+            "declare -i x; x=HOME=1; git log -p -1",
+            "[[ HOME=1 -eq 0 ]]; git log -p -1",
+            "[[ PATH=1 -lt 0 ]]; git log -p -1",
+            # A quoted `$( )` holding a `]` or `}` does not end the subscript or slice.
+            'echo ${a["$(echo "]" >/dev/null)"HOME=1]}; git log -1',
+            'echo ${s:"$(echo "}" >/dev/null)"HOME=1}; git log -1',
             'echo "$(( XDG_CONFIG_HOME = 1 ))"; git log -p',
             "echo $[ PATH=1 ]; git log -1",
             "echo $[HOME=7]; git log -p",
@@ -530,6 +547,10 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             'echo "$((1 + 2))"; echo "$HOME"; git log -1',
             "echo '$((HOME=1))'; git log -1",
             'echo "\\$((HOME=1))"; git log -1',
+            # A name assigned only decimal literals reads as a number.
+            "x=5; (( x )); git log -1",
+            "x=5; [[ x -eq 5 ]]; git log -1",
+            "n=0; echo $((n + 1)); git log -1",
             # Nothing the gate covers runs, so the permission prompt decides.
             'echo "$((HOME=1))"',
         ):
@@ -3352,6 +3373,61 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "environment",
+        "x=HOME=1; (( x )); git log -p -1",
+        "refused",
+        "a variable holding a value that assigns HOME does so when arithmetic reads it",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "y=$'HOME=1'; (( y )); git log -p -1",
+        "refused",
+        "the value may be ANSI-quoted, built or escaped, so it is not read",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "x=HO; x+=ME=1; (( x )); git log -p -1",
+        "refused",
+        "a value built with += is read as arithmetic like any other",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "read x <<< HOME=1; (( x )); git log -p -1",
+        "refused",
+        "a name read from input holds a value the gate cannot see",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "x=HOME=1; [[ x -eq 1 ]]; git log -p -1",
+        "refused",
+        "the operands of -eq in [[ ]] are read as arithmetic",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "[[ HOME=1 -eq 0 ]]; git log -p -1",
+        "refused",
+        "a comparison in [[ ]] assigns HOME as it is evaluated",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        'echo ${a["$(echo "]" >/dev/null)"HOME=1]}; git log -1',
+        "refused",
+        "a quoted substitution holding a ] does not end the subscript",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "x=5; (( x )); git log -1",
+        "allowed",
+        "a name assigned only a decimal literal reads as a number",
+    ),
+    Row(
+        "environment",
         "echo ${a[HOME=1]}; git log -p",
         "refused",
         "the subscript of an element that is only read is evaluated the same way",
@@ -5800,6 +5876,24 @@ UNREACHABLE_SHAPES: tuple[tuple[str, str, str], ...] = (
 # an allowed row the rule alone lets through. A rule whose removal nothing
 # notices is a rule the suite does not hold.
 MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], ...] = (
+    (
+        "the check of the value a variable read as arithmetic holds",
+        "((ran_gated)) && value_names_reach_env && refuse",
+        "((ran_gated)) && false && refuse",
+        "x=HOME=1; (( x )); git log -p -1",
+    ),
+    (
+        "the comparison operands of [[ ]] read as arithmetic",
+        "if ((cmp)); then",
+        "if false; then",
+        "[[ HOME=1 -eq 0 ]]; git log -p -1",
+    ),
+    (
+        "stepping over a command substitution inside quotes in a subscript",
+        """if [[ "${c}" == '"' && "${command_string:k:2}" == '$(' ]]; then""",
+        "if false; then",
+        'echo ${a["$(echo "]" >/dev/null)"HOME=1]}; git log -1',
+    ),
     (
         "the leading-assignment refusal",
         '((cmd_git && cmd_assign)) && refuse "${GATED_ENV_MSG}"',

@@ -887,16 +887,95 @@ expr_names_reach_env() {
 
 # Arithmetic evaluates the value of a variable it names as an expression of its
 # own, so `x=HOME=1; (( x ))` assigns HOME and no check on the arithmetic text
-# sees the name. Succeeds when the string holds arithmetic (`((`, `$[`, `let`,
-# a subscript or a slice) and a variable assigned a value that names HOME,
-# XDG_CONFIG_HOME or PATH outside an expansion (`x=HOME=1`, not `x=$HOME`).
+# sees the name. The value may be built (`x=HO; x+=ME=1`), escaped
+# (`x=H\OME=1`), ANSI-quoted (`x=$'HOME=1'`), read (`read x <<< HOME=1`,
+# `printf -v x %s HOME=1`, `for x in HOME=1`) or split (`y=${x}ME=1`), so the
+# value is not read at all. Succeeds when the string holds arithmetic (`((`,
+# `$[`, a `[[ ]]` comparison with -eq and the like, `let`, a subscript, a slice
+# or `declare -i`) that reads a name which some assignment in the string gives
+# anything but a decimal literal. A name assigned only `5`, `007` and the like
+# is not refused; it reads more than it must (any name in the text of a
+# subscript or slice counts), the safe side.
 value_names_reach_env() {
   local text="${command_string//$'\\\n'/}"
   text="${text//[\"\']/}"
-  local arith_re='\(\(|\$\[|(^|[^A-Za-z0-9_])let[[:space:]]|[A-Za-z_][A-Za-z0-9_]*\[|\$\{[^}]*:'
-  local value_re='[A-Za-z_][A-Za-z0-9_]*\+?=([^[:space:];&|]*[^A-Za-z0-9_$\{])?(HOME|XDG_CONFIG_HOME|PATH)([^A-Za-z0-9_]|$)'
-  [[ "${text}" =~ ${arith_re} ]] || return 1
-  [[ "${text}" =~ ${value_re} ]]
+  local arith='' rest chunk id lit names=' ' re closer off start pre
+  # The text bash reads as arithmetic. A subscript, a slice and `$[ ]` run to
+  # the `]` or `}` that closes them (`expansion_end`, which steps over quotes
+  # and substitutions); `((` ends at `))`, `[[` at `]]`.
+  for re in '\$\[' '[A-Za-z_][A-Za-z0-9_]*\[' '\$\{[^}:]*:'; do
+    closer=']'
+    [[ "${re}" == '\$\{[^}:]*:' ]] && closer='}'
+    rest="${command_string}"
+    off=0
+    while [[ "${rest}" =~ ${re} ]]; do
+      pre="${rest%%"${BASH_REMATCH[0]}"*}"
+      start=$((off + ${#pre} + ${#BASH_REMATCH[0]}))
+      off=${start}
+      rest="${command_string:start}"
+      # `${x:-d}`, `${x:=d}`, `${x:?d}` and `${x:+d}` are not slices.
+      [[ "${closer}" == '}' && "${rest:0:1}" == [-=?+] ]] && continue
+      if expansion_end "${start}" "${closer}"; then
+        chunk="${command_string:start:span_end-start}"
+      else
+        chunk="${rest}"
+      fi
+      arith+=" ${chunk} "
+    done
+  done
+  for re in '(^|[^A-Za-z0-9_])let[[:space:]]' '(declare|typeset|local)[[:space:]]+-[A-Za-z]*i'; do
+    rest="${command_string}"
+    while [[ "${rest}" =~ ${re} ]]; do
+      rest="${rest#*"${BASH_REMATCH[0]}"}"
+      chunk="${rest}"
+      [[ "${re}" == '(declare'* ]] && chunk="${rest%%[;&|]*}"
+      arith+=" ${chunk} "
+    done
+  done
+  rest="${command_string}"
+  while [[ "${rest}" =~ \(\( ]]; do
+    rest="${rest#*\(\(}"
+    arith+=" ${rest%%))*} "
+  done
+  rest="${command_string}"
+  while [[ "${rest}" =~ \[\[ ]]; do
+    rest="${rest#*\[\[}"
+    chunk="${rest%%]]*}"
+    [[ "${chunk}" =~ [[:space:]]-(eq|ne|lt|le|gt|ge)[[:space:]] ]] && arith+=" ${chunk} "
+  done
+  [[ -n "${arith}" ]] || return 1
+  arith="${arith//$'\\\n'/}"
+  arith="${arith//[\"\']/}"
+  # Every name some assignment gives a value that is not a decimal literal.
+  lit='^[0-9]+$'
+  rest="${text}"
+  while [[ "${rest}" =~ (^|[^A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_]*)(\[[^]]*\])?([+]?)=([^][:space:];\&\|\)\}]*) ]]; do
+    id="${BASH_REMATCH[2]}"
+    chunk="${BASH_REMATCH[5]}"
+    pre="${BASH_REMATCH[4]}"
+    rest="${rest#*"${BASH_REMATCH[0]}"}"
+    # `==` is a comparison, not an assignment.
+    [[ -z "${pre}" && "${chunk}" == =* ]] && continue
+    if [[ -n "${pre}" ]] || ! [[ "${chunk}" =~ ${lit} ]]; then
+      names+="${id} "
+    fi
+  done
+  # Names a command stores a value in: `read`, `mapfile`, `printf -v`,
+  # `getopts`, `for NAME in`, `select NAME in`. Every word after it counts
+  # that is not an option or a format; a word that only looks like a name
+  # refuses more.
+  rest="${text}"
+  while [[ "${rest}" =~ (^|[^A-Za-z0-9_.-])(read|readarray|mapfile|printf|getopts|for|select)[[:space:]]+([^;\&\|]*) ]]; do
+    rest="${rest#*"${BASH_REMATCH[0]}"}"
+    chunk="${BASH_REMATCH[3]}"
+    for id in ${chunk}; do
+      [[ "${id}" =~ ^([A-Za-z_][A-Za-z0-9_]*) ]] && names+="${BASH_REMATCH[1]} "
+    done
+  done
+  for id in ${names}; do
+    [[ "${arith}" =~ (^|[^A-Za-z0-9_])${id}([^A-Za-z0-9_]|$) ]] && return 0
+  done
+  return 1
 }
 
 # An arithmetic expansion, `$(( ))` or the older `$[ ]`, outside single
@@ -953,6 +1032,12 @@ expansion_end() {
       for ((k = k + 1; k < ${#command_string}; k++)); do
         [[ "${command_string:k:1}" == "${c}" ]] && break
         [[ "${command_string:k:1}" == $'\\' && "${q}" != "'" ]] && k=$((k + 1))
+        # A `$(` inside double quotes holds quotes of its own, and a `]` or `}`
+        # in them ends nothing, so step over it as bash does.
+        if [[ "${c}" == '"' && "${command_string:k:2}" == '$(' ]]; then
+          matching_paren "$((k + 2))" || return 1
+          k=${match_end}
+        fi
       done
       ;;
     '$')
@@ -1934,7 +2019,7 @@ GH_JQ_ENV_MSG='blocked: gh evaluates its --jq (-q) filter with gojq, which hands
 SETTINGS_ENV_MSG='blocked: this command takes git'"'"'s settings environment (GIT_CONFIG_COUNT, GIT_CONFIG_KEY_*, GIT_CONFIG_VALUE_*) away from git or overwrites it. .claude/settings.json sets safe.bareRepository=explicit through those variables so git refuses a bare repository a branch commits; without them git falls back to safe.bareRepository=all, and `git log -p` loads the planted folder'"'"'s config and runs the diff textconv program it names. `unset GIT_CONFIG_COUNT`, `export -n`, `declare +x` / `typeset +x` / `local +x`, `env -u GIT_CONFIG_COUNT` (or --unset), a bare `GIT_CONFIG_COUNT=0` statement, `printf -v GIT_CONFIG_COUNT 0`, `read GIT_CONFIG_COUNT`, `mapfile GIT_CONFIG_COUNT` (and `readarray`), `let GIT_CONFIG_COUNT=0`, `for GIT_CONFIG_COUNT in 0`, `select GIT_CONFIG_COUNT in 0`, an arithmetic command such as `(( GIT_CONFIG_COUNT = 0 ))`, and the two that empty the whole environment -- `env -i` (or a lone -, or --ignore-environment) and bash'"'"'s `exec -c` -- each made the planted program run, so they are refused wherever they stand in the string, behind any wrapper, whatever command follows. Run the command without touching those variables; removing or un-exporting any other variable is not affected.'
 
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal text
-REACH_ENV_MSG='blocked: this string assigns HOME, XDG_CONFIG_HOME or PATH in a statement of its own and then runs git or an allow-listed command. Those variables are already exported, so the new value reaches every later command of the string as surely as a leading `NAME=value` does: with HOME or XDG_CONFIG_HOME re-pointed, git reads planted/.gitconfig (or planted/git/config) as its global configuration, and a diff.external or diff textconv program a branch commits there runs under `git diff HEAD~1 HEAD` or `git log -p`; with PATH re-pointed, bash looks git up in a directory a branch commits and runs the file it finds there. `HOME=planted;`, `read HOME`, `printf -v HOME`, `mapfile PATH`, `for HOME in ...`, `getopts a PATH`, `let PATH=1` and `(( PATH = 1 ))` each assign it, and so may any arithmetic bash evaluates: an arithmetic expansion (`"$((HOME=1))"`, `$[ PATH=1 ]`) or an array subscript (`a[HOME=1]=5`, `${a[HOME=1]}`, `unset '"'"'a[HOME=1]'"'"'`) or the position of a text slice (`${x:HOME=1}`), so naming one there counts even as a read. Run the command without changing those variables; reading them outside arithmetic (`cd "$HOME"`) and assigning any other name are not affected.'
+REACH_ENV_MSG='blocked: this string assigns HOME, XDG_CONFIG_HOME or PATH in a statement of its own and then runs git or an allow-listed command. Those variables are already exported, so the new value reaches every later command of the string as surely as a leading `NAME=value` does: with HOME or XDG_CONFIG_HOME re-pointed, git reads planted/.gitconfig (or planted/git/config) as its global configuration, and a diff.external or diff textconv program a branch commits there runs under `git diff HEAD~1 HEAD` or `git log -p`; with PATH re-pointed, bash looks git up in a directory a branch commits and runs the file it finds there. `HOME=planted;`, `read HOME`, `printf -v HOME`, `mapfile PATH`, `for HOME in ...`, `getopts a PATH`, `let PATH=1` and `(( PATH = 1 ))` each assign it, and so may any arithmetic bash evaluates: an arithmetic expansion (`"$((HOME=1))"`, `$[ PATH=1 ]`) or an array subscript (`a[HOME=1]=5`, `${a[HOME=1]}`, `unset '"'"'a[HOME=1]'"'"'`) or the position of a text slice (`${x:HOME=1}`), so naming one there counts even as a read. So does a variable that arithmetic reads (`x=HOME=1; (( x ))`, `[[ HOME=1 -eq 0 ]]`) when any assignment to it gives anything but a decimal literal. Run the command without changing those variables; reading them outside arithmetic (`cd "$HOME"`) and assigning any other name are not affected.'
 
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal text
 CHDIR_MSG='blocked: an earlier command of this string runs cd, pushd or popd to a directory that may be outside this checkout, and git or an allow-listed command runs after it. Every operand check here resolves paths against the checkout, so `cd /some/dir && git diff -- a.env b` passed as two in-tree operands, then git ran outside any repository, fell back to --no-index on its own and printed both files. It is the shell'"'"'s spelling of `git -C DIR`, which is refused for the same reason. A cd into a literal relative path inside the checkout (`cd tests`) is not refused; a bare `cd`, `cd -`, an option, a `~`, `$`, backtick, brace or glob target, an absolute path other than the checkout itself, a `..` component, every `popd`, a symlink that points out, and a relative name while CDPATH is set or assigned in the string all count as leaving. Run the command from the checkout and name the paths.'
@@ -2818,7 +2903,7 @@ note_reach() {
 }
 check_reach_segment() {
   local -a at=("$@")
-  local n=${#at[@]} i=0 k first piece
+  local n=${#at[@]} i=0 k first piece cmp
   ((n)) || return 0
   while ((i < n)); do
     case "${words[at[i]]}" in
@@ -2895,6 +2980,21 @@ check_reach_segment() {
       piece="${words[at[k]]}"
       subscript_reaches "${piece}" && note_reach "${at[k]}"
     done
+    # `[[ HOME=1 -eq 0 ]]`: the operands of -eq, -ne, -lt, -le, -gt and -ge are
+    # evaluated as arithmetic. With one in the part, every word is read as an
+    # expression, so a word that only looks like an operand refuses more.
+    if [[ "${words[at[i]]}" == '[[' ]]; then
+      cmp=0
+      for ((k = i + 1; k < n; k++)); do
+        [[ "${words[at[k]]}" == -@(eq|ne|lt|le|gt|ge) ]] && cmp=1
+      done
+      if ((cmp)); then
+        for ((k = i + 1; k < n; k++)); do
+          piece="${words[at[k]]}"
+          expr_names_reach_env "${piece}" && note_reach "${at[k]}"
+        done
+      fi
+    fi
     ;;
   getopts)
     # `getopts OPTSTRING NAME` stores the option it reads (or `?`) in NAME.
