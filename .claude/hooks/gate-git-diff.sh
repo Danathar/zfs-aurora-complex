@@ -305,6 +305,9 @@ UNENDED_SUBST_MSG='blocked: a `$(...)` inside double quotes has no end this gate
 NESTED_QUOTE_MSG='blocked: a `${ }` inside double quotes holds quotes of its own: inner double quotes around a quote mark, an operator or a `#`, or inner single quotes around a double quote or a brace, and the command names git or an allow-listed command. Bash nests those quotes and this gate pairs them flat, so a command can be hidden from it. Set the value in a variable first, or run the commands separately.'
 
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal text
+ANSI_END_MSG='blocked: a `$'"'"'...'"'"'` holds an escaped quote mark, and the command also has a backtick, or a `)#` and a new line. Inside a backtick substitution or a comment bash can end that string where this gate reads on, so a command can be hidden from it. Write the text without `\'"'"'`, use `$(...)` for a substitution, or run the commands separately.'
+
+# shellcheck disable=SC2016 # the message quotes shell spellings as literal text
 GATED_ENV_MSG='blocked: an assignment before a command (`NAME=value cmd ...`) is an environment the command runs under rather than a word of it, and for the commands this gate covers that environment changes what runs or where it goes. A git invocation carries both primitives refused elsewhere here: `GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD` runs prog once per changed path, `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external GIT_CONFIG_VALUE_0=prog` reaches that same driver under another name, `PATH=dir git diff HEAD` runs a different git, and `GIT_DIR` and `GIT_INDEX_FILE` re-point the repository the operand scan was reasoning about -- each of them from a string the allow rows match on their `git diff` prefix. The other allow-listed families are the same: `GH_HOST=other gh pr list` and `GH_CONFIG_DIR=dir gh run view 1` send the token somewhere else. A deny list of variable names is the wrong shape for this, since it would have to track git'"'"'s own environment as git grows it. Run the command without the assignment.'
 
 # Fail closed. This gate stands in front of the pre-approved commands that can
@@ -833,6 +836,29 @@ nested_quote_misleads() {
   done
   return 1
 }
+# The `$'...'` whose quote is at $1. A `\'` carries it past the point where a
+# plain `'...'` ends. Bash does not always follow: a backtick substitution ends
+# at the next backtick, and a comment (here one after a `)`, which the split
+# does not read as a comment) ends at its line, whatever quote is open there.
+# From there the quote marks pair differently for bash, in this string or a
+# later one. Where either starts is not read, so a backtick anywhere, or a
+# `)#` and a new line, refuses the command.
+check_ansi_end() {
+  local k c joined escaped_quote=0
+  for ((k = $1 + 1; k < ${#command_string}; k++)); do
+    c="${command_string:k:1}"
+    [[ "${c}" == "'" ]] && break
+    if [[ "${c}" == $'\\' ]]; then
+      k=$((k + 1))
+      [[ "${command_string:k:1}" == "'" ]] && escaped_quote=1
+    fi
+  done
+  ((escaped_quote)) || return 0
+  joined="${command_string//$'\\\n'/}"
+  if [[ "${joined}" == *'`'* ]] || [[ "${joined}" == *')#'* && "${joined}" == *$'\n'* ]]; then
+    refuse "${ANSI_END_MSG}"
+  fi
+}
 nested_quote_seen=0 # refused at the end when the string names a checked command
 # The last unquoted, unescaped `$` and the run of them it ends. A `'` right
 # after an odd run opens `$'...'`; after an even one it is an ordinary quote,
@@ -969,7 +995,10 @@ for ((i = 0; i < ${#command_string}; i++)); do
       # and the string ends after it. Read as `'...'`, it ended at the `\'`
       # and the next `'` opened a string that hid the commands after it.
       raw_ansi=''
-      [[ "${ch}" == "'" ]] && ((dollar_end == i - 1 && ${#dollar_run} % 2 == 1)) && raw_ansi=1
+      if [[ "${ch}" == "'" ]] && ((dollar_end == i - 1 && ${#dollar_run} % 2 == 1)); then
+        raw_ansi=1
+        check_ansi_end "${i}"
+      fi
     fi
     ;;
   ' ' | $'\t')
@@ -2199,13 +2228,30 @@ check_gated_command
 # command it arms, and only then does it reach it.
 ((export_idx >= 0 && gate_idx > export_idx)) && refuse "${EXPORT_ENV_MSG}"
 
+# Leaves in `subscript` the subscript of a word that starts with an array
+# element (`a[...]`): the text up to the `]` that matches the first `[`, so
+# `a[b[0]+x]` gives `b[0]+x`, or the rest of the word when none does.
+subscript=''
+subscript_of() {
+  [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*\[ ]] || return 1
+  local rest="${1:${#BASH_REMATCH[0]}}" k depth=1
+  for ((k = 0; k < ${#rest}; k++)); do
+    case "${rest:k:1}" in
+    '[') ((depth++)) ;;
+    ']') ((--depth)) || break ;;
+    *) ;;
+    esac
+  done
+  subscript="${rest:0:k}"
+}
+
 # Whether a word (`NAME` or `NAME=value`, quotes already removed) names one of
 # the variables .claude/settings.json uses to set safe.bareRepository=explicit.
 # Bash and env read names case-sensitively, so the match is too. The subscript
 # of an array element (`a[GIT_CONFIG_COUNT=0]=1`, `printf -v 'a[...]'`) is
 # arithmetic that bash evaluates in the current shell, so a name there counts.
 names_settings_env() {
-  [[ "${1%%=*}" == GIT_CONFIG* ]] || [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*\[[^]]*GIT_CONFIG ]]
+  [[ "${1%%=*}" == GIT_CONFIG* ]] || { subscript_of "$1" && [[ "${subscript}" == *GIT_CONFIG* ]]; }
 }
 
 # One simple command, as the quote-removed words between two separators:
@@ -2593,7 +2639,7 @@ expr_names_reach_env() {
 # Whether a word that starts with an array element (`a[...]`) names one of
 # those variables in its subscript, which bash reads as arithmetic.
 subscript_reaches() {
-  [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*\[([^]]*) ]] && expr_names_reach_env "${BASH_REMATCH[1]}"
+  subscript_of "$1" && expr_names_reach_env "${subscript}"
 }
 
 # An arithmetic command, `(( PATH = 1 ))`, or an arithmetic expansion after a

@@ -451,7 +451,9 @@ write a file, or run a program, that a prefix rule cannot see.
   a brace, a string that names git or an allow-listed command is refused. In
   `$'...'` a backslash escapes, so `$'\''` is one quote mark and the string
   ends after it; the hook reads it that way, so a later command is not taken
-  for text inside it.
+  for text inside it. A backtick substitution, or a comment, can end such a
+  string early all the same. So a `$'...'` with a `\'` in it is refused when the
+  command also has a backtick anywhere, or a `)#` and a new line.
 - **Directory-changing wrapper.** `env -C DIR`, `unshare -w DIR`,
   `find -execdir` and `systemd-run` start the command they run in another
   directory. `bwrap`, `nsenter` and `flatpak-spawn` can also choose the

@@ -441,9 +441,36 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             "echo $$'x'; git log -1",
             r"""echo $'it\'s'; git log --format='%h' -1""",
             r"""printf '%s\n' $'a\tb' 'c'; git log -1""",
+            # No escaped quote, so both readings end the string at one place.
+            "echo `date`; echo $'a`b'; git log -1",
+            # An escaped quote, with no backtick or `)#` that could end it early.
+            r"""echo $(date); echo $'it\'s'; git log -1""",
+            "(true); echo $'it\\'s'\ngit log -1",
         ):
             with self.subTest(command=command):
                 self.assertAllowed(command)
+
+    def test_an_ansi_c_quote_bash_may_end_early_is_refused(self) -> None:
+        # A backtick substitution ends at the next backtick, and a comment at
+        # its line, even inside `$'..'`. Bash runs what follows, which a
+        # reading that honours the `\'` takes for quoted text.
+        for command in (
+            r"""echo `echo $'\'`; git log --output=x -1 #'""",
+            r"""echo `echo $'\'`; HOME=/tmp; git log -p -1 #'""",
+            r"""echo `echo $'\'` && git log --output=x -1 #'""",
+            "echo `echo $'\\'`\ngit log --output=x -1 #'",
+            r"""echo ${x:-`echo $'\'`}; git log --output=x -1 #'""",
+            r"""echo `echo $'\'`; GIT_CONFIG_COUNT=0 #'""",
+            # The string ends before the backtick, but the quotes after it pair
+            # differently once the `\'` is honoured.
+            "echo `echo \\'$'\\'$('a$'`; git log --output=x -1\n'",
+            r"""echo $'\''`echo $'`; git log --output=x -1 #'`""",
+            "echo `echo \n(true)# \"echo $'\\')\n git log --output=x -1 #`",
+            "(true)# $'\\'\ngit log --output=x -1 #'",
+            "(true)\\\n# $'\\'\ngit log --output=x -1 #'",
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, "bash can end that string where")
 
     def test_a_here_document_read_inside_a_quoted_substitution_hides_no_later_command(
         self,
@@ -2745,6 +2772,20 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "environment",
+        "printf -v 'a[b[0]+(GIT_CONFIG_COUNT=0)]' %d 5; git log -p",
+        "refused",
+        "the settings environment is read in a nested subscript too",
+        "settings environment",
+    ),
+    Row(
+        "environment",
+        "a[x[0]=GIT_CONFIG_COUNT++]=1; git log -p",
+        "refused",
+        "and in a statement that assigns the element",
+        "settings environment",
+    ),
+    Row(
+        "environment",
         "a[GIT_CONFIG_COUNT=0]=1; git log -p",
         "refused",
         "an array subscript is arithmetic bash evaluates in this shell, so the count becomes 0",
@@ -3084,6 +3125,26 @@ CORPUS: tuple[Row, ...] = (
     ),
     # An array subscript is arithmetic bash evaluates in the current shell,
     # so an assignment inside it sets that name (#474).
+    Row(
+        "environment",
+        "printf -v 'a[b[0]+(HOME=1)]' %d 5; git log -p",
+        "refused",
+        "a nested subscript is read to its matching bracket",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "a[x[0]=HOME++]=5 true; git log -p",
+        "refused",
+        "so is one in an assignment in front of a command",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "printf -v 'a[b[0]]' %s HOME; git log -1",
+        "allowed",
+        "the value written to a nested element is text",
+    ),
     Row(
         "environment",
         "a[HOME=1]=5; git log -p",
@@ -6214,7 +6275,7 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
     ),
     (
         "reading an array subscript for the settings environment",
-        r' || [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*\[[^]]*GIT_CONFIG ]]',
+        ' || { subscript_of "$1" && [[ "${subscript}" == *GIT_CONFIG* ]]; }',
         "",
         "a[GIT_CONFIG_COUNT=0]=1; git log -p",
     ),
