@@ -899,7 +899,10 @@ expr_names_reach_env() {
 value_names_reach_env() {
   local text="${command_string//$'\\\n'/}"
   text="${text//[\"\']/}"
-  local arith='' rest chunk id lit names=' ' re closer off start pre cmd
+  # Bash drops a backslash too before `declare`, `export`, `local` or `eval`
+  # splits a word at `=`: `declare x\=HOME=1` assigns x=HOME=1.
+  text="${text//\\/}"
+  local arith='' rest chunk id lit names=' ' re closer off start pre cmd q c
   # The text bash reads as arithmetic. A subscript, a slice and `$[ ]` run to
   # the `]` or `}` that closes them (`expansion_end`, which steps over quotes
   # and substitutions); `((` ends at `))`, `[[` at `]]`.
@@ -1032,7 +1035,29 @@ value_names_reach_env() {
     cmd="${BASH_REMATCH[2]}"
     for id in ${chunk}; do
       [[ "${id%%=*}" == *['$`']* ]] && return 0
-      [[ "${cmd}" == eval && "${id}" == *['$`']* ]] && return 0
+    done
+  done
+  # `eval` re-reads its whole argument, a separator inside quotes included
+  # (`eval "a=1; $n=HOME=1"`), so read it from the raw string: any `$` or
+  # backtick up to the first unquoted separator fails closed.
+  rest="${command_string//$'\\\n'/}"
+  while [[ "${rest}" =~ (^|[^A-Za-z0-9_.-])eval[[:space:]]+ ]]; do
+    rest="${rest#*"${BASH_REMATCH[0]}"}"
+    q=''
+    for ((off = 0; off < ${#rest}; off++)); do
+      c="${rest:off:1}"
+      if [[ -n "${q}" ]]; then
+        [[ "${c}" == "${q}" ]] && q=''
+        [[ "${c}" == $'\\' && "${q}" == '"' ]] && off=$((off + 1))
+      else
+        case "${c}" in
+        "'" | '"') q="${c}" ;;
+        $'\\') off=$((off + 1)) ;;
+        ';' | '&' | '|' | $'\n') break ;;
+        *) ;;
+        esac
+      fi
+      [[ "${c}" == *['$`']* ]] && return 0
     done
   done
   for id in ${names}; do
