@@ -602,6 +602,7 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             # The expansion has closed before the pattern opens.
             "echo ${x:-a} @(b); git log -1",
             "echo $[ 1 ] @(b); git log -1",
+            "echo ${x:-$(date)} @(b); git log -1",
             "echo $${ @(b); git log -1",
         ):
             with self.subTest(command=command):
@@ -626,6 +627,13 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             "echo ${a[ b[0] + PATH ]}; git log -1",
             "echo ${a[ $(echo ']') + PATH ]}; git log -1",
             "echo ${a[ ']' + PATH ]}; git log -1",
+            # Nor does a `]` inside any other kind of quote end it.
+            'echo ${a[ "]" + PATH ]}; git log -1',
+            "echo ${a[ `echo ]` + PATH ]}; git log -1",
+            "echo ${a[ 'x]' + PATH ]}; git log -1",
+            # An escaped quote mark does not end `$'...'` or `"..."`.
+            "echo ${a[ $'\\']' + PATH ]}; git log -1",
+            'echo ${a[ "\\"]" + PATH ]}; git log -1',
             # The split cuts `[[ ]]` before the `-v`.
             "[[ -n x && -v a[HOME=1] ]]; git log -p",
             "[[ -n x || ! -v a[HOME=1] ]]; git log -p",
@@ -646,6 +654,8 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             "a=(); unset 'a[1]'; git log -1",
             "echo ${PATH:0:20}; git log -1",
             'echo ${a[ $i ]}; echo "$HOME"; git log -1',
+            # A backslash escapes nothing inside single quotes.
+            """echo ${a['\\']}; echo "$HOME"; git log -1""",
             "echo ${x:-$HOME}; git log -1",
             "echo ${x:=PATH}; git log -1",
             'x=abc; echo ${x:1}; echo "$HOME"; git log -1',
