@@ -893,6 +893,8 @@ for ((i = 0; i < ${#command_string}; i++)); do
       # A line continuation joins the lines: what follows starts a token
       # exactly when what preceded the backslash did.
       token_start="${escape_token_start}"
+      # It joins a run of `$` too: `$`, the continuation, `$'` is `$$'`.
+      ((dollar_end == i - 2)) && dollar_end=${i}
     else
       raw_word+="${ch}"
     fi

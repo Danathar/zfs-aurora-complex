@@ -430,6 +430,13 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             # `$$` is the process id, and the quote after it is an ordinary one.
             (r"""echo $$'\'; git log --output=x -1 #'""", output),
             (r"""echo $$$'\''; git log --output=x -1""", output),
+            # A line continuation does not break the run of `$`.
+            ("echo $\\\n$'\\'; git log --output=x -1 #'", output),
+            ("echo $\\\n\\\n$'\\'; git log --output=x -1 #'", output),
+            ("echo $\\\n$'\\'; HOME=/tmp; git log -p -1 #'", reach),
+            ("echo $\\\n$'\\'; GIT_CONFIG_COUNT=0 #'", "GIT_CONFIG"),
+            # Nor does it part a `$` from its quote.
+            ("echo $\\\n'\\''; git log --output=x -1", output),
             # Nor does a backslash escape in `'..'`, or after an escaped `$`.
             (r"""echo 'a\'; git log --output=x -1 #'""", output),
             (r"""echo \$'\'; git log --output=x -1 #'""", output),
