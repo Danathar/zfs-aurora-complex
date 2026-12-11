@@ -351,7 +351,8 @@ write a file, or run a program, that a prefix rule cannot see.
   An element that is only read, tested or removed has its subscript evaluated
   too (`${a[HOME=1]}`, `[[ -v a[HOME=1] ]]`, `test -v`, `unset 'a[HOME=1]'`),
   and so does an arithmetic expansion inside double quotes (`"$((HOME=1))"`)
-  or the older `$[ PATH=1 ]`. A string with one of those that names `HOME`,
+  or the older `$[ PATH=1 ]`, and the offset or length of a text slice
+  (`${x:HOME=1}`). A string with one of those that names `HOME`,
   `XDG_CONFIG_HOME` or `PATH`, even only as a read, is refused when git or an
   allow-listed command runs in it.
 - **Directory change.** Every operand check resolves paths against the checkout,

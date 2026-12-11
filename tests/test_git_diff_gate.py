@@ -548,6 +548,8 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
         for command in (
             "a=(x | '\ngit log -p --output=x -1",
             "a=(x 'y\ngit log --output=x -1",
+            # The blank before `#` is escaped, so no comment starts.
+            "a=(\\ #; '\ngit log --output=x -1\n)",
         ):
             with self.subTest(command=command):
                 self.assertEqual(self.run_gate(command).returncode, 2, command)
@@ -586,12 +588,21 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             "echo ${x:-@(}; git log --output=x -1",
             "echo $[@( ]\ngit log --output=x -1",
             "echo ${x:-@(}\ngit log --output=x -1 #)",
+            # A space starts a new word, not the end of the expansion.
+            "echo ${x:- @(}\ngit log --output=x -1 #)",
+            "echo $[ @( ]\ngit log --output=x -1 #)",
+            "echo $[ a[0] + @( ]\ngit log --output=x -1 #)",
+            "echo ${x:-$(echo }) @(}\ngit log --output=x -1 #)",
         ):
             with self.subTest(command=command):
                 self.assertRefused(command, "an extended glob opener")
         for command in (
             "echo ${x:-@}; git log -1",
             "echo ${x:-a}; git log -1",
+            # The expansion has closed before the pattern opens.
+            "echo ${x:-a} @(b); git log -1",
+            "echo $[ 1 ] @(b); git log -1",
+            "echo $${ @(b); git log -1",
         ):
             with self.subTest(command=command):
                 self.assertAllowed(command)
@@ -608,6 +619,23 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             "test -v 'a[HOME=1]'; git log -p",
             "[ -v 'a[HOME=1]' ]; git log -p",
             "a=(); unset 'a[HOME=1]'; git log -p",
+            # Spaces split the subscript across words.
+            "echo ${a[ HOME=1 ]}; git log -p",
+            "echo ${x:-${a[ PATH=1 ]}}; git log -1",
+            "echo ${a[ ${x:-]} + PATH ]}; git log -1",
+            "echo ${a[ b[0] + PATH ]}; git log -1",
+            "echo ${a[ $(echo ']') + PATH ]}; git log -1",
+            "echo ${a[ ']' + PATH ]}; git log -1",
+            # The split cuts `[[ ]]` before the `-v`.
+            "[[ -n x && -v a[HOME=1] ]]; git log -p",
+            "[[ -n x || ! -v a[HOME=1] ]]; git log -p",
+            "[[ ( -v a[HOME=1] ) ]]; git log -p",
+            # The offset and length of a text slice are arithmetic too.
+            "x=abc; echo ${x:HOME=1}; git log -p",
+            'x=abc; echo "${x: PATH=1}"; git log -1',
+            "x=abc; echo ${x:0:HOME=1}; git log -p",
+            "echo ${a[0]:HOME=1}; git log -p",
+            "echo ${@:HOME=1}; git log -p",
         ):
             with self.subTest(command=command):
                 self.assertRefused(command, reach)
@@ -616,6 +644,11 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             'echo "${a[MYHOME]}"; git log -1',
             "[[ -v a[1] ]]; git log -1",
             "a=(); unset 'a[1]'; git log -1",
+            "echo ${PATH:0:20}; git log -1",
+            'echo ${a[ $i ]}; echo "$HOME"; git log -1',
+            "echo ${x:-$HOME}; git log -1",
+            "echo ${x:=PATH}; git log -1",
+            'x=abc; echo ${x:1}; echo "$HOME"; git log -1',
         ):
             with self.subTest(command=command):
                 self.assertAllowed(command)
@@ -6588,8 +6621,8 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
     ),
     (
         "reading the subscript of an element that is only expanded",
-        'expansion_element_reaches "${words[at[k]]}" && note_reach "${at[k]}"',
-        'false && note_reach "${at[k]}"',
+        'parameter_arith_reaches "${i}" && arith_reach_at=${i}',
+        "false && arith_reach_at=${i}",
         "echo ${a[HOME=1]}; git log -p",
     ),
     (

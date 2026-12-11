@@ -873,6 +873,14 @@ dollar_end=-2
 dollar_run=''
 raw_ansi='' # 1 inside `$'...'`, where a backslash escapes the next character
 
+# Whether an arithmetic expression (a `let` word, or the words of `(( ... ))`)
+# names HOME, XDG_CONFIG_HOME or PATH as a whole name. It may assign any name
+# it holds, so reading one (`(( x = PATH ))`) refuses more, which is the safe
+# side; `MYPATH` or `HOME2` is another name and is not counted.
+expr_names_reach_env() {
+  [[ "$1" =~ (^|[^A-Za-z0-9_])(HOME|XDG_CONFIG_HOME|PATH)([^A-Za-z0-9_]|$) ]]
+}
+
 # An arithmetic expansion, `$(( ))` or the older `$[ ]`, outside single
 # quotes. Bash evaluates it in this shell, and it may assign any name it
 # holds, so `echo "$((HOME=1))"` and `echo $[ PATH=1 ]` re-point HOME or PATH
@@ -908,7 +916,75 @@ arith_expansion_reaches() {
       esac
     done
   fi
-  [[ "${text}" =~ (^|[^A-Za-z0-9_])(HOME|XDG_CONFIG_HOME|PATH)([^A-Za-z0-9_]|$) ]]
+  expr_names_reach_env "${text}"
+}
+
+# The index of the `]` or `}` ($2) that ends the text starting at $1, in
+# `span_end`. Quotes, backticks, substitutions and nested `${...}` and `[...]`
+# are stepped over. Fails when there is none.
+span_end=-1
+expansion_end() {
+  local k c q stack="$2"
+  for ((k = $1; k < ${#command_string}; k++)); do
+    c="${command_string:k:1}"
+    case "${c}" in
+    $'\\') k=$((k + 1)) ;;
+    "'" | '"' | '`')
+      q=${c}
+      [[ "${q}" == "'" && "${command_string:k-1:1}" == '$' ]] && q='$'
+      for ((k = k + 1; k < ${#command_string}; k++)); do
+        [[ "${command_string:k:1}" == "${c}" ]] && break
+        [[ "${command_string:k:1}" == $'\\' && "${q}" != "'" ]] && k=$((k + 1))
+      done
+      ;;
+    '$')
+      if [[ "${command_string:k+1:1}" == '(' ]]; then
+        matching_paren "$((k + 2))" || return 1
+        k=${match_end}
+      elif [[ "${command_string:k+1:1}" == '{' ]]; then
+        stack+='}'
+        k=$((k + 1))
+      fi
+      ;;
+    '[') [[ "${stack: -1}" == ']' ]] && stack+=']' ;;
+    "${stack: -1}")
+      stack="${stack%?}"
+      if [[ -z "${stack}" ]]; then
+        span_end=${k}
+        return 0
+      fi
+      ;;
+    *) ;;
+    esac
+  done
+  return 1
+}
+
+# The two places inside `${...}` that bash reads as arithmetic, for the `${`
+# at $1: an array subscript (`${a[ HOME=1 ]}`) and the offset and length of a
+# text slice (`${x:HOME=1}`). `:-`, `:=`, `:?` and `:+` are not slices. Read
+# from the whole string, since a space splits either across words. With no
+# end found the rest of the string counts. Succeeds when one of them names
+# HOME, XDG_CONFIG_HOME or PATH.
+parameter_arith_reaches() {
+  local re='^\$\{[#!]?([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])'
+  local k text
+  [[ "${command_string:$1}" =~ ${re} ]] || return 1
+  k=$(($1 + ${#BASH_REMATCH[0]}))
+  if [[ "${command_string:k:1}" == '[' ]]; then
+    text="${command_string:k+1}"
+    if expansion_end "$((k + 1))" ']'; then
+      text="${command_string:k+1:span_end-k-1}"
+    fi
+    expr_names_reach_env "${text}" && return 0
+    k=$((k + ${#text} + 2))
+  fi
+  [[ "${command_string:k:1}" == ':' && "${command_string:k+1:1}" != [-=?+] ]] || return 1
+  text="${command_string:k+1}"
+  if expansion_end "$((k + 1))" '}'; then
+    text="${command_string:k+1:span_end-k-1}"
+  fi
+  expr_names_reach_env "${text}"
 }
 
 # A list assignment, `a=(...)`, whose list bash cannot parse: an operator
@@ -922,12 +998,15 @@ arith_expansion_reaches() {
 # the string names a checked command.
 array_break_at=-1 # where the first such list opens
 array_list_breaks() {
-  local k c q
+  local k c q escaped=-1 # the last character a backslash took
   for ((k = $1 + 1; k < ${#command_string}; k++)); do
     c="${command_string:k:1}"
     case "${c}" in
     ')') return 1 ;;
-    $'\\') k=$((k + 1)) ;;
+    $'\\')
+      k=$((k + 1))
+      escaped=${k}
+      ;;
     "'" | '"' | '`')
       q=${c}
       for ((k = k + 1; k < ${#command_string}; k++)); do
@@ -952,7 +1031,9 @@ array_list_breaks() {
       ;;
     ';' | '&' | '|' | '(') return 0 ;;
     '#')
-      # A comment between the elements runs to the end of its line.
+      # A comment between the elements runs to the end of its line. A blank a
+      # backslash took is part of a word, so no comment starts after it.
+      ((escaped == k - 1)) && continue
       case "${command_string:k-1:1}" in
       ' ' | $'\t' | $'\n' | '(')
         while ((k + 1 < ${#command_string})) && [[ "${command_string:k+1:1}" != $'\n' ]]; do
@@ -974,6 +1055,10 @@ array_list_breaks() {
 # string names a checked command.
 extglob_open_at=-1
 extglob_doubt_at=-1
+# The closers still due for the unquoted `${` and `$[` the split is inside,
+# with the `[` and `(` that nest in them. A space ends a word and not the
+# expansion, so `${x:- @(}` is only seen from here.
+open_expansion=''
 
 for ((i = 0; i < ${#command_string}; i++)); do
   ch="${command_string:i:1}"
@@ -1051,6 +1136,9 @@ for ((i = 0; i < ${#command_string}; i++)); do
     [[ "${next}" == '[' || "${command_string:i+1:2}" == '((' ]]; then
     arith_expansion_reaches "${i}" && arith_reach_at=${i}
   fi
+  if [[ "${raw_quote}" != "'" && "${ch}${next}" == '${' ]] && ((arith_reach_at < 0 && i > quoted_end)); then
+    parameter_arith_reaches "${i}" && arith_reach_at=${i}
+  fi
   if [[ -n "${raw_quote}" ]]; then
     raw_word+="${ch}"
     if [[ "${ch}" == "${raw_quote}" ]]; then
@@ -1070,6 +1158,19 @@ for ((i = 0; i < ${#command_string}; i++)); do
   # Without extglob the same text is a syntax error and nothing runs, except
   # `!(cmd)` in command position, which is then a negated subshell; that one
   # is refused as a name (write `! (cmd)`).
+  if ((!extglob_depth && !comment_text && !heredoc_literal)); then
+    case "${ch}" in
+    '{') ((dollar_end == i - 1 && ${#dollar_run} % 2)) && open_expansion+='}' ;;
+    '[')
+      if ((dollar_end == i - 1 && ${#dollar_run} % 2)) || [[ "${open_expansion: -1}" == ']' ]]; then
+        open_expansion+=']'
+      fi
+      ;;
+    '(') [[ -n "${open_expansion}" && "${raw_word}" != *[@?*+!] ]] && open_expansion+=')' ;;
+    '}' | ']' | ')') [[ "${open_expansion: -1}" == "${ch}" ]] && open_expansion="${open_expansion%?}" ;;
+    *) ;;
+    esac
+  fi
   if ((extglob_depth)); then
     case "${ch}" in
     $'\\' | "'" | '"') ;;
@@ -1093,7 +1194,7 @@ for ((i = 0; i < ${#command_string}; i++)); do
     extglob_open_at=-1
     if ((i > quoted_end)); then
       extglob_open_at=${i}
-      if ((extglob_doubt_at < 0)) && [[ "${raw_word}" == *'${'* || "${raw_word}" == *'$['* ]]; then
+      if ((extglob_doubt_at < 0)) && [[ -n "${open_expansion}" ]]; then
         extglob_doubt_at=${i}
       fi
     fi
@@ -1815,7 +1916,7 @@ GH_JQ_ENV_MSG='blocked: gh evaluates its --jq (-q) filter with gojq, which hands
 SETTINGS_ENV_MSG='blocked: this command takes git'"'"'s settings environment (GIT_CONFIG_COUNT, GIT_CONFIG_KEY_*, GIT_CONFIG_VALUE_*) away from git or overwrites it. .claude/settings.json sets safe.bareRepository=explicit through those variables so git refuses a bare repository a branch commits; without them git falls back to safe.bareRepository=all, and `git log -p` loads the planted folder'"'"'s config and runs the diff textconv program it names. `unset GIT_CONFIG_COUNT`, `export -n`, `declare +x` / `typeset +x` / `local +x`, `env -u GIT_CONFIG_COUNT` (or --unset), a bare `GIT_CONFIG_COUNT=0` statement, `printf -v GIT_CONFIG_COUNT 0`, `read GIT_CONFIG_COUNT`, `mapfile GIT_CONFIG_COUNT` (and `readarray`), `let GIT_CONFIG_COUNT=0`, `for GIT_CONFIG_COUNT in 0`, `select GIT_CONFIG_COUNT in 0`, an arithmetic command such as `(( GIT_CONFIG_COUNT = 0 ))`, and the two that empty the whole environment -- `env -i` (or a lone -, or --ignore-environment) and bash'"'"'s `exec -c` -- each made the planted program run, so they are refused wherever they stand in the string, behind any wrapper, whatever command follows. Run the command without touching those variables; removing or un-exporting any other variable is not affected.'
 
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal text
-REACH_ENV_MSG='blocked: this string assigns HOME, XDG_CONFIG_HOME or PATH in a statement of its own and then runs git or an allow-listed command. Those variables are already exported, so the new value reaches every later command of the string as surely as a leading `NAME=value` does: with HOME or XDG_CONFIG_HOME re-pointed, git reads planted/.gitconfig (or planted/git/config) as its global configuration, and a diff.external or diff textconv program a branch commits there runs under `git diff HEAD~1 HEAD` or `git log -p`; with PATH re-pointed, bash looks git up in a directory a branch commits and runs the file it finds there. `HOME=planted;`, `read HOME`, `printf -v HOME`, `mapfile PATH`, `for HOME in ...`, `getopts a PATH`, `let PATH=1` and `(( PATH = 1 ))` each assign it, and so may any arithmetic bash evaluates: an arithmetic expansion (`"$((HOME=1))"`, `$[ PATH=1 ]`) or an array subscript (`a[HOME=1]=5`, `${a[HOME=1]}`, `unset '"'"'a[HOME=1]'"'"'`), so naming one there counts even as a read. Run the command without changing those variables; reading them outside arithmetic (`cd "$HOME"`) and assigning any other name are not affected.'
+REACH_ENV_MSG='blocked: this string assigns HOME, XDG_CONFIG_HOME or PATH in a statement of its own and then runs git or an allow-listed command. Those variables are already exported, so the new value reaches every later command of the string as surely as a leading `NAME=value` does: with HOME or XDG_CONFIG_HOME re-pointed, git reads planted/.gitconfig (or planted/git/config) as its global configuration, and a diff.external or diff textconv program a branch commits there runs under `git diff HEAD~1 HEAD` or `git log -p`; with PATH re-pointed, bash looks git up in a directory a branch commits and runs the file it finds there. `HOME=planted;`, `read HOME`, `printf -v HOME`, `mapfile PATH`, `for HOME in ...`, `getopts a PATH`, `let PATH=1` and `(( PATH = 1 ))` each assign it, and so may any arithmetic bash evaluates: an arithmetic expansion (`"$((HOME=1))"`, `$[ PATH=1 ]`) or an array subscript (`a[HOME=1]=5`, `${a[HOME=1]}`, `unset '"'"'a[HOME=1]'"'"'`) or the position of a text slice (`${x:HOME=1}`), so naming one there counts even as a read. Run the command without changing those variables; reading them outside arithmetic (`cd "$HOME"`) and assigning any other name are not affected.'
 
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal text
 CHDIR_MSG='blocked: an earlier command of this string runs cd, pushd or popd to a directory that may be outside this checkout, and git or an allow-listed command runs after it. Every operand check here resolves paths against the checkout, so `cd /some/dir && git diff -- a.env b` passed as two in-tree operands, then git ran outside any repository, fell back to --no-index on its own and printed both files. It is the shell'"'"'s spelling of `git -C DIR`, which is refused for the same reason. A cd into a literal relative path inside the checkout (`cd tests`) is not refused; a bare `cd`, `cd -`, an option, a `~`, `$`, backtick, brace or glob target, an absolute path other than the checkout itself, a `..` component, every `popd`, a symlink that points out, and a relative name while CDPATH is set or assigned in the string all count as leaving. Run the command from the checkout and name the paths.'
@@ -2701,10 +2802,6 @@ check_reach_segment() {
   local -a at=("$@")
   local n=${#at[@]} i=0 k first piece
   ((n)) || return 0
-  # An element read in any word (see `expansion_element_reaches`).
-  for ((k = 0; k < n; k++)); do
-    expansion_element_reaches "${words[at[k]]}" && note_reach "${at[k]}"
-  done
   while ((i < n)); do
     case "${words[at[i]]}" in
     '{' | '!' | if | then | else | elif | do | while | until | time) ((i++)) ;;
@@ -2771,10 +2868,11 @@ check_reach_segment() {
   select | for)
     ((i + 1 < n)) && names_reach_env "${words[at[i + 1]]}" && note_reach "${at[i + 1]}"
     ;;
-  unset | test | '[' | '[[')
+  unset | test | '[' | '[[' | -v)
     # `unset 'a[HOME=1]'` and the `-v` test (`[[ -v a[HOME=1] ]]`, `test -v
     # 'a[HOME=1]'`) evaluate the subscript of the element they name. Every
-    # word is read, so a word that only looks like one refuses more.
+    # word is read, so a word that only looks like one refuses more. The split
+    # cuts `[[ ]]` at `&&`, `||` and `(`, so a part can start at its `-v`.
     for ((k = i + 1; k < n; k++)); do
       piece="${words[at[k]]}"
       subscript_reaches "${piece}" && note_reach "${at[k]}"
@@ -2801,32 +2899,10 @@ check_reach_segment() {
   return 0
 }
 
-# Whether an arithmetic expression (a `let` word, or the words of `(( ... ))`)
-# names HOME, XDG_CONFIG_HOME or PATH as a whole name. It may assign any name
-# it holds, so reading one (`(( x = PATH ))`) refuses more, which is the safe
-# side; `MYPATH` or `HOME2` is another name and is not counted.
-expr_names_reach_env() {
-  [[ "$1" =~ (^|[^A-Za-z0-9_])(HOME|XDG_CONFIG_HOME|PATH)([^A-Za-z0-9_]|$) ]]
-}
-
 # Whether a word that starts with an array element (`a[...]`) names one of
 # those variables in its subscript, which bash reads as arithmetic.
 subscript_reaches() {
   subscript_of "$1" && expr_names_reach_env "${subscript}"
-}
-
-# Whether a word expands an array element anywhere in it (`${a[...]}`,
-# `${#a[...]}`, `${!a[...]}`) whose subscript names one of those variables.
-# Bash evaluates the subscript of an element it only reads the same way, so
-# `echo ${a[HOME=1]}` sets HOME. One it tests or removes is read in
-# `check_reach_segment`.
-expansion_element_reaches() {
-  local rest="$1"
-  while [[ "${rest}" =~ \$\{[#!]?[A-Za-z_][A-Za-z0-9_]*\[ ]]; do
-    rest="${rest#*"${BASH_REMATCH[0]}"}"
-    subscript_reaches "a[${rest}" && return 0
-  done
-  return 1
 }
 
 # An arithmetic command, `(( PATH = 1 ))`, or an arithmetic expansion after a
