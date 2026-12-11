@@ -510,6 +510,19 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             # after the `;` that ends a `let` is still read.
             "x=HOME=1; echo $[-x]; git log -p -1",
             "x=HOME=1; echo ${y:x}; git log -p -1",
+            # A quoted value is a literal only when it is all digits (#481).
+            'x="5 + (HOME=1)"; (( x )); git log -p -1',
+            "x='5 , HOME=1'; (( x )); git log -p -1",
+            'x="5 + (PATH=1)"; [[ x -eq 1 ]]; git log -1',
+            'x="5 + (HOME=1)"; echo $[x]; git log -p -1',
+            # The text of `(( ))` runs past a nested `))`.
+            'x=HOME=1; echo "$(( (1+(1)) + x ))"; git log -p -1',
+            # `${x:=v}` assigns x; a target built at run time is not known.
+            ": ${x:=HOME=1}; (( x )); git log -p -1",
+            ": ${x=HOME=1}; (( x )); git log -p -1",
+            "n=x; declare $n=HOME=1; let x; git diff HEAD~1 HEAD",
+            'n=x; printf -v "$n" %s HOME=1; (( x )); git log -p -1',
+            'n=x; read "$n" <<< HOME=1; (( x )); git log -p -1',
             "let a=1; echo x; x=HOME=1; git log -p -1",
             "[[ HOME=1 -eq 0 ]]; git log -p -1",
             "[[ PATH=1 -lt 0 ]]; git log -p -1",
@@ -556,6 +569,8 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             "x=5; (( x )); git log -1",
             "x=5; [[ x -eq 5 ]]; git log -1",
             "n=0; echo $((n + 1)); git log -1",
+            'x="5"; (( x )); git log -1',
+            "read -r line; (( 1 + 1 )); git log -1",
             # `${y:-x}` is a default, not a slice, and `declare -i` reads only
             # the names up to its `;`.
             "x=HOME=1; echo ${y:-x}; git log -p -1",
@@ -3372,6 +3387,34 @@ CORPUS: tuple[Row, ...] = (
         "printf -v 'a[b[0]]' %s HOME; git log -1",
         "allowed",
         "the value written to a nested element is text",
+    ),
+    Row(
+        "environment",
+        'x="5 + (HOME=1)"; (( x )); git log -p -1',
+        "refused",
+        "a quoted value is not a decimal literal, so arithmetic on it can set HOME",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        ': ${x:=HOME=1}; (( x )); git log -p -1',
+        "refused",
+        "a default-value expansion assigns the name arithmetic then reads",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        'n=x; read "$n" <<< HOME=1; (( x )); git log -p -1',
+        "refused",
+        "a read target built by an expansion is not known",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        'n=x; declare $n=HOME=1; let x; git diff HEAD~1 HEAD',
+        "refused",
+        "a declared name built by an expansion is not known",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
     ),
     Row(
         "environment",
@@ -6284,6 +6327,30 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         'names_settings_env "${rest[0]-}" && refuse "${SETTINGS_ENV_MSG}"',
         'names_settings_env "${rest[0]-}" && true',
         "for GIT_CONFIG_COUNT in 0; do git log -p -1; done",
+    ),
+    (
+        "a quoted value that is not all digits read as a literal",
+        "  lit=\"^([0-9]+|\\\"[0-9]+\\\"|'[0-9]+')\\$\"",
+        "  lit='^.*$'",
+        'x="5 + (HOME=1)"; (( x )); git log -p -1',
+    ),
+    (
+        "the default-value assignment of a variable",
+        '    names+="${BASH_REMATCH[1]} "\n    rest="${rest#*"${BASH_REMATCH[0]}"}"',
+        '    rest="${rest#*"${BASH_REMATCH[0]}"}"',
+        ": ${x:=HOME=1}; (( x )); git log -p -1",
+    ),
+    (
+        "a read target named by an expansion",
+        "read | readarray | mapfile | getopts) [[ \"${id}\" == *['$`']* ]] && return 0 ;;",
+        "read | readarray | mapfile | getopts) ;;",
+        'n=x; read "$n" <<< HOME=1; (( x )); git log -p -1',
+    ),
+    (
+        "a declared name built by an expansion",
+        "      [[ \"${id%%=*}\" == *['$`']* ]] && return 0",
+        "      :",
+        "n=x; declare $n=HOME=1; let x; git diff HEAD~1 HEAD",
     ),
     (
         "a select loop whose variable is the settings environment",

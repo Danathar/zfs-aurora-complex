@@ -899,7 +899,7 @@ expr_names_reach_env() {
 value_names_reach_env() {
   local text="${command_string//$'\\\n'/}"
   text="${text//[\"\']/}"
-  local arith='' rest chunk id lit names=' ' re closer off start pre
+  local arith='' rest chunk id lit names=' ' re closer off start pre cmd
   # The text bash reads as arithmetic. A subscript, a slice and `$[ ]` run to
   # the `]` or `}` that closes them (`expansion_end`, which steps over quotes
   # and substitutions); `((` ends at `))`, `[[` at `]]`.
@@ -933,9 +933,20 @@ value_names_reach_env() {
     done
   done
   rest="${command_string}"
+  # `((` ends at its matching `))`, found as the `)` that closes the first
+  # `(`, so `))` of a nested group does not cut the text short; with no end
+  # found the rest of the string counts.
+  off=0
   while [[ "${rest}" =~ \(\( ]]; do
-    rest="${rest#*\(\(}"
-    arith+=" ${rest%%))*} "
+    pre="${rest%%\(\(*}"
+    start=$((off + ${#pre} + 2))
+    off=${start}
+    rest="${command_string:start}"
+    if matching_paren "$((start - 1))"; then
+      arith+=" ${command_string:start:match_end-start} "
+    else
+      arith+=" ${rest} "
+    fi
   done
   rest="${command_string}"
   while [[ "${rest}" =~ \[\[ ]]; do
@@ -947,8 +958,11 @@ value_names_reach_env() {
   arith="${arith//$'\\\n'/}"
   arith="${arith//[\"\']/}"
   # Every name some assignment gives a value that is not a decimal literal.
-  lit='^[0-9]+$'
-  rest="${text}"
+  # A literal is a value that is all digits as written, quotes and all:
+  # `x="5 + (HOME=1)"` is cut at the space and is not one. The scan reads the
+  # string with its quotes, for that reason.
+  lit="^([0-9]+|\"[0-9]+\"|'[0-9]+')\$"
+  rest="${command_string//$'\\\n'/}"
   while [[ "${rest}" =~ (^|[^A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_]*)(\[[^]]*\])?([+]?)=([^][:space:];\&\|\)\}]*) ]]; do
     id="${BASH_REMATCH[2]}"
     chunk="${BASH_REMATCH[5]}"
@@ -960,6 +974,12 @@ value_names_reach_env() {
       names+="${id} "
     fi
   done
+  # `${x:=v}` and `${x=v}` assign x whatever v is.
+  rest="${text}"
+  while [[ "${rest}" =~ \$\{([A-Za-z_][A-Za-z0-9_]*):?=([^\}]*) ]]; do
+    names+="${BASH_REMATCH[1]} "
+    rest="${rest#*"${BASH_REMATCH[0]}"}"
+  done
   # Names a command stores a value in: `read`, `mapfile`, `printf -v`,
   # `getopts`, `for NAME in`, `select NAME in`. Every word after it counts
   # that is not an option or a format; a word that only looks like a name
@@ -968,8 +988,30 @@ value_names_reach_env() {
   while [[ "${rest}" =~ (^|[^A-Za-z0-9_.-])(read|readarray|mapfile|printf|getopts|for|select)[[:space:]]+([^;\&\|]*) ]]; do
     rest="${rest#*"${BASH_REMATCH[0]}"}"
     chunk="${BASH_REMATCH[3]}"
+    cmd="${BASH_REMATCH[2]}"
+    pre=''
     for id in ${chunk}; do
       [[ "${id}" =~ ^([A-Za-z_][A-Za-z0-9_]*) ]] && names+="${BASH_REMATCH[1]} "
+      # A target named by an expansion is not known: fail closed.
+      case "${cmd}" in
+      read | readarray | mapfile | getopts) [[ "${id}" == *['$`']* ]] && return 0 ;;
+      select | for) [[ -z "${pre}" && "${id}" == *['$`']* ]] && return 0 ;;
+      printf)
+        [[ "${pre}" == -v && "${id}" == *['$`']* ]] && return 0
+        [[ "${id}" == -v?*['$`']* ]] && return 0
+        ;;
+      *) ;;
+      esac
+      pre="${id}"
+    done
+  done
+  # `declare $n=v` and the like: the name it assigns is built at run time.
+  rest="${text}"
+  while [[ "${rest}" =~ (^|[^A-Za-z0-9_.-])(declare|typeset|local|export|readonly)[[:space:]]+([^;\&\|]*) ]]; do
+    rest="${rest#*"${BASH_REMATCH[0]}"}"
+    chunk="${BASH_REMATCH[3]}"
+    for id in ${chunk}; do
+      [[ "${id%%=*}" == *['$`']* ]] && return 0
     done
   done
   for id in ${names}; do
