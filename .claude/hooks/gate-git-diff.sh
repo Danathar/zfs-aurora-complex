@@ -923,7 +923,8 @@ value_names_reach_env() {
       arith+=" ${chunk} "
     done
   done
-  for re in '(^|[^A-Za-z0-9_])let[[:space:]]' '(declare|typeset|local)[[:space:]]+-[A-Za-z]*i'; do
+  # `declare -g -i x` sets the integer flag in a later option word too.
+  for re in '(^|[^A-Za-z0-9_])let[[:space:]]' '(declare|typeset|local)([[:space:]]+-[A-Za-z]+)*[[:space:]]+-[A-Za-z]*i'; do
     rest="${command_string}"
     while [[ "${rest}" =~ ${re} ]]; do
       rest="${rest#*"${BASH_REMATCH[0]}"}"

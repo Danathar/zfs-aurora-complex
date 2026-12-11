@@ -506,6 +506,11 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             "for x in HOME=1; do (( x )); done; git log -p -1",
             "x=HOME=1; [[ x -eq 0 ]]; git log -p -1",
             "declare -i x; x=HOME=1; git log -p -1",
+            # The integer flag in a later option word, and a default-value
+            # expansion that assigns an integer name, read the value as arithmetic.
+            "declare -g -i x; x=HOME=1; git log -p -1",
+            "declare -i x; : ${x:=HOME=1}; git log -p -1",
+            "declare -i x; : ${x=PATH=1}; git log -1",
             # A name read in a `$[ ]` that opens with `-`, in a text slice and
             # after the `;` that ends a `let` is still read.
             "x=HOME=1; echo $[-x]; git log -p -1",
@@ -520,7 +525,7 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             # `${x:=v}` assigns x; a target built at run time is not known.
             ": ${x:=HOME=1}; (( x )); git log -p -1",
             ": ${x=HOME=1}; (( x )); git log -p -1",
-            "n=x; declare $n=HOME=1; let x; git diff HEAD~1 HEAD",
+            "n=x; declare $n=HOME=1; let x; git log -p -1",
             'n=x; printf -v "$n" %s HOME=1; (( x )); git log -p -1',
             'n=x; read "$n" <<< HOME=1; (( x )); git log -p -1',
             "let a=1; echo x; x=HOME=1; git log -p -1",
@@ -575,6 +580,10 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             # the names up to its `;`.
             "x=HOME=1; echo ${y:-x}; git log -p -1",
             "declare -i n; x=HOME=1; git log -1",
+            "declare -g -i x; x=5; git log -1",
+            # `${x:-v}` only reads, and `${y:=v}` assigns a name no arithmetic reads.
+            "declare -i x; : ${x:-HOME}; git log -1",
+            ": ${y:=HOME}; (( x )); git log -1",
             # Nothing the gate covers runs, so the permission prompt decides.
             'echo "$((HOME=1))"',
         ):
@@ -3411,9 +3420,16 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "environment",
-        'n=x; declare $n=HOME=1; let x; git diff HEAD~1 HEAD',
+        'n=x; declare $n=HOME=1; let x; git log -p -1',
         "refused",
         "a declared name built by an expansion is not known",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "declare -g -i x; x=HOME=1; git log -p -1",
+        "refused",
+        "the integer flag in a later option word makes the assignment arithmetic",
         "assigns HOME, XDG_CONFIG_HOME or PATH",
     ),
     Row(
@@ -6350,7 +6366,13 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         "a declared name built by an expansion",
         "      [[ \"${id%%=*}\" == *['$`']* ]] && return 0",
         "      :",
-        "n=x; declare $n=HOME=1; let x; git diff HEAD~1 HEAD",
+        "n=x; declare $n=HOME=1; let x; git log -p -1",
+    ),
+    (
+        "the integer flag in a later option word",
+        "([[:space:]]+-[A-Za-z]+)*[[:space:]]+-[A-Za-z]*i'",
+        "[[:space:]]+-[A-Za-z]*i'",
+        "declare -g -i x; x=HOME=1; git log -p -1",
     ),
     (
         "a select loop whose variable is the settings environment",

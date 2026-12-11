@@ -361,6 +361,9 @@ write a file, or run a program, that a prefix rule cannot see.
   an expression: `x=HOME=1; (( x ))`, `y=$'HOME=1'; (( y ))`,
   `x=HO; x+=ME=1; (( x ))`, `read x <<< HOME=1; (( x ))` and
   `[[ HOME=1 -eq 0 ]]` each assign `HOME`. `x=5; (( x ))` is not refused.
+  A default-value expansion assigns too (`: ${x:=HOME=1}; (( x ))`), and a
+  name `declare -i` marks, the flag in any option word (`declare -g -i x`),
+  reads every value it is given as arithmetic (`declare -i x; : ${x=PATH=1}`).
 - **Directory change.** Every operand check resolves paths against the checkout,
   so `cd /some/dir && git diff -- a.env b` passed as two in-tree operands, then
   git ran outside any repository, fell back to `--no-index` on its own and printed
