@@ -486,6 +486,12 @@ class SisterComparisonStepTests(unittest.TestCase):
             "the issue list must be written before the test that reads it",
         )
         self.assertEqual(env.get("GH_TOKEN"), "${{ github.token }}")
+        self.assertEqual(
+            env.get("GH_REPO"),
+            "${{ github.repository }}",
+            "the issue list must come from this repository, not whatever `gh` infers from the "
+            "working directory, which also holds the sister checkout",
+        )
 
     def test_the_sister_checkout_is_pinned_and_keeps_no_credential(self) -> None:
         self.assertEqual(self.checkout["uses"], self.steps[0]["uses"])
