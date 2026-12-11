@@ -2455,6 +2455,13 @@ check_settings_env_segment() {
       [[ "${word}" == *GIT_CONFIG* ]] && refuse "${SETTINGS_ENV_MSG}"
     done
     ;;&
+  wait)
+    # `wait -p NAME` unsets NAME and may store a process id in it.
+    for word in "${rest[@]}"; do
+      [[ "${word}" =~ ^-[fn]*p(.+)$ ]] && word="${BASH_REMATCH[1]}"
+      names_settings_env "${word}" && refuse "${SETTINGS_ENV_MSG}"
+    done
+    ;;
   for | select)
     # `for NAME in ...` (or `for NAME; do`) assigns NAME on each pass, and
     # `select NAME in ...` assigns the word picked from its menu the same way.
@@ -2604,6 +2611,22 @@ check_reach_segment() {
       else
         k=${n} # the format: printf reads no option after it
       fi
+    done
+    ;;
+  declare | typeset | local)
+    # A quoted element (`declare 'a[HOME=1]=5'`) has no assignment's shape to
+    # the export family rule, and bash still evaluates its subscript.
+    for ((k = i + 1; k < n; k++)); do
+      subscript_reaches "${words[at[k]]}" && note_reach "${at[k]}"
+    done
+    ;;
+  wait)
+    # `wait -p NAME` stores a job's process id in NAME. The name may sit in
+    # the option word (`-npNAME`).
+    for ((k = i + 1; k < n; k++)); do
+      piece="${words[at[k]]}"
+      [[ "${piece}" =~ ^-[fn]*p(.+)$ ]] && piece=${BASH_REMATCH[1]}
+      names_reach_env "${piece}" && note_reach "${at[k]}"
     done
     ;;
   select | for)

@@ -345,7 +345,9 @@ write a file, or run a program, that a prefix rule cannot see.
   `getopts a PATH`, `select` and `for HOME in ...`. So is a name inside the
   subscript of an array element that is assigned (`a[HOME=1]=5;`,
   `printf -v 'a[HOME=1]' %d 5`, `a[GIT_CONFIG_COUNT=0]=1;`), because bash
-  reads the subscript as arithmetic and runs the assignment in it.
+  reads the subscript as arithmetic and runs the assignment in it. The same
+  holds for a quoted element given to `declare`, `typeset` or `local`
+  (`declare 'a[HOME=1]=5'`), and `wait -p NAME` assigns NAME like the others.
 - **Directory change.** Every operand check resolves paths against the checkout,
   so `cd /some/dir && git diff -- a.env b` passed as two in-tree operands, then
   git ran outside any repository, fell back to `--no-index` on its own and printed
