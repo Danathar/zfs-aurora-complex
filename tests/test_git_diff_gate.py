@@ -3169,6 +3169,26 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "environment",
+        "n=x; for $n in HOME=1; do :; done; (( x )); git log -p -1",
+        "refused",
+        "a for variable built by an expansion is not known",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "n=x; select $n in HOME=1; do break; done <<< 1; (( x )); git log -p -1",
+        "refused",
+        "a select variable built by an expansion is not known",
+        "assigns HOME, XDG_CONFIG_HOME or PATH",
+    ),
+    Row(
+        "environment",
+        "for x in a; do (( 1 )); done; git log -p -1",
+        "allowed",
+        "a for variable named plainly is known, so arithmetic beside it refuses nothing",
+    ),
+    Row(
+        "environment",
         "(( GIT_CONFIG_COUNT = 0 )); git log -p -1",
         "refused",
         "an arithmetic command assigns like let, and with spaces no word has an assignment's shape",
