@@ -878,7 +878,25 @@ raw_ansi='' # 1 inside `$'...'`, where a backslash escapes the next character
 # it holds, so reading one (`(( x = PATH ))`) refuses more, which is the safe
 # side; `MYPATH` or `HOME2` is another name and is not counted.
 expr_names_reach_env() {
-  [[ "$1" =~ (^|[^A-Za-z0-9_])(HOME|XDG_CONFIG_HOME|PATH)([^A-Za-z0-9_]|$) ]]
+  # Bash drops quote marks and backslash-newlines before it evaluates the
+  # expression, so `PA""TH=1` assigns PATH; read the name as bash does.
+  local text="${1//$'\\\n'/}"
+  text="${text//[\"\']/}"
+  [[ "${text}" =~ (^|[^A-Za-z0-9_])(HOME|XDG_CONFIG_HOME|PATH)([^A-Za-z0-9_]|$) ]]
+}
+
+# Arithmetic evaluates the value of a variable it names as an expression of its
+# own, so `x=HOME=1; (( x ))` assigns HOME and no check on the arithmetic text
+# sees the name. Succeeds when the string holds arithmetic (`((`, `$[`, `let`,
+# a subscript or a slice) and a variable assigned a value that names HOME,
+# XDG_CONFIG_HOME or PATH outside an expansion (`x=HOME=1`, not `x=$HOME`).
+value_names_reach_env() {
+  local text="${command_string//$'\\\n'/}"
+  text="${text//[\"\']/}"
+  local arith_re='\(\(|\$\[|(^|[^A-Za-z0-9_])let[[:space:]]|[A-Za-z_][A-Za-z0-9_]*\[|\$\{[^}]*:'
+  local value_re='[A-Za-z_][A-Za-z0-9_]*\+?=([^[:space:];&|]*[^A-Za-z0-9_$\{])?(HOME|XDG_CONFIG_HOME|PATH)([^A-Za-z0-9_]|$)'
+  [[ "${text}" =~ ${arith_re} ]] || return 1
+  [[ "${text}" =~ ${value_re} ]]
 }
 
 # An arithmetic expansion, `$(( ))` or the older `$[ ]`, outside single
@@ -3881,6 +3899,7 @@ done
 # runs. Bash expands the words of a command before it starts it, so one in
 # git's own words reaches git too, and wherever it stands it is refused.
 ((arith_reach_at >= 0 && ran_gated)) && refuse "${REACH_ENV_MSG}"
+((ran_gated)) && value_names_reach_env && refuse "${REACH_ENV_MSG}"
 
 # A loop runs its body again, so git or an allow-listed command written before
 # a directory change that may leave the checkout runs from there on a later

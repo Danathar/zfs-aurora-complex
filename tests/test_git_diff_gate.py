@@ -487,6 +487,13 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
         for command in (
             'echo "$((HOME=1))"; git log -1',
             'x="$((HOME=1))"; git log -p',
+            'echo "$((PA""TH=1))"; git log -1',
+            'echo $[PA""TH=1]; git log -1',
+            'echo "$[PA\\\nTH=1]"; git log -1',
+            'echo ${a[PA""TH=1]}; git log -1',
+            'x=HOME=1; (( x )); git log -p -1',
+            'x=HOME=1; echo "$((x))"; git log -p -1',
+            'x=HOME=1; echo $[x]; git log -p -1',
             'echo "$(( XDG_CONFIG_HOME = 1 ))"; git log -p',
             "echo $[ PATH=1 ]; git log -1",
             "echo $[HOME=7]; git log -p",
