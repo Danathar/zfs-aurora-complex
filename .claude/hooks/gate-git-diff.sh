@@ -2230,7 +2230,7 @@ assigns_typed_name() {
 # or number ranges, or a format of numbers and %d, %i or %s given numbers.
 # `segment_complete` is 0 when a substitution cut the command short, so that
 # not all of its words are here.
-segment_complete=1
+segment_complete=1 # set again before each read below
 note_segment_end() {
   segment_complete=0
   [[ "${command_string:offsets[$1]:1}" == [\;\&\|$'\n'] ]] && segment_complete=1
@@ -2761,7 +2761,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   *) ;;
   esac
 done
-segment_complete=1
+segment_complete=1 # the reach pass's last command, which ends the string
 check_reach_segment "${reach_segment[@]+"${reach_segment[@]}"}"
 
 # The places bash reads arithmetic inside one word, each of which can assign a
@@ -2779,7 +2779,7 @@ check_reach_segment "${reach_segment[@]+"${reach_segment[@]}"}"
 # open, and sets `br_hit` on such a bracket. Quotes nest inside an expansion,
 # as bash nests them.
 br_stack=''
-br_hit=0
+br_hit=0 # reset again before each word is read
 scan_brackets() {
   local text="$1" k c top
   for ((k = 0; k < ${#text}; k++)); do
