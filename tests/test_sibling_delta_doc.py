@@ -16,7 +16,7 @@ Whether the issue a `port pending` row names is still open is not a review
 question either: a row whose issue was closed points readers at finished work,
 or at a port nobody is tracking any more. Given a JSON file in
 SIBLING_DELTA_ISSUE_STATES holding `[{"number": N, "state": "OPEN"}, ...]`
-(what `gh issue list --state all --json number,state` prints),
+(what `gh issue list --state all --limit 5000 --json number,state` prints),
 PortPendingIssuesOpenTests fails on every such row. Without that variable it is
 skipped, so the suite still runs offline; this file never calls GitHub itself.
 """
@@ -30,6 +30,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LEDGER = REPO_ROOT / "docs" / "sibling-delta.md"
@@ -382,11 +383,16 @@ class PortPendingIssuesOpenTests(unittest.TestCase):
 
 class PortPendingReaderTests(unittest.TestCase):
     def test_reads_the_issue_numbers_of_each_port_pending_row(self) -> None:
-        rows = port_pending_issues()
-        for path, numbers in rows.items():
-            with self.subTest(path=path):
-                self.assertTrue((REPO_ROOT / path).is_file(), path)
-                self.assertTrue(numbers)
+        # A page of its own: the real one may rightly have no such row.
+        text = "".join(f"\n## {heading}\n" for heading in SECTION_PATHS).replace(
+            "\n## Modules\n",
+            "\n## Modules\n| `a.py` | same |\n| `b.py` | port pending: #7, #12 |\n",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / "sibling-delta.md"
+            page.write_text(text, encoding="utf-8")
+            with mock.patch(f"{__name__}.LEDGER", page):
+                self.assertEqual(port_pending_issues(), {"ci_tools/b.py": [7, 12]})
 
     def test_a_closed_or_unknown_issue_is_reported(self) -> None:
         states = [
