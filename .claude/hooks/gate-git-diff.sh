@@ -975,6 +975,22 @@ value_names_reach_env() {
       names+="${id} "
     fi
   done
+  # The same scan over the string with its quotes taken out. `declare`,
+  # `export` and `local` strip them before they split at `=`, so
+  # `declare x"="HOME=1` and `declare "x"=HOME=1` assign x=HOME=1 though the
+  # raw string shows no name. A value that is not a literal once the quotes
+  # are gone adds its name too.
+  rest="${text}"
+  while [[ "${rest}" =~ (^|[^A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_]*)(\[[^]]*\])?([+]?)=([^][:space:];\&\|\)\}]*) ]]; do
+    id="${BASH_REMATCH[2]}"
+    chunk="${BASH_REMATCH[5]}"
+    pre="${BASH_REMATCH[4]}"
+    rest="${rest#*"${BASH_REMATCH[0]}"}"
+    [[ -z "${pre}" && "${chunk}" == =* ]] && continue
+    if [[ -n "${pre}" ]] || ! [[ "${chunk}" =~ ^[0-9]+$ ]]; then
+      names+="${id} "
+    fi
+  done
   # `${x:=v}` and `${x=v}` assign x whatever v is.
   rest="${text}"
   while [[ "${rest}" =~ \$\{([A-Za-z_][A-Za-z0-9_]*):?=([^\}]*) ]]; do
@@ -1007,12 +1023,16 @@ value_names_reach_env() {
     done
   done
   # `declare $n=v` and the like: the name it assigns is built at run time.
+  # `eval` re-reads its words, so `eval "$n=HOME=1"` assigns a name built the
+  # same way: any expansion in its words fails closed.
   rest="${text}"
-  while [[ "${rest}" =~ (^|[^A-Za-z0-9_.-])(declare|typeset|local|export|readonly)[[:space:]]+([^;\&\|]*) ]]; do
+  while [[ "${rest}" =~ (^|[^A-Za-z0-9_.-])(declare|typeset|local|export|readonly|eval)[[:space:]]+([^;\&\|]*) ]]; do
     rest="${rest#*"${BASH_REMATCH[0]}"}"
     chunk="${BASH_REMATCH[3]}"
+    cmd="${BASH_REMATCH[2]}"
     for id in ${chunk}; do
       [[ "${id%%=*}" == *['$`']* ]] && return 0
+      [[ "${cmd}" == eval && "${id}" == *['$`']* ]] && return 0
     done
   done
   for id in ${names}; do
