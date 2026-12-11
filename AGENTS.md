@@ -242,6 +242,15 @@ still apply to the pull request; this section only removes the question.
 - **Fixing a red scheduled run.** When a scheduled or nightly run fails and
   the cause is in this repository (a script, a test, a pin, a timeout), fix
   it. File for the owner only when the fix needs something in the list below.
+- **Narrowing a check so a fix can land.** A bug fix that cannot land without
+  narrowing an existing check (a test, a policy pattern, a lint rule) so it
+  lets through the one case the fix needs. The narrowed check must still
+  refuse everything it refused before except that case, a test must show it
+  still refuses the rest, and the hive's review must approve. Say in the pull
+  request what was narrowed and why. This does not cover a check that guards
+  secrets, signing keys, permissions or the agents' own safety rules (the
+  command-refusal list, hooks, `.claude/settings.json`), turning a check off,
+  or adding an exception or allow-list entry: those still go to the owner.
 - **cosign updates (2026-11-30).** cosign patch updates go to the hive; minor
   and major updates wait for the owner.
 
@@ -266,8 +275,8 @@ Always ask the owner first for:
   above);
 - signing keys, and anything that reads, moves or rotates a secret;
 - a new permission, token scope, secret or repository setting;
-- turning a check off, loosening it, or adding an exception or allow-list
-  entry to one;
+- turning a check off, loosening it (except "Narrowing a check so a fix can
+  land" above), or adding an exception or allow-list entry to one;
 - upstream syncs or updates that are a major release or marked breaking
   (`!`), except a major update another repository already runs (see
   "Routine updates");
