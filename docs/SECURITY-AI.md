@@ -342,7 +342,10 @@ write a file, or run a program, that a prefix rule cannot see.
   a `git` file a branch committed under `planted/`. The other ways to assign a
   name are refused as well: `read HOME`, `printf -v HOME`, `mapfile PATH`,
   `let PATH=1`, an arithmetic command or expansion (`(( PATH = 1 ))`),
-  `getopts a PATH`, `select` and `for HOME in ...`.
+  `getopts a PATH`, `select` and `for HOME in ...`. So is a name inside the
+  subscript of an array element that is assigned (`a[HOME=1]=5;`,
+  `printf -v 'a[HOME=1]' %d 5`, `a[GIT_CONFIG_COUNT=0]=1;`), because bash
+  reads the subscript as arithmetic and runs the assignment in it.
 - **Directory change.** Every operand check resolves paths against the checkout,
   so `cd /some/dir && git diff -- a.env b` passed as two in-tree operands, then
   git ran outside any repository, fell back to `--no-index` on its own and printed
@@ -440,6 +443,15 @@ write a file, or run a program, that a prefix rule cannot see.
   of a command when the array is a statement of its own. A list followed by a
   word or a redirection is refused as an assignment before a command, and a
   list holding a comment is refused even on its own.
+- **Quotes inside quotes.** Inside `"${ }"` bash nests quotes, so in
+  `x="${y:-"'"}"` the `'` is text, while a reading that pairs the quotes flat
+  opens a string there that hides every later command. When such an
+  expansion holds inner double quotes around a quote mark, an operator or a
+  `#`, or inner single quotes (`'...'` or `$'...'`) around a double quote or
+  a brace, a string that names git or an allow-listed command is refused. In
+  `$'...'` a backslash escapes, so `$'\''` is one quote mark and the string
+  ends after it; the hook reads it that way, so a later command is not taken
+  for text inside it.
 - **Directory-changing wrapper.** `env -C DIR`, `unshare -w DIR`,
   `find -execdir` and `systemd-run` start the command they run in another
   directory. `bwrap`, `nsenter` and `flatpak-spawn` can also choose the
