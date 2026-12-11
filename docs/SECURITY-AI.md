@@ -128,9 +128,8 @@ off the owner-merge list on 2026-12-11: it merges on the hive's review like
 other Tier 3 changes. The human on
 the merge button is enforced by the Hive, not by GitHub: its `human_merge_paths`
 setting lists those paths
-([`.github/CODEOWNERS`](../.github/CODEOWNERS) lists them too, and still lists
-`tests/test_security_ai_doc.py`), and it leaves a pull request that touches one
-for a person to merge
+([`.github/CODEOWNERS`](../.github/CODEOWNERS) lists them too), and it leaves a
+pull request that touches one for a person to merge
 ([`branch-protection.md`](./branch-protection.md#the-ruleset)). The `.acmm.yml` file records the
 omission as a deliberate waiver of `acmm:ai-fix-workflow`,
 `acmm:copilot-review-apply` and `acmm:github-actions-ai`, and says what

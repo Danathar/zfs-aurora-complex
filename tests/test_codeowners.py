@@ -1,7 +1,7 @@
 """
 Script: tests/test_codeowners.py
 What: Joins `.github/CODEOWNERS` to the owner-merge paths, to the `area/safety-critical` globs in `.github/labeler.yml`, and to the ruleset.
-Doing: Parses each CODEOWNERS line, checks it is exactly the seven owner-merge paths, resolves each against the tracked tree, and checks every owned file also carries the safety-critical label.
+Doing: Parses each CODEOWNERS line, checks it is exactly the six owner-merge paths, resolves each against the tracked tree, and checks every owned file also carries the safety-critical label.
 Why: By the owner's decision of 2026-11-23, GitHub no longer requires code-owner review. The Hive's human_merge_paths setting holds the files that hold or reach the image-signing key for a person to merge (owner decision of 2026-11-29), and CODEOWNERS mirrors that list so GitHub asks the owner to review them. A line dropped here stops that request for a signing path; a catch-all line would ask the owner to review every pull request.
 Goal: Make a dropped or added line, a stray `*`, or code-owner review turned back on in the ruleset fail here, in the pull request that does it.
 
@@ -37,7 +37,6 @@ OWNER_MERGE_PATHS = (
     "/.github/actions/install-signing-tools/",
     "/.github/actions/publish-native-image/",
     "/.github/workflows/build.yml",
-    "/tests/test_security_ai_doc.py",
 )
 
 

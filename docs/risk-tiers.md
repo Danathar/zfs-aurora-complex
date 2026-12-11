@@ -107,8 +107,8 @@ to one of the owner-merge paths, with the analysis, on a branch, but may not
 merge it. The Hive enforces that for what it merges: its `human_merge_paths`
 setting lists those paths, and it labels such a pull request `needs-owner-merge`
 and leaves it for a person. GitHub no longer does;
-[`.github/CODEOWNERS`](../.github/CODEOWNERS) lists the same paths, and still
-`tests/test_security_ai_doc.py`, only so GitHub asks the owner to review them
+[`.github/CODEOWNERS`](../.github/CODEOWNERS) lists the same paths only so GitHub
+asks the owner to review them
 ([`branch-protection.md`](./branch-protection.md#the-ruleset)).
 
 **An OpenZFS line bump also waits for the owner**, though
