@@ -534,11 +534,15 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
                 self.assertEqual(self.run_gate(command).returncode, 2, command)
         for command in (
             "a=(\n  'x'\n  \"y\"\n)\ngit log -1",
-            "a=(\n  x # it's one\n)\ngit log -1",
             "a=(x y); echo 'z'\ngit log -1",
         ):
             with self.subTest(command=command):
                 self.assertAllowed(command)
+        # A comment inside a multi-line list was already refused, by the
+        # assignment check rather than by the list reader.
+        self.assertRefused(
+            "a=(\n  x # it's one\n)\ngit log -1", "an assignment before a command"
+        )
 
     def test_an_extended_glob_opener_inside_an_expansion_hides_no_later_command(self) -> None:
         # Bash opens no pattern inside `${...}` or `$[...]`, so the expansion
