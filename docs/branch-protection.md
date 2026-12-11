@@ -88,24 +88,27 @@ on every change to `main`. What each rule does:
   not in this repository) lists `cosign.pub`, `ci_tools/sign_image.py`,
   `files/scripts/configure_signing_policy.py`,
   `.github/actions/install-signing-tools/**`,
-  `.github/actions/publish-native-image/**`, `.github/workflows/build.yml` and
-  `tests/test_security_ai_doc.py`. These are the files that hold or reach the
-  signing key: the public key, the code that signs and the policy that verifies,
-  the actions that install the tool the key is handed to and push the image that
-  is signed, `build.yml`, the one workflow that reads the key, and the test that
-  fails when any other workflow reads it. The Hive labels a pull request that
+  `.github/actions/publish-native-image/**` and `.github/workflows/build.yml`.
+  These are the files that hold or reach the signing key: the public key, the
+  code that signs and the policy that verifies, the actions that install the
+  tool the key is handed to and push the image that is signed, and `build.yml`,
+  the one workflow that reads the key. The Hive labels a pull request that
   touches one of them `needs-owner-merge` and leaves it for a person to merge.
-  [`.github/CODEOWNERS`](../.github/CODEOWNERS) lists the same paths, so GitHub
-  asks the owner to review such a pull request; it no longer blocks the merge.
+  The owner took `tests/test_security_ai_doc.py` off the owner-merge list on
+  2026-12-11: it merges on the hive's review like other Tier 3 changes.
+  [`.github/CODEOWNERS`](../.github/CODEOWNERS) lists the same paths, and still
+  `tests/test_security_ai_doc.py`, so GitHub asks the owner to review such a
+  pull request; it no longer blocks the merge.
   Every other pull request, Tier 3 ones included (`.claude/`, the rest of
   `files/`, `ci/defaults.json`, the other workflows, `ci_tools/promote_stable.py`,
-  the rulesets, `CODEOWNERS`, the akmods cache scripts, `tests/run_tests.py`),
+  the rulesets, `CODEOWNERS`, the akmods cache scripts, `tests/run_tests.py`,
+  `tests/test_security_ai_doc.py`),
   is merged by the Hive once its reviewer approves, `Python Unit Tests` and the
   mutation check are green, and the owner has no "changes requested" open on
   it. Before 2026-11-29 the list also held every workflow, the promotion code,
   the rulesets and `CODEOWNERS`. `CODEOWNERS` has no catch-all `*` line, and
   `tests/test_codeowners.py` fails if one comes back or if the list stops
-  matching those seven paths.
+  matching its seven paths (the six above and `tests/test_security_ai_doc.py`).
 
   The Hive's gate binds what the Hive merges. GitHub does not enforce it, so a
   person, or Renovate merging its own patch, minor, digest and pin updates, is

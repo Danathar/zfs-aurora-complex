@@ -51,8 +51,7 @@ Labelled `area/safety-critical`.
 - `.github/workflows/`, every workflow and not only `build.yml`, because once a
   workflow is on `main` any job in it can declare the production-signing
   environment and be handed the key that signs the published image. Only
-  `build.yml` waits for a person to merge it; the test that keeps the key out
-  of the others does too (below)
+  `build.yml` waits for a person to merge it (below)
 - `.github/policies/workflow-permissions.json`, because a token that gains
   `packages: write` can push an image to the registry these machines pull from
 - `.github/rulesets/`, because the ruleset in it is what keeps `main`, and so
@@ -95,11 +94,12 @@ mutation check) and the Hive's AI reviewer, like any other change. These paths
 still need a person to merge them: `cosign.pub`, `ci_tools/sign_image.py`,
 `files/scripts/configure_signing_policy.py`,
 `.github/actions/install-signing-tools/`,
-`.github/actions/publish-native-image/`, `.github/workflows/build.yml` and
-`tests/test_security_ai_doc.py`. Each one holds the key, hands it to a tool, or
-decides who may read it: `build.yml` is the only workflow that reads
-`SIGNING_SECRET`, and `tests/test_security_ai_doc.py` is the test that fails
-when any other workflow does. The other workflows, `ci_tools/promote_stable.py`,
+`.github/actions/publish-native-image/` and `.github/workflows/build.yml`. Each
+one holds the key, hands it to a tool, or decides who may read it: `build.yml`
+is the only workflow that reads `SIGNING_SECRET`. The owner took
+`tests/test_security_ai_doc.py` off the owner-merge list on 2026-12-11: it
+merges on the hive's review like other Tier 3 changes. The other
+workflows, `ci_tools/promote_stable.py`, `tests/test_security_ai_doc.py`,
 `.github/rulesets/` and `.github/CODEOWNERS` are still Tier 3 and still need the
 rubric and the safety-critical statement, but the Hive merges them once its
 reviewer approves and the required checks pass. An agent may propose a change
@@ -107,8 +107,8 @@ to one of the owner-merge paths, with the analysis, on a branch, but may not
 merge it. The Hive enforces that for what it merges: its `human_merge_paths`
 setting lists those paths, and it labels such a pull request `needs-owner-merge`
 and leaves it for a person. GitHub no longer does;
-[`.github/CODEOWNERS`](../.github/CODEOWNERS) lists the same paths only so
-GitHub asks the owner to review them
+[`.github/CODEOWNERS`](../.github/CODEOWNERS) lists the same paths, and still
+`tests/test_security_ai_doc.py`, only so GitHub asks the owner to review them
 ([`branch-protection.md`](./branch-protection.md#the-ruleset)).
 
 **An OpenZFS line bump also waits for the owner**, though

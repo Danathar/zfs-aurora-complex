@@ -83,8 +83,9 @@
           - 'tests/run_tests.py'
           # The test that fails when a workflow other than build.yml reads the
           # signing key. docs/risk-tiers.md puts it in Tier 3: it is what keeps
-          # every other workflow away from the key, so the Hive holds a change
-          # to it for the owner to merge.
+          # every other workflow away from the key. The owner took it off the
+          # owner-merge list on 2026-12-11: it merges on the hive's review like
+          # other Tier 3 changes.
           - 'tests/test_security_ai_doc.py'
 
 'area/build':
