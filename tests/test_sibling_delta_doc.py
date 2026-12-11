@@ -11,11 +11,20 @@ SIBLING_DELTA_SISTER_CHECKOUT, SameRowsMatchSisterTests compares every `same`
 row byte for byte. Without that variable it is skipped, so the suite still
 runs offline; this file never fetches the sister itself. The `suite` job of
 .github/workflows/nightly-compliance.yml checks out the sister and sets it.
+
+Whether the issue a `port pending` row names is still open is not a review
+question either: a row whose issue was closed points readers at finished work,
+or at a port nobody is tracking any more. Given a JSON file in
+SIBLING_DELTA_ISSUE_STATES holding `[{"number": N, "state": "OPEN"}, ...]`
+(what `gh issue list --state all --json number,state` prints),
+PortPendingIssuesOpenTests fails on every such row. Without that variable it is
+skipped, so the suite still runs offline; this file never calls GitHub itself.
 """
 
 from __future__ import annotations
 
 import fnmatch
+import json
 import os
 import re
 import tempfile
@@ -187,6 +196,34 @@ def same_rows_that_differ(paths: list[str], here: Path, sister: Path) -> list[st
     ]
 
 
+ISSUE_STATES_ENV = "SIBLING_DELTA_ISSUE_STATES"
+
+
+def port_pending_issues() -> dict[str, list[int]]:
+    """{path: [issue numbers]} for every `port pending` row of every table."""
+
+    return {
+        template.format(name): [
+            int(part.strip().lstrip("#")) for part in status[len(PORT_PREFIX) :].split(",")
+        ]
+        for heading, template in SECTION_PATHS.items()
+        for name, status in section_rows(heading).items()
+        if status.startswith(PORT_PREFIX) and status_problem(status) is None
+    }
+
+
+def port_rows_not_open(rows: dict[str, list[int]], states: list[dict]) -> list[str]:
+    """`path: #N is <state>` for each issue in `rows` that `states` does not list as OPEN."""
+
+    by_number = {item["number"]: item["state"] for item in states}
+    return [
+        f"{path}: #{number} is {by_number.get(number, 'not an issue here')}"
+        for path, numbers in sorted(rows.items())
+        for number in numbers
+        if by_number.get(number) != "OPEN"
+    ]
+
+
 class SiblingDeltaTests(unittest.TestCase):
     def setUp(self) -> None:
         self.rows = module_rows()
@@ -328,6 +365,37 @@ class SameRowsMatchSisterTests(unittest.TestCase):
             same_rows_that_differ(same_row_paths(), REPO_ROOT, sister),
             [],
             "docs/sibling-delta.md says `same` but the sister's copy differs",
+        )
+
+
+@unittest.skipUnless(os.environ.get(ISSUE_STATES_ENV), f"{ISSUE_STATES_ENV} names no issue list")
+class PortPendingIssuesOpenTests(unittest.TestCase):
+    def test_every_port_pending_row_names_an_open_issue(self) -> None:
+        states = json.loads(Path(os.environ[ISSUE_STATES_ENV]).read_text(encoding="utf-8"))
+        self.assertTrue(states, "the issue list is empty")
+        self.assertEqual(
+            port_rows_not_open(port_pending_issues(), states),
+            [],
+            "docs/sibling-delta.md says `port pending` but the issue it names is not open",
+        )
+
+
+class PortPendingReaderTests(unittest.TestCase):
+    def test_reads_the_issue_numbers_of_each_port_pending_row(self) -> None:
+        rows = port_pending_issues()
+        for path, numbers in rows.items():
+            with self.subTest(path=path):
+                self.assertTrue((REPO_ROOT / path).is_file(), path)
+                self.assertTrue(numbers)
+
+    def test_a_closed_or_unknown_issue_is_reported(self) -> None:
+        states = [
+            {"number": 7, "state": "OPEN"},
+            {"number": 8, "state": "CLOSED"},
+        ]
+        self.assertEqual(
+            port_rows_not_open({"b.py": [7, 8], "a.py": [9], "c.py": [7]}, states),
+            ["a.py: #9 is not an issue here", "b.py: #8 is CLOSED"],
         )
 
 
