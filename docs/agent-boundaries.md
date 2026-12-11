@@ -86,8 +86,8 @@ checks pass. The ruleset sets
 `require_code_owner_review` to `false` and needs no other approval, so
 `CODEOWNERS` no longer blocks a merge.
 [`.github/CODEOWNERS`](../.github/CODEOWNERS) lists the paths the Hive's
-`human_merge_paths` setting lists, plus `tests/test_security_ai_doc.py`, so
-GitHub asks the owner to review a pull request that touches one. The Hive is
+`human_merge_paths` setting lists, and nothing else, so GitHub asks the owner
+to review a pull request that touches one. The Hive is
 what holds such a pull
 request for a person to merge. A catch-all `*` line would ask the owner to
 review every pull request.
