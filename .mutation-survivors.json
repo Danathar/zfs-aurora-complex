@@ -26,6 +26,24 @@
       "reason": "quoted_extglob is read only once quoted_resync is 1, and only quoted_substitution sets quoted_resync; its one caller sets quoted_extglob=${extglob_depth} on the line before it calls it, so the starting value is never read."
     },
     {
+      "module": ".claude/hooks/gate-git-diff.sh",
+      "operator": "bash/FlipFlag_1_0",
+      "line": "segment_complete=1 # set again before each read below",
+      "reason": "segment_complete is read only by stores_only_numbers, which runs only inside check_settings_env_segment and check_reach_segment. The loops that call those set segment_complete in note_segment_end before each call, and to 1 before the call after each loop, so its starting value is never read."
+    },
+    {
+      "module": ".claude/hooks/gate-git-diff.sh",
+      "operator": "bash/FlipFlag_1_0",
+      "line": "segment_complete=1 # the reach pass's last command, which ends the string",
+      "reason": "A 0 here only makes stores_only_numbers fail for the last command of the string, so its `for NAME` or `printf -v NAME` notes a reach it would otherwise not: stricter, never looser. The reach is refused only when git or a gated command runs at a later word (gate_idx > reach_idx), and no word after that name in the last command runs one, so the extra note is never refused either."
+    },
+    {
+      "module": ".claude/hooks/gate-git-diff.sh",
+      "operator": "bash/FlipFlag_0_1",
+      "line": "br_hit=0 # reset again before each word is read",
+      "reason": "br_hit is read only in word_arith_texts, which sets br_hit=0 before its first scan_brackets for each expression, so its starting value is never read."
+    },
+    {
       "module": "ci_tools/zfs_release.py",
       "operator": "core/ReplaceComparisonOperator_Gt_GtE",
       "line": "elif latest_line > floor:",
