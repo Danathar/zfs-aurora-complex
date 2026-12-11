@@ -506,6 +506,11 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             "for x in HOME=1; do (( x )); done; git log -p -1",
             "x=HOME=1; [[ x -eq 0 ]]; git log -p -1",
             "declare -i x; x=HOME=1; git log -p -1",
+            # A name read in a `$[ ]` that opens with `-`, in a text slice and
+            # after the `;` that ends a `let` is still read.
+            "x=HOME=1; echo $[-x]; git log -p -1",
+            "x=HOME=1; echo ${y:x}; git log -p -1",
+            "let a=1; echo x; x=HOME=1; git log -p -1",
             "[[ HOME=1 -eq 0 ]]; git log -p -1",
             "[[ PATH=1 -lt 0 ]]; git log -p -1",
             # A quoted `$( )` holding a `]` or `}` does not end the subscript or slice.
@@ -551,6 +556,10 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             "x=5; (( x )); git log -1",
             "x=5; [[ x -eq 5 ]]; git log -1",
             "n=0; echo $((n + 1)); git log -1",
+            # `${y:-x}` is a default, not a slice, and `declare -i` reads only
+            # the names up to its `;`.
+            "x=HOME=1; echo ${y:-x}; git log -p -1",
+            "declare -i n; x=HOME=1; git log -1",
             # Nothing the gate covers runs, so the permission prompt decides.
             'echo "$((HOME=1))"',
         ):
