@@ -349,7 +349,9 @@ write a file, or run a program, that a prefix rule cannot see.
   `local HOME=...` in a function, a `declare`/`local` `-i` or `-n` variable
   whose value or later assignment names one of them, a descriptor variable
   (`exec {HOME}>/dev/null`, `{HOME[0]}`), `read` or another builtin storing into
-  such an `-i` or `-n` variable, and `read` or `printf -v` behind `command -p`.
+  such an `-i` or `-n` variable (a `for` loop or `printf -v` that can only store
+  literal numbers is allowed), a `${n=...}` or `${n:=...}` default assigned to
+  one, and `read` or `printf -v` behind `command -p`.
 - **Quotes nested in a quoted expansion.** Bash nests the quotes inside
   `"${ }"` and the gate pairs them flat, so `x="${y:-"'"}"` hid every later
   command from it. Such an expansion is refused in a string that names git or an

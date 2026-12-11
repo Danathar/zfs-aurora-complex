@@ -982,7 +982,10 @@ for ((i = 0; i < ${#command_string}; i++)); do
         descriptor_names+=("${index_name}")
       done
     fi
-    if ((!redirect_pending)) && [[ "${raw_word}" =~ ^([0-9]+|\{[A-Za-z_][A-Za-z0-9_]*(\[.*\])?\})$ ]]; then
+    # Only a plain index is dropped from the words: bash brace-expands
+    # `{a[0],--output=F,]}</dev/null` into real options, so any other
+    # subscript stays a word for the checks that read it.
+    if ((!redirect_pending)) && [[ "${raw_word}" =~ ^([0-9]+|\{[A-Za-z_][A-Za-z0-9_]*(\[[A-Za-z0-9_]+\])?\})$ ]]; then
       raw_word=''
       raw_glob=0
     else
@@ -2222,6 +2225,32 @@ assigns_typed_name() {
   return 1
 }
 
+# Whether the words after `for NAME` or `printf -v NAME` can only store
+# numbers, which assign nothing even in an integer: a loop over literal numbers
+# or number ranges, or a format of numbers and %d, %i or %s given numbers.
+# `segment_complete` is 0 when a substitution cut the command short, so that
+# not all of its words are here.
+segment_complete=1
+note_segment_end() {
+  segment_complete=0
+  [[ "${command_string:offsets[$1]:1}" == [\;\&\|$'\n'] ]] && segment_complete=1
+  return 0
+}
+stores_only_numbers() {
+  local kind="$1" word pattern='^(--|-?[0-9]+|%[0-9]*[dis])$'
+  shift
+  ((segment_complete)) || return 1
+  if [[ "${kind}" == for ]]; then
+    [[ "${1-}" == in ]] || return 1 # `for NAME; do` reads "$@"
+    shift
+    pattern='^(-?[0-9]+|\{-?[0-9]+\.\.-?[0-9]+(\.\.-?[0-9]+)?\})$'
+  fi
+  for word in "$@"; do
+    [[ "${word}" =~ ${pattern} ]] || return 1
+  done
+  return 0
+}
+
 # One simple command, as the quote-removed words between two separators:
 # refuse it when it takes the settings environment away from what runs after
 # it. Read on its own pass, after every other refusal, so the messages the
@@ -2417,7 +2446,9 @@ check_settings_env_segment() {
       *) break ;;
       esac
       names_settings_env "${value}" && refuse "${SETTINGS_ENV_MSG}"
-      assigns_typed_name "${value}" && refuse "${SETTINGS_ENV_MSG}"
+      if assigns_typed_name "${value}" && ! stores_only_numbers printf "${rest[@]:j+1}"; then
+        refuse "${SETTINGS_ENV_MSG}"
+      fi
     done
     ;;
   read | mapfile | readarray)
@@ -2446,7 +2477,10 @@ check_settings_env_segment() {
     # `for NAME in ...` (or `for NAME; do`) assigns NAME on each pass, and
     # `select NAME in ...` assigns the word picked from its menu the same way.
     names_settings_env "${rest[0]-}" && refuse "${SETTINGS_ENV_MSG}"
-    assigns_typed_name "${rest[0]-}" && refuse "${SETTINGS_ENV_MSG}"
+    if assigns_typed_name "${rest[0]-}" &&
+      ! { [[ "${name}" == for ]] && stores_only_numbers for "${rest[@]:1}"; }; then
+      refuse "${SETTINGS_ENV_MSG}"
+    fi
     # select also puts the line it reads in REPLY.
     [[ "${name}" == select ]] && assigns_typed_name REPLY && refuse "${SETTINGS_ENV_MSG}"
     ;;&
@@ -2497,6 +2531,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   case "${kinds[idx]}" in
   sep)
     ((open_run >= 2)) && check_settings_env_arith "${segment_words[@]}"
+    note_segment_end "${idx}"
     check_settings_env_segment "${segment_words[@]}"
     # shellcheck disable=SC2016 # the literal `$(` is the separator's name
     if [[ "${words[idx]}" != '(' && "${words[idx]}" != '$(' ]]; then
@@ -2512,6 +2547,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   *) ;;
   esac
 done
+segment_complete=1
 check_settings_env_segment "${segment_words[@]}"
 for descriptor_name in "${descriptor_names[@]+"${descriptor_names[@]}"}"; do
   names_settings_env "${descriptor_name}" && refuse "${SETTINGS_ENV_MSG}"
@@ -2608,20 +2644,38 @@ check_reach_segment() {
     assigns_typed_name "${piece}" && note_reach "${at[i]}"
     ;;
   printf)
+    local -a after=()
+    for ((k = i + 1; k < n; k++)); do
+      after+=("${words[at[k]]}")
+    done
     for ((k = i + 1; k < n; k++)); do
       piece="${words[at[k]]}"
       if [[ "${piece}" == -v ]]; then
-        ((k + 1 < n)) && assigns_reach_name "${words[at[k + 1]]}" && note_reach "${at[k + 1]}"
+        if ((k + 1 < n)) && assigns_reach_name "${words[at[k + 1]]}" &&
+          { names_reach_env "${words[at[k + 1]]}" || ! stores_only_numbers printf "${after[@]:k+1-i}"; }; then
+          note_reach "${at[k + 1]}"
+        fi
         ((k++))
       elif [[ "${piece}" == -v?* ]]; then
-        assigns_reach_name "${piece#-v}" && note_reach "${at[k]}"
+        if assigns_reach_name "${piece#-v}" &&
+          { names_reach_env "${piece#-v}" || ! stores_only_numbers printf "${after[@]:k-i}"; }; then
+          note_reach "${at[k]}"
+        fi
       else
         k=${n} # the format: printf reads no option after it
       fi
     done
     ;;
   select | for)
-    ((i + 1 < n)) && assigns_reach_name "${words[at[i + 1]]}" && note_reach "${at[i + 1]}"
+    local -a listed=()
+    for ((k = i + 2; k < n; k++)); do
+      listed+=("${words[at[k]]}")
+    done
+    if ((i + 1 < n)) && assigns_reach_name "${words[at[i + 1]]}" &&
+      { names_reach_env "${words[at[i + 1]]}" || [[ "${words[at[i]]}" == select ]] ||
+        ! stores_only_numbers for "${listed[@]+"${listed[@]}"}"; }; then
+      note_reach "${at[i + 1]}"
+    fi
     [[ "${words[at[i]]}" == select ]] && assigns_typed_name REPLY && note_reach "${at[i]}"
     ;;
   getopts)
@@ -2691,6 +2745,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   case "${kinds[idx]}" in
   sep)
     ((reach_open >= 2)) && check_reach_arith "${reach_segment[@]+"${reach_segment[@]}"}"
+    note_segment_end "${idx}"
     check_reach_segment "${reach_segment[@]+"${reach_segment[@]}"}"
     # shellcheck disable=SC2016 # the literal `$(` is the separator's name
     if [[ "${words[idx]}" != '(' && "${words[idx]}" != '$(' ]]; then
@@ -2706,6 +2761,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   *) ;;
   esac
 done
+segment_complete=1
 check_reach_segment "${reach_segment[@]+"${reach_segment[@]}"}"
 
 # The places bash reads arithmetic inside one word, each of which can assign a
@@ -2713,7 +2769,8 @@ check_reach_segment "${reach_segment[@]+"${reach_segment[@]}"}"
 # its legacy `$[ ]` spelling (`echo $[HOME=7]`), and the offset and length of
 # a substring expansion (`${x:HOME=1}`, `${!x:0:HOME=1}`). `${x:-w}`, `${x:=w}`,
 # `${x:?w}` and `${x:+w}` are the default-value forms, not a substring, and
-# their word is not read.
+# their word is not read, except that `${x=w}` and `${x:=w}` assign it: when x
+# is in typed_names, or is named indirectly while any name is, it is read too.
 
 # A bracket that bash reads as text, because it is quoted or escaped inside an
 # expansion (`${y%"x}"}`, `\)`), counts once quotes are removed, so the
@@ -2830,8 +2887,15 @@ word_arith_texts() {
     '$['*) open='[' close=']' text="${tail:2}" ;;
     '$(('*) open='(' close='))' text="${tail:3}" ;;
     '${'*)
-      [[ "${tail:2}" =~ ^!?([A-Za-z_][A-Za-z0-9_]*(\[.*\])?|[0-9]+|[@*?#\$!-]):([^-=?+].*)?$ ]] || continue
-      open='{' close='}' text="${BASH_REMATCH[3]}"
+      if [[ "${tail:2}" =~ ^(!?)([A-Za-z_][A-Za-z0-9_]*)(\[.*\])?:?= ]] &&
+        { assigns_typed_name "${BASH_REMATCH[2]}" ||
+          { [[ "${tail:2:1}" == '!' ]] && ((${#typed_names[@]})); }; }; then
+        open='{' close='}' text="${tail:2}"
+      elif [[ "${tail:2}" =~ ^!?([A-Za-z_][A-Za-z0-9_]*(\[.*\])?|[0-9]+|[@*?#\$!-]):([^-=?+].*)?$ ]]; then
+        open='{' close='}' text="${BASH_REMATCH[3]}"
+      else
+        continue
+      fi
       ;;
     *) continue ;;
     esac
