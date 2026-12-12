@@ -31,8 +31,8 @@
 /.github/actions/install-signing-tools/                       @Danathar
 /.github/actions/publish-native-image/                        @Danathar
 
-# The one workflow that reads the signing key, and the test that fails when any
-# other workflow reads it. Every other workflow is kept away from the key by that
-# test, so it is merged by the Hive like any other change.
+# The one workflow that reads the signing key. Every other workflow is kept away
+# from the key by tests/test_security_ai_doc.py, so it is merged by the Hive like
+# any other change; that test itself merges on the Hive's review since the
+# owner's decision of 2026-12-11.
 /.github/workflows/build.yml                                  @Danathar
-/tests/test_security_ai_doc.py                                @Danathar
