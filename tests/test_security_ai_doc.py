@@ -214,10 +214,11 @@ def signing_key_placement_violations(build_text: str) -> list[str]:
 
     A signing job is one that declares the production-signing environment. Outside `steps` it may
     read the secret only as the presence check: a job-level `env` or a `container` block reaches
-    every step, the third-party actions included. Exactly one step reads it, as
-    `env.COSIGN_PRIVATE_KEY` and nowhere else in that step. Its script never names
-    `COSIGN_PRIVATE_KEY`, and its last line runs the isolated signer. This is not a reading of the
-    shell: a script that reaches the value without naming it (`env >> "$GITHUB_ENV"`) still passes.
+    every step, the third-party actions included. Exactly one step reads it, a plain script, as
+    `env.COSIGN_PRIVATE_KEY` and nowhere else in that step. Its script names neither the secret nor
+    `COSIGN_PRIVATE_KEY`, in any letter case, and its last line runs the isolated signer. This is
+    not a reading of the shell: a script that reaches the value without naming it
+    (`env >> "$GITHUB_ENV"`) still passes.
     """
 
     if yaml is None:
@@ -234,11 +235,15 @@ def signing_key_placement_violations(build_text: str) -> list[str]:
             found.append(f"{name}: {len(readers)} steps read the key, not one")
             continue
         step = readers[0]
+        if "uses" in step or "with" in step:
+            found.append(f"{name}: the step holding the key is not a plain script")
         if reads_key(without_allowed_env(step, "COSIGN_PRIVATE_KEY", KEY_VALUE)):
             found.append(f"{name}: the signing step reads the key other than as env.COSIGN_PRIVATE_KEY")
         run = step.get("run", "")
-        if "COSIGN_PRIVATE_KEY" in run:
-            found.append(f"{name}: the signing script names COSIGN_PRIVATE_KEY")
+        # In any case: `${{ env.cosign_private_key }}` is the same value to GitHub.
+        for word in ("SIGNING_SECRET", "COSIGN_PRIVATE_KEY"):
+            if word in run.upper():
+                found.append(f"{name}: the signing script names {word}")
         lines = [line.strip() for line in run.rstrip().split("\n")]
         continued = len(lines) > 1 and lines[-2].endswith("\\")
         if continued or not SIGNER_LINE_RE.fullmatch(lines[-1]):
@@ -352,6 +357,7 @@ class SigningKeyPlacementNegativeTests(unittest.TestCase):
         + SIGN
     )
     OUTSIDE = "sign: reads the key outside its steps"
+    NOT_PLAIN = "sign: the step holding the key is not a plain script"
     NOT_AS_ENV = "sign: the signing step reads the key other than as env.COSIGN_PRIVATE_KEY"
     NOT_SIGNER = "sign: the step holding the key does not end in the isolated signer"
 
@@ -387,7 +393,10 @@ class SigningKeyPlacementNegativeTests(unittest.TestCase):
 
     def test_the_signing_step_reading_the_key_anywhere_else_is_refused(self) -> None:
         echo = "          echo ${{ secrets.SIGNING_SECRET }}\n"
-        self.assertEqual(self.changed(self.SIGN, echo + self.SIGN), [self.NOT_AS_ENV])
+        self.assertEqual(
+            self.changed(self.SIGN, echo + self.SIGN),
+            [self.NOT_AS_ENV, "sign: the signing script names SIGNING_SECRET"],
+        )
         self.assertEqual(self.changed("COSIGN_PRIVATE_KEY:", "OTHER_NAME:"), [self.NOT_AS_ENV])
 
     def test_a_key_step_that_does_not_end_in_the_signer_is_refused(self) -> None:
@@ -403,11 +412,23 @@ class SigningKeyPlacementNegativeTests(unittest.TestCase):
             with self.subTest(script=script):
                 self.assertEqual(self.changed(self.SIGN, script), [self.NOT_SIGNER])
 
-    def test_a_signing_script_that_names_the_key_is_refused(self) -> None:
-        leak = '          echo "K=${COSIGN_PRIVATE_KEY}" >> "${GITHUB_ENV}"\n'
-        self.assertEqual(
-            self.changed(self.SIGN, leak + self.SIGN), ["sign: the signing script names COSIGN_PRIVATE_KEY"]
-        )
+    def test_a_key_step_that_takes_uses_or_with_is_refused(self) -> None:
+        for line in ("        uses: a/b@c\n", "        with:\n          x: y\n"):
+            with self.subTest(line=line):
+                self.assertEqual(self.changed("        run: |\n", line + "        run: |\n"), [self.NOT_PLAIN])
+
+    def test_a_signing_script_that_names_the_key_is_refused_in_any_letter_case(self) -> None:
+        for line, word in (
+            ('echo "K=${COSIGN_PRIVATE_KEY}" >> "${GITHUB_ENV}"', "COSIGN_PRIVATE_KEY"),
+            ('echo "K=${{ env.cosign_private_key }}" >> "${GITHUB_ENV}"', "COSIGN_PRIVATE_KEY"),
+            ("echo SIGNING_SECRET", "SIGNING_SECRET"),
+            ("echo signing_secret", "SIGNING_SECRET"),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(
+                    self.changed(self.SIGN, f"          {line}\n" + self.SIGN),
+                    [f"sign: the signing script names {word}"],
+                )
 
     def test_another_letter_case_is_a_read_for_the_job_and_top_level_checks(self) -> None:
         read = "${{ secrets.signing_secret }}"
