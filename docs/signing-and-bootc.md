@@ -16,6 +16,9 @@ This repository uses a self-managed cosign keypair:
 5. The image writes `/etc/containers/policy.json` and a
    `/etc/containers/registries.d/` file so future `bootc upgrade` operations
    require a matching signature for `ghcr.io/danathar/zfs-aurora-complex`.
+   The policy starts from the base image's own (`/etc` if it has one, else
+   `/usr/share/containers/policy.json`) with this repository's rule added, and
+   the build fails rather than write a policy whose default accepts any image.
 6. Those three in-image files govern upgrades, not the first switch. A stock
    Aurora DX host has none of them, and its policy (in
    `/usr/share/containers/policy.json`, default `reject`) has no rule for this

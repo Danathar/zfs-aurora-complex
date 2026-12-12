@@ -109,7 +109,46 @@ Why this image flow stays easier to reason about:
 
 1. the stable and candidate image tags live in the same repository
 2. after you boot into this image family once, the in-image policy only needs to trust one repository path
-3. there is no dual-repository policy normalization or host repair path to keep in sync
+3. there is no dual-repository policy normalization to keep in sync; the only host repair is the one-time fix below for a machine that booted an image built while the signing policy was broken
+
+## One-Time Repair For A Machine On A Broken `:latest`
+
+Images built after Aurora moved its policy to
+`/usr/share/containers/policy.json` and before the signing-policy fix carry an
+`/etc/containers/policy.json` whose default is `insecureAcceptAnything`, with
+only this repository's rule and none of the base image's. `bootc upgrade`
+refuses to update under it:
+
+```text
+containers-policy.json specifies a default of `insecureAcceptAnything`; refusing usage
+```
+
+Check a machine with `jq .default /etc/containers/policy.json`. If it prints
+`insecureAcceptAnything`, the machine cannot fetch the fixed image by itself.
+A machine whose default is `reject` is not affected and needs nothing.
+
+Write a corrected `/etc/containers/policy.json` once, starting from Aurora's own
+policy in `/usr/share`, not from the broken `/etc` file, then update normally.
+The first command stops if that policy is not the strict one:
+
+```bash
+jq -e '.default == [{"type":"reject"}]' /usr/share/containers/policy.json >/dev/null || exit 1
+tmp=$(mktemp) || exit 1
+jq '.transports.docker["ghcr.io/danathar/zfs-aurora-complex"] = [
+  {
+    "type": "sigstoreSigned",
+    "keyPath": "/etc/pki/containers/zfs-aurora-complex.pub",
+    "signedIdentity": { "type": "matchRepository" }
+  }
+]' /usr/share/containers/policy.json > "$tmp" &&
+  sudo install -m 0644 "$tmp" /etc/containers/policy.json
+rm -f "$tmp"
+sudo bootc upgrade
+```
+
+Reboot afterwards. The result holds the same rules the fixed image ships: the
+base image's policy plus this repository's rule. The file in `/etc` is kept
+across updates as a local change.
 
 ## Quick Validation After Boot
 
