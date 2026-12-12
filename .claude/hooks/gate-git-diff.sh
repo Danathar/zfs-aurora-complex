@@ -860,6 +860,65 @@ check_ansi_end() {
   fi
 }
 nested_quote_seen=0 # refused at the end when the string names a checked command
+# An arithmetic expansion assigns in the current shell like `let`, and the
+# split never reads it in two places: inside double quotes (`"$((HOME=1))"`)
+# its text is letters of one word, and the older `$[ ]` spelling
+# (`$[ PATH=1 ]`) has no separator at all. So the text of every `$(( ))` and
+# `$[ ]` outside single quotes is kept here and read for those names at the
+# end of this file.
+arith_texts=()
+# The text of the arithmetic expansion whose `$` is at $1, `$(( ))` or `$[ ]`,
+# in `arith_text`: up to its end, stepping over quotes and substitutions as
+# bash does, or the rest of the string when no end is found, which can only
+# read more. A `]` inside `$(...)` does not end a `$[`.
+arith_text=''
+arith_text_at() {
+  local k c dq=0 open=1
+  if [[ "${command_string:$1:2}" == '$(' ]]; then
+    if matching_paren "$(($1 + 2))"; then
+      arith_text="${command_string:$1+2:match_end-$1-2}"
+    else
+      arith_text="${command_string:$1+2}"
+    fi
+    return 0
+  fi
+  for ((k = $1 + 2; k < ${#command_string}; k++)); do
+    c="${command_string:k:1}"
+    if [[ "${c}" == $'\\' ]]; then
+      k=$((k + 1))
+    elif [[ "${command_string:k:2}" == '$(' ]]; then
+      matching_paren "$((k + 2))" || break
+      k=${match_end}
+    elif [[ "${c}" == '`' ]]; then
+      for ((k = k + 1; k < ${#command_string}; k++)); do
+        [[ "${command_string:k:1}" == '`' ]] && break
+        [[ "${command_string:k:1}" == $'\\' ]] && k=$((k + 1))
+      done
+    elif [[ "${c}" == '"' ]]; then
+      dq=$((!dq))
+    elif ((dq)); then
+      continue
+    elif [[ "${command_string:k:2}" == "\$'" ]]; then
+      for ((k = k + 2; k < ${#command_string}; k++)); do
+        [[ "${command_string:k:1}" == "'" ]] && break
+        [[ "${command_string:k:1}" == $'\\' ]] && k=$((k + 1))
+      done
+    elif [[ "${c}" == "'" ]]; then
+      for ((k = k + 1; k < ${#command_string}; k++)); do
+        [[ "${command_string:k:1}" == "'" ]] && break
+      done
+    elif [[ "${c}" == '[' ]]; then
+      open=$((open + 1))
+    elif [[ "${c}" == ']' ]]; then
+      open=$((open - 1))
+      if ((open == 0)); then
+        arith_text="${command_string:$1+2:k-$1-2}"
+        return 0
+      fi
+    fi
+  done
+  arith_text="${command_string:$1+2}"
+}
 # The last unquoted, unescaped `$` and the run of them it ends. A `'` right
 # after an odd run opens `$'...'`; after an even one it is an ordinary quote,
 # since `$$` is the process id.
@@ -938,6 +997,10 @@ for ((i = 0; i < ${#command_string}; i++)); do
   fi
   if [[ "${raw_quote}" == '"' && "${ch}${next}" == '${' ]] && ((i > brace_end)); then
     nested_quote_misleads "${i}" && nested_quote_seen=1
+  fi
+  if [[ "${raw_quote}" != "'" ]] && [[ "${command_string:i:3}" == '$((' || "${ch}${next}" == '$[' ]]; then
+    arith_text_at "${i}"
+    arith_texts+=("${arith_text}")
   fi
   if [[ -n "${raw_quote}" ]]; then
     raw_word+="${ch}"
@@ -3588,6 +3651,18 @@ done
 if ((nested_quote_seen)) && text_names_a_checked_command "${command_string//$'\\\n'/}"; then
   refuse "${NESTED_QUOTE_MSG}"
 fi
+
+# The arithmetic expansions the split kept as letters (see `arith_texts`). As
+# for `(( ))`, a name of the settings environment is refused wherever it
+# stands, and HOME, XDG_CONFIG_HOME or PATH when the string names a checked
+# command. Where the expansion stands is not read, so git before it counts too.
+for text in "${arith_texts[@]+"${arith_texts[@]}"}"; do
+  text="${text//$'\\\n'/}"
+  [[ "${text}" == *GIT_CONFIG* ]] && refuse "${SETTINGS_ENV_MSG}"
+  if expr_names_reach_env "${text}" && text_names_a_checked_command "${command_string//$'\\\n'/}"; then
+    refuse "${REACH_ENV_MSG}"
+  fi
+done
 
 # A quoted substitution with no end found (see `quoted_substitution`). Reading
 # the rest as one command is not enough: that reading splits it the same way
