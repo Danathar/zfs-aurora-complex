@@ -342,7 +342,9 @@ write a file, or run a program, that a prefix rule cannot see.
   a `git` file a branch committed under `planted/`. The other ways to assign a
   name are refused as well: `read HOME`, `printf -v HOME`, `mapfile PATH`,
   `let PATH=1`, an arithmetic command or expansion (`(( PATH = 1 ))`),
-  `getopts a PATH`, `select` and `for HOME in ...`. So is a name inside the
+  `getopts a PATH`, `select` and `for HOME in ...`. An arithmetic expansion is
+  read inside double quotes too (`"$((HOME=1))"`), and in its older `$[ ]`
+  spelling (`$[ PATH=1 ]`), wherever it stands in the string. So is a name inside the
   subscript of an array element that is assigned (`a[HOME=1]=5;`,
   `printf -v 'a[HOME=1]' %d 5`, `a[GIT_CONFIG_COUNT=0]=1;`), because bash
   reads the subscript as arithmetic and runs the assignment in it. The same
