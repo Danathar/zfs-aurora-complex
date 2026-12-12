@@ -298,6 +298,12 @@ HEREDOC_CONTEXT_MSG='blocked: a `<<` here stands inside `(( ... ))` or on a line
 # shellcheck disable=SC2016 # the backticks quote command spellings for the reader
 HEREDOC_BODY_MSG='blocked: the body of a here-document with an unquoted delimiter holds both a quote mark and a command substitution (`$(...)` or a backtick). Bash reads the quote marks of such a body as text and still runs the substitution, so `git log -1 <<EOF`, `echo it'"'"'s`, `x $(git diff --src-prefix='"'"'x|'"'"' /dev/null .env >&2)`, `it'"'"'s`, `EOF` printed .env, while this gate cannot read the body both as text and as shell at once: as text the quoted `|` splits the diff from its operands, and as shell the two apostrophes pair up and hide it. Quote the delimiter (`<<'"'"'EOF'"'"'`) so bash expands nothing in the body, or run the substitution outside the here-document.'
 
+# shellcheck disable=SC2016 # the backticks quote command spellings for the reader
+EXTGLOB_OPEN_MSG='blocked: an extended glob opened here (`@(`, `?(`, `*(`, `+(`, `!(`) and was never closed, so everything after it, new lines included, was read as the letters of one word and no command in it was checked. Bash may not read it that way: `echo ${x:-@(}; git log --output=x -1` opens the pattern inside a `${...}` that bash closes at once, and runs the git command. Close the pattern, or write the commands without it.'
+
+# shellcheck disable=SC2016 # the backticks quote command spellings for the reader
+LIST_SYNTAX_MSG='blocked: a list assignment (`a=(...)`) holds an operator (`;`, `&`, `|`, `<`, `>`) and more lines follow it. Bash reports a syntax error there and discards only that line, then runs the next one, while this gate went on reading the quote marks of the broken line: `a=(; '"'"'` followed by a new line and `git log -p --output=cosign.pub -1` hid the second line inside a quote bash never opened. Write the list on one clean line, or put the commands in separate calls.'
+
 # shellcheck disable=SC2016 # the backticks and $(...) are named to the reader
 UNENDED_SUBST_MSG='blocked: a `$(...)` inside double quotes has no end this gate can find -- a `case` inside it closes its patterns with a `)` that is not modelled, or the `(` is never closed -- and git or an allow-listed command is named after it opens. A quote mark in there can hide that command from the rest of the reading. Run the commands separately, or move the `case` out of the double quotes.'
 
@@ -607,6 +613,8 @@ quoted_starts=()  # where in the string each body to read starts
 quoted_end=-1     # index of the character that closes the one being passed
 quoted_resync=0   # 1 until the state of the split is checked there
 quoted_extglob=0  # extglob_depth where that substitution opened
+extglob_opened_at=-1 # where the extended glob now open began
+resync_at=-1      # where the last rest-of-string reading queued by the resync starts
 quoted_heredoc='' # the here-document and redirection state where it opened
 
 # The index of the `)` that closes a `(` whose contents start at $1, in
@@ -928,7 +936,7 @@ for ((i = 0; i < ${#command_string}; i++)); do
     quoted_resync=0
     [[ "${raw_quote}" == '"' ]] && ((extglob_depth == quoted_extglob)) &&
       [[ "${#heredoc_delims[@]} ${heredoc_await} ${heredoc_end} ${redirect_pending} ${redirect_op}" == "${quoted_heredoc}" ]] ||
-      { quoted_bodies+=("echo \"${command_string:quoted_end+1}"); quoted_starts+=("$((quoted_end + 1))"); }
+      { quoted_bodies+=("echo \"${command_string:quoted_end+1}"); quoted_starts+=("$((quoted_end + 1))"); resync_at=$((quoted_end + 1)); }
   fi
   if [[ "${raw_quote}" == '"' ]] && ((i > quoted_end)) &&
     [[ "${ch}" == '`' || "${ch}${next}" == '$(' ]]; then
@@ -974,6 +982,7 @@ for ((i = 0; i < ${#command_string}; i++)); do
   elif ((!comment_text)) && [[ "${ch}" == '(' && "${raw_word}" == *[@?*+!] && "${raw_word}" != *$'\\'[@?*+!] ]]; then
     # In a comment, `@(` opens no pattern: kept open, it would run on past
     # the newline that ends the comment and hide the next line.
+    extglob_opened_at=${i}
     extglob_depth=1
     raw_glob=1
     raw_word+="${ch}"
@@ -1150,6 +1159,52 @@ for ((i = 0; i < ${#command_string}; i++)); do
   esac
 done
 end_word
+
+# An extended glob still open where the string ends. The reader keeps every
+# character after its `@(` as one word until the matching `)`, so a `@(` that
+# bash never reads as a pattern -- `${x:-@(}` closes at its `}` -- hid every
+# command after it: `echo ${x:-@(}; git log --output=x -1` wrote the file.
+# Bash itself rejects a pattern left open, so no working command needs one.
+# One opened inside a quoted substitution this reader read with the wrong
+# quotes (see `quoted_resync`) is not counted: the text after it is read again
+# on its own, as quoted text.
+((extglob_depth && extglob_opened_at >= resync_at)) && refuse "${EXTGLOB_OPEN_MSG}"
+
+# A list assignment, `NAME=( ... )`, that bash cannot parse. Bash reports the
+# syntax error, drops only that line and runs the next, while this reader went
+# on with the broken line's quote marks: `a=(; '` and a new line, then `git log
+# --output=x -1`, opened a quote that hid the second line. A list holds words,
+# so an operator in it is refused when a new line follows, whether or not the
+# list is closed. A new line inside a list is plain whitespace to bash and is
+# not an operator.
+list_start=-1 # where the `(` of the list being read stands, or -1
+list_bad=0
+list_re='^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=$'
+for ((idx = 1; idx < ${#words[@]}; idx++)); do
+  if ((list_start < 0)); then
+    if [[ "${kinds[idx]}" == sep && "${words[idx]}" == '(' && "${kinds[idx - 1]}" == word ]] &&
+      [[ "${raw_words[idx - 1]}" =~ ${list_re} ]]; then
+      list_start=${offsets[idx]}
+      list_bad=0
+    fi
+    continue
+  fi
+  case "${kinds[idx]}" in
+  sep)
+    case "${words[idx]}" in
+    ')')
+      ((list_bad)) && [[ "${command_string:list_start}" == *$'\n'* ]] && refuse "${LIST_SYNTAX_MSG}"
+      list_start=-1
+      ;;
+    '$(' | '$)' | '`') ;;
+    *) [[ "${command_string:offsets[idx]:1}" == $'\n' ]] || list_bad=1 ;;
+    esac
+    ;;
+  target) list_bad=1 ;;
+  *) ;;
+  esac
+done
+((list_bad && list_start >= 0)) && [[ "${command_string:list_start}" == *$'\n'* ]] && refuse "${LIST_SYNTAX_MSG}"
 
 # Every scan below looks for a literal `git` word to open its scope, and the
 # allow rules in .claude/settings.json match a literal `git diff`/`git log`
@@ -2566,6 +2621,16 @@ check_reach_segment() {
   local -a at=("$@")
   local n=${#at[@]} i=0 k first piece
   ((n)) || return 0
+  # Arithmetic bash runs inside a word of any command: a `${a[HOME=1]}` or a
+  # `$[HOME=1]` expansion evaluates its expression where it stands, and the
+  # value of a variable is evaluated as an expression where arithmetic reads
+  # it, so `x=HOME=1` followed by `(( x ))`, `$((x))` or `$[x]` assigns HOME.
+  # No check on the names in that arithmetic can see through the variable, so
+  # the assignment of such a value is refused instead.
+  for ((k = 0; k < n; k++)); do
+    expansion_reaches "${words[at[k]]}" && note_reach "${at[k]}"
+    value_assigns_reach "${words[at[k]]}" && note_reach "${at[k]}"
+  done
   while ((i < n)); do
     case "${words[at[i]]}" in
     '{' | '!' | if | then | else | elif | do | while | until | time) ((i++)) ;;
@@ -2611,6 +2676,28 @@ check_reach_segment() {
       else
         k=${n} # the format: printf reads no option after it
       fi
+    done
+    ;;
+  unset | test | '[')
+    # `unset 'a[HOME=1]'` and `test -v 'a[HOME=1]'` read the subscript of the
+    # element they name as arithmetic, though nothing is assigned to it.
+    for ((k = i + 1; k < n; k++)); do
+      subscript_reaches "${words[at[k]]}" && note_reach "${at[k]}"
+    done
+    ;;
+  '[[')
+    # `[[ -v a[HOME=1] ]]` does the same, and the operands of -eq, -ne, -lt,
+    # -le, -gt and -ge are evaluated as arithmetic: `[[ HOME=1 -eq 0 ]]`
+    # sets HOME. Both operands are read, whichever side the name is on.
+    for ((k = i + 1; k < n; k++)); do
+      subscript_reaches "${words[at[k]]}" && note_reach "${at[k]}"
+      case "${words[at[k]]}" in
+      -eq | -ne | -lt | -le | -gt | -ge)
+        expr_names_reach_env "${words[at[k - 1]]}" && note_reach "${at[k - 1]}"
+        ((k + 1 < n)) && expr_names_reach_env "${words[at[k + 1]]}" && note_reach "${at[k + 1]}"
+        ;;
+      *) ;;
+      esac
     done
     ;;
   declare | typeset | local)
@@ -2665,6 +2752,40 @@ expr_names_reach_env() {
 # those variables in its subscript, which bash reads as arithmetic.
 subscript_reaches() {
   subscript_of "$1" && expr_names_reach_env "${subscript}"
+}
+
+# Whether a word holds an expansion that evaluates arithmetic where it stands
+# and names one of those variables in it: an element read, `${a[HOME=1]}`
+# (also `${#a[...]}` and `${!a[...]}`), whose subscript is an expression, or
+# the old-style `$[HOME=1]`. Every `${` in the word is read, and the text of
+# an old-style expansion is taken to the end of the word, which can only
+# refuse more.
+expansion_reaches() {
+  # shellcheck disable=SC2016 # the literal `${` and `$[` are what the word holds
+  local rest="$1" candidate open='${' old_style='$['
+  while [[ "${rest}" == *"${open}"* ]]; do
+    rest="${rest#*"${open}"}"
+    candidate="${rest#[\!#]}"
+    subscript_of "${candidate}" && expr_names_reach_env "${subscript}" && return 0
+  done
+  rest="$1"
+  [[ "${rest}" == *"${old_style}"* ]] && expr_names_reach_env "${rest#*"${old_style}"}"
+}
+
+# Whether a word is an assignment (`NAME=value`, `NAME+=value`, an element)
+# whose value, read as arithmetic, assigns one of those variables:
+# `x=HOME=1`, `x='PATH+=1'`, `x='y[HOME++]'`. Bash evaluates the value of a
+# variable named in `(( x ))`, `$((x))`, `$[x]`, `[[ x -eq 0 ]]` or `let x` as
+# an expression of its own, so the assignment is what sets HOME later. A value
+# that only reads the name (`x=$HOME`, `x='HOME == 1'`) assigns nothing.
+value_assigns_reach() {
+  local value name='(HOME|XDG_CONFIG_HOME|PATH)'
+  local before='(^|[^A-Za-z0-9_])' op='[[:space:]]*([-+*/%&|^]|<<|>>)?=([^=]|$)'
+  [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=(.*)$ ]] || return 1
+  value="${BASH_REMATCH[2]}"
+  [[ "${value}" =~ ${before}${name}${op} ]] && return 0
+  [[ "${value}" =~ ${before}${name}[[:space:]]*(\+\+|--) ]] && return 0
+  [[ "${value}" =~ (\+\+|--)[[:space:]]*${name}([^A-Za-z0-9_]|$) ]]
 }
 
 # An arithmetic command, `(( PATH = 1 ))`, or an arithmetic expansion after a
