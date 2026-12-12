@@ -95,8 +95,8 @@ jq '.transports.docker["ghcr.io/danathar/zfs-aurora-complex"] = [
     "keyPath": "/etc/pki/containers/zfs-aurora-complex.pub",
     "signedIdentity": { "type": "matchRepository" }
   }
-]' "$src" | sudo tee /etc/containers/policy.json.new >/dev/null
-sudo mv /etc/containers/policy.json.new /etc/containers/policy.json
+]' "$src" > /tmp/policy.json &&
+  sudo install -m 0644 /tmp/policy.json /etc/containers/policy.json
 ```
 
 Now switch:

@@ -19,9 +19,9 @@ This repository uses a self-managed cosign keypair:
 6. Those three in-image files govern upgrades, not the first switch. A stock
    Aurora DX host has none of them, and its policy (in
    `/usr/share/containers/policy.json`, default `reject`) has no rule for this
-   repository, so the operator installs the same key, policy entry, and `registries.d` file on the
-   host before switching. The policy entry is added to a copy of the policy
-   already in force, not a new file. See
+   repository, so the operator installs the same key, policy entry, and
+   `registries.d` file on the host before switching. The policy entry is added
+   to a copy of the policy already in force, not a new file. See
    [`docs/install-and-verify.md`](./install-and-verify.md), step 1.
 
 Set up host-side trust first (`docs/install-and-verify.md`, step 1), then use

@@ -282,8 +282,9 @@ class HostTrustStepTests(unittest.TestCase):
                 self.assertIn(".transports.docker[", steps.policy)
                 self.assertIn("src=/etc/containers/policy.json", steps.policy)
                 self.assertIn("src=/usr/share/containers/policy.json", steps.policy)
-                self.assertIn("| sudo tee /etc/containers/policy.json.new", steps.policy)
-                self.assertIn("sudo mv /etc/containers/policy.json.new /etc/containers/policy.json", steps.policy)
+                self.assertIn('"$src" > /tmp/policy.json &&', steps.policy)
+                self.assertIn("sudo install -m 0644 /tmp/policy.json /etc/containers/policy.json", steps.policy)
+                self.assertNotIn("policy.json.new", steps.policy)
                 self.assertIn("instead of writing a new file", prose)
 
 
