@@ -117,9 +117,11 @@ same names, and keep them in step by hand, except where a row says `only here`.
 
 ## Safety-critical tests
 
-The test modules `.github/labeler.yml` lists under `area/safety-critical`, which
-the Hive holds for the owner to merge. They are what keeps a workflow away from
-the signing key and the token narrow, and both copies stay green when one is
+The test modules `.github/labeler.yml` lists under `area/safety-critical`. They
+get Tier 3 review, but the Hive no longer holds them for the owner to merge: the
+owner took `tests/test_security_ai_doc.py` off the owner-merge list on
+2026-12-11. They are what keeps a workflow away from the signing key and the
+token narrow, and both copies stay green when one is
 behind, because each only tests its own repository. The list is read from the
 labeler, so a test module newly marked safety-critical needs a row here with no
 other edit. `same` rows are compared byte for byte, as in the other tables.
