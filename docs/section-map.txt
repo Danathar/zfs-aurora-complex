@@ -417,6 +417,8 @@
   joined: tests/test_install_and_verify_doc.py
 ### Step 2: Switch
   joined: tests/test_install_and_verify_doc.py
+## One-Time Repair For A Machine On A Broken `:latest`
+  joined: tests/test_install_and_verify_doc.py
 ## Quick Validation After Boot
   prose: unchecked: gives commands to check a booted image
 ## Signature Verification

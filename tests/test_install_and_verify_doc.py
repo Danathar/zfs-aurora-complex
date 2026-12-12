@@ -334,5 +334,61 @@ class ReadmeCopyTests(unittest.TestCase):
         self.assertIn("[`docs/install-and-verify.md`](./docs/install-and-verify.md)", "\n".join(_readme_lines()))
 
 
+REPAIR_HEADING = "One-Time Repair For A Machine On A Broken `:latest`"
+REPAIR_JQ = re.compile(
+    r"""jq '\.transports\.docker\["([^"]+)"\] = (\[.*\])' /usr/share/containers/policy\.json > "\$tmp\"""",
+    re.DOTALL,
+)
+
+
+class BrokenImageRepairTests(unittest.TestCase):
+    """
+    The one-time repair for a machine on an image whose policy accepts any image.
+
+    It is the only way such a machine gets updates again, and it runs as root. It has
+    to write the rule the fixed image writes, start from the base image's own policy
+    rather than the broken `/etc` file, and stop before writing if that policy is not
+    the strict one.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.helper = _load_policy_helper()
+        lines = _sections(INSTALL_DOC.read_text(encoding="utf-8"))[REPAIR_HEADING]
+        cls.prose = " ".join("\n".join(lines).split())
+        blocks = [body for language, body in _fenced_blocks(lines) if language == "bash"]
+        if len(blocks) != 1:
+            raise AssertionError(f"expected one bash block in the repair section, got {len(blocks)}")
+        cls.block = blocks[0]
+
+    def test_the_repair_writes_the_rule_the_image_writes(self) -> None:
+        match = REPAIR_JQ.search(self.block)
+        self.assertIsNotNone(match, "the repair has no jq edit of /usr/share/containers/policy.json")
+        key_path = self.helper.key_path_from_env(signing_key_filename=SIGNING_KEY_FILENAME)
+        written = self.helper.update_policy(policy_data={}, image_repo=IMAGE_REPO, key_path=key_path)
+        self.assertEqual({match.group(1): json.loads(match.group(2))}, written["transports"]["docker"])
+
+    def test_the_repair_starts_from_the_base_policy_not_the_broken_one(self) -> None:
+        """On an affected machine `/etc` holds the broken file; extending it would keep the bad default."""
+
+        self.assertNotIn("src=/etc/containers/policy.json", self.block)
+        self.assertNotIn("' /etc/containers/policy.json", self.block)
+        self.assertIn(str(self.helper.DEFAULT_VENDOR_POLICY_FILE), self.block)
+
+    def test_the_repair_stops_unless_the_base_policy_rejects_by_default(self) -> None:
+        lines = self.block.splitlines()
+        guard = """jq -e '.default == [{"type":"reject"}]' /usr/share/containers/policy.json >/dev/null || exit 1"""
+        self.assertEqual(lines[0], guard)
+
+    def test_the_repair_installs_the_file_then_updates(self) -> None:
+        self.assertIn('sudo install -m 0644 "$tmp" /etc/containers/policy.json', self.block)
+        self.assertIn('rm -f "$tmp"', self.block)
+        self.assertEqual(self.block.splitlines()[-1], "sudo bootc upgrade")
+
+    def test_the_repair_names_the_refusal_an_affected_machine_prints(self) -> None:
+        self.assertIn("specifies a default of `insecureAcceptAnything`; refusing usage", self.prose)
+        self.assertIn("jq .default /etc/containers/policy.json", self.prose)
+
+
 if __name__ == "__main__":
     unittest.main()
