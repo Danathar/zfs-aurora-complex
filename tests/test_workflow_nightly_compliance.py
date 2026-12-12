@@ -51,7 +51,7 @@ import unittest
 from pathlib import Path
 
 from tests.bash_launcher import BASH, run_bash
-from tests.test_sibling_delta_doc import SISTER_ENV
+from tests.test_sibling_delta_doc import ISSUE_STATES_ENV, SISTER_ENV
 
 try:
     import yaml
@@ -474,7 +474,7 @@ class SisterComparisonStepTests(unittest.TestCase):
     def test_the_step_writes_the_issue_states_the_port_pending_check_reads(self) -> None:
         env = self.compare.get("env", {})
         self.assertEqual(
-            env.get("SIBLING_DELTA_ISSUE_STATES"),
+            env.get(ISSUE_STATES_ENV),
             "${{ runner.temp }}/issue-states.json",
             "without this variable the open-issue check on `port pending` rows is skipped and "
             "a skipped test passes",
@@ -482,7 +482,7 @@ class SisterComparisonStepTests(unittest.TestCase):
         lines = _run_body(SISTER_STEP).strip().splitlines()
         self.assertEqual(
             lines[0].strip(),
-            'gh issue list --state all --limit 5000 --json number,state > "${SIBLING_DELTA_ISSUE_STATES}"',
+            f'gh issue list --state all --limit 5000 --json number,state > "${{{ISSUE_STATES_ENV}}}"',
             "the issue list must be written before the test that reads it",
         )
         self.assertEqual(env.get("GH_TOKEN"), "${{ github.token }}")
