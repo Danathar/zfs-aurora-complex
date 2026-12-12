@@ -3049,7 +3049,7 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "environment",
-        "echo $[ `\\`]` PATH=1 ]; git log -1",
+        "echo $[ `echo \\`]` PATH=1 ]; git log -1",
         "refused",
         "an escaped backtick inside backticks in the $[ ] does not end the backticks",
         "assigns HOME, XDG_CONFIG_HOME or PATH",
