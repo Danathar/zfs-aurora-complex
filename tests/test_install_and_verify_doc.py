@@ -126,6 +126,18 @@ PAGES = {
 }
 
 
+POLICY_JQ = re.compile(r"""jq '\.transports\.docker\["([^"]+)"\] = (\[.*\])' "\$src\"""", re.DOTALL)
+
+
+def _policy_rule(policy: str) -> dict[str, object]:
+    """Return `{repository: rule list}` from the page's `jq` edit of the policy in force."""
+
+    match = POLICY_JQ.search(policy)
+    if match is None:
+        raise AssertionError("the policy block has no `jq '.transports.docker[...] = [...]' \"$src\"` edit")
+    return {match.group(1): json.loads(match.group(2))}
+
+
 class _Steps:
     """The three blocks one page prints: the host shell setup, the policy entry, the switch."""
 
@@ -134,7 +146,7 @@ class _Steps:
         blocks = _fenced_blocks(lines)
         self.order = [body for _, body in blocks]
         host = [body for language, body in blocks if language == "bash" and "registries.d" in body]
-        policy = [body for language, body in blocks if language == "json"]
+        policy = [body for language, body in blocks if language == "bash" and "policy.json" in body and "jq" in body]
         switch = [body for language, body in blocks if language == "bash" and "bootc switch" in body]
         if len(host) != 1 or len(policy) != 1 or len(switch) != 1:
             raise AssertionError(
@@ -142,6 +154,7 @@ class _Steps:
                 f"{len(host)}, {len(policy)}, {len(switch)}"
             )
         self.host, self.policy, self.switch = host[0], policy[0], switch[0]
+        self.rule = _policy_rule(self.policy)
         self.host_commands = _commands(self.host)
         self.switch_commands = _commands(self.switch)
 
@@ -182,7 +195,7 @@ class HostTrustStepTests(unittest.TestCase):
             with self.subTest(page=page):
                 words, _ = steps.host_command("install")
                 self.assertEqual(words, ["sudo", "install", "-Dm0644", "cosign.pub", self.key_path])
-                rule = json.loads("{" + steps.policy + "}")[IMAGE_REPO]
+                rule = steps.rule[IMAGE_REPO]
                 self.assertEqual(rule[0]["keyPath"], words[-1])
 
     def test_the_host_key_gets_the_mode_the_image_gives_its_own_copy(self) -> None:
@@ -242,14 +255,15 @@ class HostTrustStepTests(unittest.TestCase):
         )["transports"]["docker"]
         for page, steps in self.steps.items():
             with self.subTest(page=page):
-                self.assertEqual(json.loads("{" + steps.policy + "}"), written)
+                self.assertEqual(steps.rule, written)
 
     def test_the_entry_goes_in_the_map_and_file_the_helper_edits(self) -> None:
         """
-        The prose places the entry under `transports.docker` in `/etc/containers/policy.json`.
+        The page edits `transports.docker` of the policy already in force and writes the result
+        to `/etc/containers/policy.json`.
 
         The helper is run on a policy that already has another repository's rule, because the
-        page tells the operator to edit the file rather than replace it, and the image's own
+        page starts from the host's existing policy rather than a new file, and the image's own
         build does the same.
         """
 
@@ -265,8 +279,12 @@ class HostTrustStepTests(unittest.TestCase):
         for page, steps in self.steps.items():
             with self.subTest(page=page):
                 prose = " ".join(steps.prose.split())
-                self.assertIn("to the `transports.docker` map in `/etc/containers/policy.json`", prose)
-                self.assertIn("Edit the existing file rather than replacing it", prose)
+                self.assertIn(".transports.docker[", steps.policy)
+                self.assertIn("src=/etc/containers/policy.json", steps.policy)
+                self.assertIn("src=/usr/share/containers/policy.json", steps.policy)
+                self.assertIn("| sudo tee /etc/containers/policy.json.new", steps.policy)
+                self.assertIn("sudo mv /etc/containers/policy.json.new /etc/containers/policy.json", steps.policy)
+                self.assertIn("instead of writing a new file", prose)
 
 
 class FirstSwitchTests(unittest.TestCase):

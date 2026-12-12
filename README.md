@@ -79,18 +79,24 @@ docker:
 YAML
 ```
 
-Then add this entry to the `transports.docker` map in
-`/etc/containers/policy.json`. Edit the existing file rather than replacing it,
-and create the `transports` or `docker` level if the stock file lacks it:
+Then add this repository's rule to the host policy. Current Aurora ships its
+own policy at `/usr/share/containers/policy.json` and has no
+`/etc/containers/policy.json`, and a file in `/etc` takes precedence over the
+`/usr/share` one. So start from the policy already in force (the `/etc` file if
+you have one, otherwise the `/usr/share` one) instead of writing a new file,
+which would shadow the base image's own signature rules:
 
-```json
-"ghcr.io/danathar/zfs-aurora-complex": [
+```bash
+src=/etc/containers/policy.json
+[ -e "$src" ] || src=/usr/share/containers/policy.json
+jq '.transports.docker["ghcr.io/danathar/zfs-aurora-complex"] = [
   {
     "type": "sigstoreSigned",
     "keyPath": "/etc/pki/containers/zfs-aurora-complex.pub",
     "signedIdentity": { "type": "matchRepository" }
   }
-]
+]' "$src" | sudo tee /etc/containers/policy.json.new >/dev/null
+sudo mv /etc/containers/policy.json.new /etc/containers/policy.json
 ```
 
 Now switch:
@@ -104,10 +110,12 @@ sudo systemctl reboot
 it makes bootc evaluate the pull against the container signature policy, and it
 records the deployment as policy-verified instead of as an unverified registry
 image. That policy is the host's until the image is booted, which is why the
-setup above comes first: without it, the stock policy's
-`insecureAcceptAnything` default accepts this repository's image unchecked, and
-enforcement would begin only on the next upgrade -- against whatever the first
-switch happened to install. Afterwards, `sudo bootc upgrade` is the normal path
+setup above comes first: without it, the host policy has no rule for this
+repository, so its default decides. On current Aurora that default is `reject`
+and the enforced switch is refused; a base whose default is
+`insecureAcceptAnything` would accept the image unchecked, and enforcement would
+begin only on the next upgrade -- against whatever the first switch happened to
+install. Afterwards, `sudo bootc upgrade` is the normal path
 and uses the identical rule from inside the image.
 
 Full steps, post-boot validation commands, and manual signature verification:
