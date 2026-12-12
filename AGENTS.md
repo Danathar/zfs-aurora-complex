@@ -296,5 +296,6 @@ Always ask the owner first for:
 - upstream syncs or updates that are a major release or marked breaking
   (`!`), except a major update another repository already runs (see
   "Routine updates");
-- publishing a release outside the schedule (see "Version bump for a
-  scheduled release" above), and anything about licensing.
+- publishing a release outside the schedule, or a major or breaking release
+  on it (see "Version bump for a scheduled release" above), and anything
+  about licensing.
