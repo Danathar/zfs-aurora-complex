@@ -380,8 +380,8 @@ Every file in `.github/workflows/` has an entry here.
 
   Then take the highest risk tier of the files it touches
   ([`risk-tiers.md`](./risk-tiers.md)). An agent may not merge a change to
-  a file that holds or reaches the image-signing key (the signing files,
-  `build.yml`, `tests/test_security_ai_doc.py`); the Hive labels those
+  a file that holds or reaches the image-signing key (the signing files and
+  `build.yml`); the Hive labels those
   `needs-owner-merge` and leaves them for a person.
 - **Then:** review it with [`review-rubric.md`](./review-rubric.md): a weakened
   fail-closed check first, then the safety-critical statement, then rollback.

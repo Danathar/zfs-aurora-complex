@@ -302,7 +302,9 @@ for a person, held by the Hive's `human_merge_paths` gate. On 2026-11-29 the
 owner cut that list to the files that hold or reach the image-signing key
 (image signing, `build.yml` and the test that keeps the key out of the other
 workflows); the other workflows, the promotion code, the rulesets and
-`CODEOWNERS` came off it. To list the Tier 3
+`CODEOWNERS` came off it. The owner took `tests/test_security_ai_doc.py` off the
+owner-merge list on 2026-12-11: it merges on the hive's review like other Tier 3
+changes. To list the Tier 3
 pull requests the Hive app has merged:
 
 ```bash
