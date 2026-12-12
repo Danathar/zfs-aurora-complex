@@ -59,19 +59,21 @@ which would shadow the base image's own signature rules:
 ```bash
 src=/etc/containers/policy.json
 [ -e "$src" ] || src=/usr/share/containers/policy.json
+tmp=$(mktemp) || exit 1
 jq '.transports.docker["ghcr.io/danathar/zfs-aurora-complex"] = [
   {
     "type": "sigstoreSigned",
     "keyPath": "/etc/pki/containers/zfs-aurora-complex.pub",
     "signedIdentity": { "type": "matchRepository" }
   }
-]' "$src" > /tmp/policy.json &&
-  sudo install -m 0644 /tmp/policy.json /etc/containers/policy.json
+]' "$src" > "$tmp" &&
+  sudo install -m 0644 "$tmp" /etc/containers/policy.json
+rm -f "$tmp"
 ```
 
-These are the same three artifacts the image itself writes at build time, so
-this step bootstraps the steady state rather than introducing a second
-mechanism. For a fork, use your own repository path, your own `cosign.pub`, and
+These are the same three artifacts the image itself writes at build time (the
+signature rule for this repository is identical), so this step bootstraps the
+steady state rather than introducing a second mechanism. For a fork, use your own repository path, your own `cosign.pub`, and
 a key filename matching that fork's `SIGNING_KEY_FILENAME`.
 
 ### Step 2: Switch

@@ -89,14 +89,16 @@ which would shadow the base image's own signature rules:
 ```bash
 src=/etc/containers/policy.json
 [ -e "$src" ] || src=/usr/share/containers/policy.json
+tmp=$(mktemp) || exit 1
 jq '.transports.docker["ghcr.io/danathar/zfs-aurora-complex"] = [
   {
     "type": "sigstoreSigned",
     "keyPath": "/etc/pki/containers/zfs-aurora-complex.pub",
     "signedIdentity": { "type": "matchRepository" }
   }
-]' "$src" > /tmp/policy.json &&
-  sudo install -m 0644 /tmp/policy.json /etc/containers/policy.json
+]' "$src" > "$tmp" &&
+  sudo install -m 0644 "$tmp" /etc/containers/policy.json
+rm -f "$tmp"
 ```
 
 Now switch:
