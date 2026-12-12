@@ -17,9 +17,11 @@ This repository uses a self-managed cosign keypair:
    `/etc/containers/registries.d/` file so future `bootc upgrade` operations
    require a matching signature for `ghcr.io/danathar/zfs-aurora-complex`.
 6. Those three in-image files govern upgrades, not the first switch. A stock
-   Aurora DX host has none of them, and its default policy is
-   `insecureAcceptAnything`, so the operator installs the same key, policy
-   entry, and `registries.d` file on the host before switching. See
+   Aurora DX host has none of them, and its policy (in
+   `/usr/share/containers/policy.json`, default `reject`) has no rule for this
+   repository, so the operator installs the same key, policy entry, and
+   `registries.d` file on the host before switching. The policy entry is added
+   to a copy of the policy already in force, not a new file. See
    [`docs/install-and-verify.md`](./install-and-verify.md), step 1.
 
 Set up host-side trust first (`docs/install-and-verify.md`, step 1), then use

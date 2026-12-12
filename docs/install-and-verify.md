@@ -49,23 +49,31 @@ them, and without that entry the policy engine does not look for the signature
 at all. The April 2026 incident note in
 [`docs/signing-and-bootc.md`](./signing-and-bootc.md) is the long version.
 
-Then add this to the `transports.docker` map in `/etc/containers/policy.json`.
-Edit the existing file rather than replacing it, and create the `transports` or
-`docker` level if the stock file lacks it:
+Then add this repository's rule to the host policy. Current Aurora ships its
+own policy at `/usr/share/containers/policy.json` and has no
+`/etc/containers/policy.json`, and a file in `/etc` takes precedence over the
+`/usr/share` one. So start from the policy already in force (the `/etc` file if
+you have one, otherwise the `/usr/share` one) instead of writing a new file,
+which would shadow the base image's own signature rules:
 
-```json
-"ghcr.io/danathar/zfs-aurora-complex": [
+```bash
+src=/etc/containers/policy.json
+[ -e "$src" ] || src=/usr/share/containers/policy.json
+tmp=$(mktemp) || exit 1
+jq '.transports.docker["ghcr.io/danathar/zfs-aurora-complex"] = [
   {
     "type": "sigstoreSigned",
     "keyPath": "/etc/pki/containers/zfs-aurora-complex.pub",
     "signedIdentity": { "type": "matchRepository" }
   }
-]
+]' "$src" > "$tmp" &&
+  sudo install -m 0644 "$tmp" /etc/containers/policy.json
+rm -f "$tmp"
 ```
 
-These are the same three artifacts the image itself writes at build time, so
-this step bootstraps the steady state rather than introducing a second
-mechanism. For a fork, use your own repository path, your own `cosign.pub`, and
+These are the same three artifacts the image itself writes at build time (the
+signature rule for this repository is identical), so this step bootstraps the
+steady state rather than introducing a second mechanism. For a fork, use your own repository path, your own `cosign.pub`, and
 a key filename matching that fork's `SIGNING_KEY_FILENAME`.
 
 ### Step 2: Switch
@@ -78,15 +86,17 @@ sudo systemctl reboot
 That `--enforce-container-sigpolicy` flag is intentional, and it does two
 things. It makes bootc evaluate this pull against the container signature
 policy, which on the first switch is the host's `/etc/containers/policy.json` --
-the file step 1 just taught about this repository. And it records the origin as
+the file step 1 just wrote. And it records the origin as
 policy-verified rather than as an unverified registry image, so every later
 `bootc upgrade` enforces the same rule, then reading it from inside the booted
 image.
 
-Skipping step 1 does not make the switch fail. Stock Aurora DX's policy
-defaults to `insecureAcceptAnything`, so the pull that installs the entire
-operating system is accepted with no signature check, and enforcement starts
-only afterwards -- against whatever that unverified pull installed. The manual
+Skipping step 1 leaves the host policy with no rule for this repository, so
+that policy's default decides. On current Aurora the default is `reject`, so the
+enforced switch is refused. A base whose default is `insecureAcceptAnything`
+would instead accept the pull that installs the entire operating system with no
+signature check, and enforcement would start only afterwards -- against whatever
+that unverified pull installed. The manual
 `cosign verify` under [Signature Verification](#signature-verification) below
 checks the published image, but it is a separate command an operator has to
 choose to run, not part of the switch.
