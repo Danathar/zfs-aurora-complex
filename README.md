@@ -13,59 +13,54 @@
 
 ## Why This Repo Exists
 
-Fedora-family images move kernels quickly, and ZFS is an out-of-tree kernel module — so a new
-Fedora kernel can land before a matching OpenZFS release exists. Build that carelessly and you
-publish an Aurora DX image whose kernel and ZFS modules do not match.
+This builds a bootable Linux image that has ZFS built in, on top of Aurora DX. ZFS is a file system for large storage pools. Aurora DX is a developer-focused Fedora desktop image. Each build is signed, so your machine can check it before it installs an update.
 
-This repository builds a signed Aurora DX image with ZFS userspace and kernel modules installed
-from a self-hosted akmods cache image (a container image holding prebuilt ZFS kernel-module
-packages), Distrobox and Homebrew inherited from upstream Aurora DX, and a single-repository
-signing policy for signed `bootc upgrade`. It deliberately stays close to standard tooling: one
-`Containerfile`, direct `buildah`/Open Container Initiative (OCI) build arguments, one image
-repository (`ghcr.io/danathar/zfs-aurora-complex`), and one shared akmods cache repository
-(`ghcr.io/danathar/zfs-aurora-complex-akmods`).
+The problem: ZFS is not part of the Linux kernel. It is a separate kernel module, and it has to be built for each kernel. Fedora ships new kernels fast. A new kernel can arrive before a matching OpenZFS release exists. If the build ignored that, it would publish an image whose kernel and ZFS module do not match.
 
-OpenZFS is not hand-pinned to a patch version. Each build resolves the newest stable release in
-a configured minor line (`ZFS_MINOR_VERSION`, `2.4` by default — see
-[`ci/defaults.json`](./ci/defaults.json)) from
-[OpenZFS's own GitHub releases](https://github.com/openzfs/zfs/releases) at build time, and that
-is the version it attempts to build and install. It never picks an older line than the published
-`:latest` runs. When that line cannot build for the newest upstream kernel and a newer line can,
-the build moves to the newer line on its own, from its x.y.1 release on, never back, and opens
-an informational issue; otherwise it waits for OpenZFS
-([`docs/safety-model.md`](./docs/safety-model.md#how-the-zfs-line-is-chosen)).
+What you get:
+
+- Aurora DX with the ZFS tools and kernel modules installed.
+- Distrobox and Homebrew, inherited from upstream Aurora DX.
+- A signing policy for `bootc upgrade`, so updates are checked against this repository's key. `bootc` is the tool that installs and updates image-based systems like this one.
+
+The ZFS modules come from an akmods cache, a container image that holds prebuilt ZFS kernel-module packages. The build is kept simple: one `Containerfile`, plain `buildah` build arguments, and two image repositories:
+
+- Image: `ghcr.io/danathar/zfs-aurora-complex`
+- Akmods cache: `ghcr.io/danathar/zfs-aurora-complex-akmods`
+
+**How the OpenZFS version is chosen.** Nobody pins it by hand. Each build looks up the newest stable release in one configured line, `2.4` by default (`ZFS_MINOR_VERSION` in [`ci/defaults.json`](./ci/defaults.json)), from [OpenZFS's GitHub releases](https://github.com/openzfs/zfs/releases). The build never goes to an older line than the one `:latest` runs now. If that line cannot build for the newest kernel and a newer line can, the build moves up on its own. It does this only from the newer line's x.y.1 release, never goes back, and opens an informational issue. Otherwise it waits for OpenZFS. Details: [`docs/safety-model.md`](./docs/safety-model.md#how-the-zfs-line-is-chosen).
 
 > [!IMPORTANT]
 > **Changing this repository is a production change, not a demonstration.** A bad build can
-> break a booted machine and put pooled data at risk, so the build, promotion, and signing paths
-> are held to a production standard — understand the blast radius before changing them. AI agents
-> working here must read [`CLAUDE.md`](./CLAUDE.md) first.
+> break a booted machine and put pooled data at risk. Know what a change can break before you
+> make it. AI agents working here must read [`CLAUDE.md`](./CLAUDE.md) first.
 
 > [!NOTE]
-> Developed with significant AI assistance. For a simpler, more direct approach to the same
-> problem, see [`aurora-zfs-simple`](https://github.com/Danathar/aurora-zfs-simple) — the minimal
-> expression of the same idea. This repo is the one the author daily-drives, and carries the
-> fuller pipeline: candidate-first promotion, input pinning, digest resolution, shared akmods
+> This project was built with a lot of AI help. If you want something simpler, see
+> [`aurora-zfs-simple`](https://github.com/Danathar/aurora-zfs-simple), which does the same
+> job with far less machinery. This repository is the one the author uses every day. It adds
+> a fuller pipeline: candidate-first promotion, input pinning, digest resolution, shared akmods
 > caching, image signing, and unit tests throughout.
 
 ## Install
 
 > [!WARNING]
-> This is a single-maintainer image stream. It is production for its author --
-> daily-driven on real hardware with real ZFS pools -- but the bar it has cleared
-> is "safe enough for one person's own machines", not a vendor support
-> commitment. **CI does not boot the image or import a pool before `:latest`
-> moves**; promotion proves the image composed, is correctly signed, and passed
-> `bootc container lint`, nothing more. A boot test boots `:latest` in a VM after
-> every build and checks that ZFS loads; it reports, it does not gate. The
-> recovery model is image rollback, not pre-publication runtime testing -- see
-> [`docs/safety-model.md`](./docs/safety-model.md). Switching a machine you
-> depend on onto this image means trusting that bar, not a guarantee.
+> One person maintains this image, and it runs on their own machines with real ZFS pools. That
+> is the bar it has cleared: "safe enough for one person's own machines". It is not a vendor
+> support commitment.
+>
+> **CI does not boot the image or import a pool before `:latest` moves.** Before that, it
+> checks only that the image was assembled, is correctly signed, and passed
+> `bootc container lint`. After each build, a test boots `:latest` in a VM and checks that
+> ZFS loads. That test reports a problem but does not stop the release.
+>
+> If an update is bad, the fix is to roll back to the previous image. Details:
+> [`docs/safety-model.md`](./docs/safety-model.md). Do not switch a machine you depend on
+> unless you accept this.
 
-First, teach the host to trust this repository's signing key. This is a one-time
-setup per host, and it has to happen **before** the switch: the image ships its
-own copy of all three files below, but a copy that arrives inside the image
-cannot verify the image that carried it.
+Step 1: teach your machine to trust this repository's signing key. Do this once, and do it
+**before** the switch. The image carries its own copy of the three files below, but a copy
+inside the image cannot vouch for the image that carries it.
 
 ```bash
 # From a clone of this repository, so `cosign.pub` is the committed one.
@@ -101,26 +96,22 @@ jq '.transports.docker["ghcr.io/danathar/zfs-aurora-complex"] = [
 rm -f "$tmp"
 ```
 
-Now switch:
+Step 2: switch to the image, then reboot.
 
 ```bash
 sudo bootc switch --enforce-container-sigpolicy ghcr.io/danathar/zfs-aurora-complex:latest
 sudo systemctl reboot
 ```
 
-`--enforce-container-sigpolicy` is required on the first switch, not optional --
-it makes bootc evaluate the pull against the container signature policy, and it
-records the deployment as policy-verified instead of as an unverified registry
-image. That policy is the host's until the image is booted, which is why the
-setup above comes first: without it, the host policy has no rule for this
-repository, so its default decides. On current Aurora that default is `reject`
-and the enforced switch is refused; a base whose default is
-`insecureAcceptAnything` would accept the image unchecked, and enforcement would
-begin only on the next upgrade -- against whatever the first switch happened to
-install. Afterwards, `sudo bootc upgrade` is the normal path
-and uses the identical rule from inside the image.
+Keep `--enforce-container-sigpolicy` on this first switch. It makes bootc check the download
+against the signature policy on your machine, and it records the install as verified. Step 1
+comes first because without it that policy has no rule for this repository, so its default
+decides. On current Aurora the default is `reject`, and the switch is refused. A base image whose
+default accepts anything would let the switch succeed with the image unchecked, and checking
+would start only at the next upgrade. After this, `sudo bootc upgrade` is the normal way to
+update, and it uses the same rule from inside the image.
 
-Full steps, post-boot validation commands, and manual signature verification:
+Full steps, checks to run after boot, and manual signature verification:
 [`docs/install-and-verify.md`](./docs/install-and-verify.md).
 
 ## Documentation
