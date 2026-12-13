@@ -4117,6 +4117,12 @@ if text_names_a_checked_command "${command_string//$'\\\n'/}"; then
       [[ "${kinds[eval_end]}" == word ]] && eval_text+="${eval_text:+ }${words[eval_end]}"
       [[ "${raw_words[eval_end]}" == *\$\'* ]] && eval_ansi=1
     done
+    # An operand written `$'...'` keeps its escapes undecoded in `words`
+    # (`$'\n'` reads as `$n`), so a separator it spells (`$'\n'`, `$'\x3b'`,
+    # `$'\073'`) is not seen here, and what follows it (`HOME=/tmp`,
+    # `cd /tmp`) runs in this shell unread, whether the text starts with a
+    # literal word (`eval echo $'\n' HOME=/tmp`) or a runtime-built one.
+    ((eval_ansi)) && refuse "blocked: an eval has an operand written as \$'...', whose escapes can spell a separator this gate does not decode, so what follows that separator in this shell (\`HOME=/tmp\`, \`cd /tmp\`) cannot be read. Run the commands without eval, or spell the text without \$'...'."
     # Text whose first word is built while it runs (`eval "$(ssh-agent -s)"`,
     # `eval "$cmd"`) has no command here to read; that is the variable case
     # stated at the top of this file. Only that word is skipped: when a
@@ -4124,10 +4130,6 @@ if text_names_a_checked_command "${command_string//$'\\\n'/}"; then
     # (`eval '$PWD >/dev/null; HOME=/tmp'`), so the text after the separator
     # is read.
     if [[ "${eval_text}" == [\$\`]* ]]; then
-      # A `$'...'` operand keeps its escapes undecoded in `words`, so a
-      # separator it spells (`$'\n'`, `$'\x3b'`, `$'\073'`) is not seen here
-      # and what follows it would be skipped with the lead word. Refuse.
-      ((eval_ansi)) && refuse "blocked: an eval whose text starts with a word built while it runs has an operand written as \$'...', whose escapes can spell a separator this gate does not decode, so what follows that separator in this shell (\`HOME=/tmp\`, \`cd /tmp\`) cannot be read. Run the commands without eval, or spell the text without \$'...'."
       eval_lead="${eval_text%%[;&|$'\n']*}"
       [[ "${eval_lead}" == "${eval_text}" ]] && continue
       eval_text="${eval_text:${#eval_lead}}"
