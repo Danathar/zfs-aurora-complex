@@ -2810,13 +2810,6 @@ check_reach_segment() {
       fi
     done
     ;;
-  declare | typeset | local)
-    # A quoted element (`declare 'a[HOME=1]=5'`) has no assignment's shape to
-    # the export family rule, and bash still evaluates its subscript.
-    for ((k = i + 1; k < n; k++)); do
-      subscript_reaches "${words[at[k]]}" && note_reach "${at[k]}"
-    done
-    ;;
   wait)
     # `wait -p NAME` stores a job's process id in NAME. The name may sit in
     # the option word (`-npNAME`).
@@ -2860,6 +2853,9 @@ check_reach_segment() {
     # export family rule as well. With -i or -n the value is arithmetic or
     # the name of the variable referred to (`declare -i n=HOME=1`, `local -n
     # r=HOME`), so a value naming one of them counts too.
+    # A quoted element (`declare 'a[HOME=1]=5'`) has no assignment's shape to
+    # the export family rule, and bash still evaluates its subscript, which
+    # names_reach_env reads.
     local typed=0
     for ((k = i + 1; k < n; k++)); do
       [[ "${words[at[k]]}" =~ ^-[^-]*[in] ]] && typed=1
@@ -3032,7 +3028,7 @@ cut_at_close() {
   return 1
 }
 
-# Sets `arith_texts` to each expression word $1 opens, cut at its matching
+# Sets `word_arith_found` to each expression word $1 opens, cut at its matching
 # close. A space or an operator inside an unquoted one splits it into several
 # entries here, though bash reads it as one, so those are joined up to the
 # close, never past a `;` of the string itself. One inside a `$(...)`, a
@@ -3043,7 +3039,7 @@ cut_at_close() {
 # shellcheck disable=SC2016 # the literal `$[`, `$((` and `${` are the text matched
 word_arith_texts() {
   local idx="$1" n at tail open close text more j depth tick in_case
-  arith_texts=()
+  word_arith_found=()
   [[ "${words[idx]}" == *'$'* ]] || return 0
   scan_dollars "${raw_words[idx]}" "$2"
   for ((n = 0; n < ${#dollar_at[@]}; n++)); do
@@ -3074,7 +3070,7 @@ word_arith_texts() {
       scan_brackets "${raw_words[idx]:1:${#raw_words[idx]}-2}"
     fi
     if cut_at_close "${text}" "${open}" "${close}" && ((!br_hit)); then
-      arith_texts+=("${matched}")
+      word_arith_found+=("${matched}")
       continue
     fi
     more="${text}"
@@ -3103,11 +3099,11 @@ word_arith_texts() {
       done
     fi
     if ((br_hit)); then
-      arith_texts+=("${more}")
+      word_arith_found+=("${more}")
     elif cut_at_close "${more}" "${open}" "${close}"; then
-      arith_texts+=("${matched}")
+      word_arith_found+=("${matched}")
     else
-      arith_texts+=("${text}")
+      word_arith_found+=("${text}")
     fi
   done
   return 0
@@ -3137,12 +3133,12 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     # Only a bare `]]` closes the test: a quoted one is a string in it.
     ']]') [[ "${raw_words[idx]}" == ']]' ]] && in_number_test=0 ;;
     -eq | -ne | -lt | -le | -gt | -ge)
-      ((in_number_test)) && arith_texts+=("${words[idx - 1]}" "${words[idx + 1]-}")
+      ((in_number_test)) && word_arith_found+=("${words[idx - 1]}" "${words[idx + 1]-}")
       ;;
     *) ;;
     esac
   fi
-  for arith_text in "${arith_texts[@]+"${arith_texts[@]}"}"; do
+  for arith_text in "${word_arith_found[@]+"${word_arith_found[@]}"}"; do
     [[ "${arith_text}" == *GIT_CONFIG* ]] && refuse "${SETTINGS_ENV_MSG}"
     expr_names_reach_env "${arith_text}" && note_reach "${idx}"
   done
@@ -4087,6 +4083,50 @@ for ((body_idx = 0; body_idx < ${#quoted_bodies[@]}; body_idx++)); do
   reason="$(gate_reading "${text}" "${body_ran}")" ||
     refuse "blocked: a command substitution inside double quotes runs a command that is refused when it stands alone. ${reason#blocked: }"
 done
+
+# `eval` runs its text in this shell, so what the text assigns, unsets,
+# exports or changes directory to stays that way for every later command of
+# the string: `eval 'HOME=/tmp'; git log -p` and `eval 'cd /tmp'; git diff --
+# x .env` are `HOME=/tmp; git log -p` and `cd /tmp; git diff -- x .env`. The
+# reading behind a program above reads the text only when it names git or an
+# allow-listed command, and then on its own, without the commands after it.
+# So each eval in command position is replaced by the text it runs (its
+# operands with quotes removed, joined by spaces, as bash joins them), and the
+# whole string is read again that way, inside the same reading bounds. A
+# string that names no checked command has nothing to protect and is not
+# read. A command that passes with its eval written out still passes
+# (`eval 'echo hi'; git log -1`), and so does an eval whose text starts with
+# a word built while it runs (`eval "$(ssh-agent -s)"`).
+if text_names_a_checked_command "${command_string//$'\\\n'/}"; then
+  for ((idx = 0; idx < ${#words[@]}; idx++)); do
+    [[ "${kinds[idx]}" == word && "${words[idx]}" == eval ]] || continue
+    # The eval has to be the command: only `builtin`, `command`, their
+    # options and `--` may stand between it and the start of the command.
+    eval_start=${idx}
+    while ((eval_start > 0)) && [[ "${kinds[eval_start - 1]}" == word ]] &&
+      [[ "${words[eval_start - 1]}" =~ ^(builtin|command|-p|--)$ ]]; do
+      eval_start=$((eval_start - 1))
+    done
+    ((eval_start == 0)) || [[ "${kinds[eval_start - 1]}" == sep ]] ||
+      [[ "${kinds[eval_start - 1]}" == word && "${words[eval_start - 1]}" =~ ^(\{|!|if|then|else|elif|do|while|until|time|[A-Za-z_][A-Za-z0-9_]*\+?=.*)$ ]] ||
+      continue
+    eval_text=''
+    for ((eval_end = idx + 1; eval_end < ${#words[@]}; eval_end++)); do
+      [[ "${kinds[eval_end]}" == sep ]] && break
+      [[ "${kinds[eval_end]}" == word ]] && eval_text+="${eval_text:+ }${words[eval_end]}"
+    done
+    # Text whose first word is built while it runs (`eval "$(ssh-agent -s)"`,
+    # `eval "$cmd"`) has no command here to read; that is the variable case
+    # stated at the top of this file.
+    [[ "${eval_text}" == [\$\`]* ]] && continue
+    eval_rest=''
+    ((eval_end < ${#words[@]})) && eval_rest="${command_string:offsets[eval_end]}"
+    readings=$((readings + 1))
+    ((readings > MAX_READINGS || reading_depth >= MAX_READING_DEPTH)) && refuse "${READINGS_MSG}"
+    reason="$(gate_reading "${command_string:0:offsets[eval_start]}${eval_text} ${eval_rest}")" ||
+      refuse "blocked: an eval runs its text in this shell, so what that text assigns, unsets or changes directory to holds for the commands after it, and with the text written out in place of the eval this string is refused. Run the commands without eval. ${reason#blocked: }"
+  done
+fi
 
 # A loop runs its body again, so git or an allow-listed command written before
 # a directory change that may leave the checkout runs from there on a later

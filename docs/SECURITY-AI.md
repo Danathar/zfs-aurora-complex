@@ -354,6 +354,23 @@ write a file, or run a program, that a prefix rule cannot see.
   reads the subscript as arithmetic and runs the assignment in it. The same
   holds for a quoted element given to `declare`, `typeset` or `local`
   (`declare 'a[HOME=1]=5'`), and `wait -p NAME` assigns NAME like the others.
+  Bash reads arithmetic in more places, and each is read: a substring's offset
+  or length (`${x:0:HOME=1}`), both operands of a `[[ ]]` number test
+  (`[[ x=HOME=1 -eq 1 ]]`) and a redirection's text (`<<< $[HOME=1]`). Also
+  refused: `local HOME=...` in a function, a `declare`, `typeset` or `local`
+  `-i` or `-n` variable whose value or later assignment names one of them
+  (`declare -i n; n=HOME=5`, `local -n r=HOME`), `read` or another builtin
+  storing into such a variable, a descriptor variable (`exec {HOME}>/dev/null`,
+  `{HOME[0]}`), and `read` or `printf -v` behind `command -p` or `builtin`.
+- **Eval.** `eval` runs its text in this shell, so what the text assigns,
+  unsets, exports or changes directory to holds for the commands after it:
+  `eval 'HOME=/tmp'; git log -p`, `eval 'unset GIT_CONFIG_COUNT'; git log -p`
+  and `eval 'cd /tmp'; git diff -- x .env` are refused. The hook writes each
+  eval out as the text it runs and reads the whole string again that way. A
+  command that passes with its eval written out still passes
+  (`eval 'echo hi'; git log -1`). An eval whose text starts with a word built
+  while it runs (`eval "$(ssh-agent -s)"`) has no command here to read and is
+  left to the other checks, like any command taken from a variable.
 - **Directory change.** Every operand check resolves paths against the checkout,
   so `cd /some/dir && git diff -- a.env b` passed as two in-tree operands, then
   git ran outside any repository, fell back to `--no-index` on its own and printed
