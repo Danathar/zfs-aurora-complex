@@ -339,6 +339,8 @@ write a file, or run a program, that a prefix rule cannot see.
   stands in the string: `unset`, `export -n`, `declare +x` (and `typeset`),
   `env -u` and `env --unset`, `env -i` (or a lone `-`, or
   `--ignore-environment`), `env -S` carrying any of those, and bash's `exec -c`.
+  An `unset GIT_CONFIG` written inside `eval` text is read the same way (see
+  the `eval` note under configuration reach).
 - **Configuration reach.** `HOME`, `XDG_CONFIG_HOME` and `PATH` are already
   exported, so a statement of their own (`HOME=planted;`, `export HOME=planted;`)
   reaches the git that follows, and so does an assignment to the settings
@@ -354,6 +356,29 @@ write a file, or run a program, that a prefix rule cannot see.
   reads the subscript as arithmetic and runs the assignment in it. The same
   holds for a quoted element given to `declare`, `typeset` or `local`
   (`declare 'a[HOME=1]=5'`), and `wait -p NAME` assigns NAME like the others.
+  `local` counts as the export family next to `declare` and `typeset`, so
+  `f() { local HOME=/tmp; git log -p; }; f` is refused, and so is any `local`
+  with an assignment before git, as `declare x=1` already was. `command -p` and
+  `command --` in front of `read` or `printf -v` are stepped over like
+  `command`. Bash also evaluates arithmetic in places that have no assignment's
+  shape, and each is read for those names: the offset and length of a
+  substring expansion (`"${x:HOME=1}"`, `${x:0:HOME=1}`), the operands of
+  `-eq`, `-ne`, `-lt`, `-le`, `-gt` and `-ge` inside `[[ ]]`
+  (`[[ x=HOME=1 -eq 1 ]]`), and every value assigned once the string has
+  declared a variable with the integer attribute or as a name reference
+  (`declare -i n; n=HOME=5`, `declare -n r; r=HOME`), since which name carries
+  the attribute is not tracked. A `{NAME}>` redirection assigns a descriptor
+  number to NAME, so `exec {HOME}>/dev/null` is refused before git and
+  `exec {fd}>/dev/null` is not. `eval` runs its operands, joined by spaces, as
+  commands of the same shell, so the string is read again with the eval
+  replaced by that text (`eval 'HOME=/tmp'; git log -p` reads as
+  `HOME=/tmp; git log -p`), behind `builtin`, `command -p`, `time` or an
+  assignment too. That text is known only when every operand is plain, so an
+  eval with a `$`, a backtick, a backslash, an unquoted glob, brace or `~`, or
+  a command substitution among its operands, or whose text holds a quote, a
+  backslash, `#`, `<<`, `$(` or `${`, is refused when the string also runs git
+  or an allow-listed command. That includes `eval "$(ssh-agent -s)"; git log`,
+  which is stricter on purpose: on its own, without git, it still runs.
 - **Directory change.** Every operand check resolves paths against the checkout,
   so `cd /some/dir && git diff -- a.env b` passed as two in-tree operands, then
   git ran outside any repository, fell back to `--no-index` on its own and printed
@@ -382,7 +407,9 @@ write a file, or run a program, that a prefix rule cannot see.
   in any word, an assignment or a here-string included
   (`cd /tmp; x="$(git diff -- x .env)"`). `eval cd /tmp` is read as `cd /tmp`,
   and also counts as an earlier command, because `eval` reads its words again
-  (`eval cd 'tests; ln -s ~ t' && cd t && git log -1` is refused).
+  (`eval cd 'tests; ln -s ~ t' && cd t && git log -1` is refused). A quoted
+  `eval 'cd /tmp'` or `eval 'pushd /tmp'` is read in place the same way (see
+  the `eval` note under configuration reach).
   `cd "$CLAUDE_PROJECT_DIR"` is refused as well,
   because the string can assign that name first. `env -C DIR` (and `--chdir`)
   makes the same move for the one command env runs, so it is refused in front of

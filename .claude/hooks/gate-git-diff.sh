@@ -867,6 +867,10 @@ nested_quote_seen=0 # refused at the end when the string names a checked command
 # `$[ ]` outside single quotes is kept here and read for those names at the
 # end of this file.
 arith_texts=()
+# The names a `{name}>` redirection assigns a descriptor number to, which is
+# an assignment in the current shell like any other: `exec {HOME}>/dev/null`
+# sets HOME to a number. Read at the end of this file.
+descriptor_names=()
 # The text of the arithmetic expansion whose `$` is at $1, `$(( ))` or `$[ ]`,
 # in `arith_text`: up to its end, stepping over quotes and substitutions as
 # bash does, or the rest of the string when no end is found, which can only
@@ -918,6 +922,27 @@ arith_text_at() {
     fi
   done
   arith_text="${command_string:$1+2}"
+}
+# The offset and length of a substring expansion, `${x:OFFSET}` and
+# `${x:OFFSET:LENGTH}`, are arithmetic bash evaluates in the current shell, so
+# `y="${x:HOME=1}"` sets HOME as surely as `$((HOME=1))` does. For a `${` at
+# $1 that opens one, the text after the first `:` up to the `}` that closes the
+# expansion is left in `substring_text`, or the rest of the string when none
+# does, which can only read more. A `:` followed by `-`, `=`, `?` or `+` is a
+# default-value operator, not an offset, and is not read.
+substring_text=''
+substring_text_at() {
+  local rest="${command_string:$1}" k depth=1
+  [[ "${rest}" =~ ^\$\{!?([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])(\[[^]]*\])?:([^-=?+]|$) ]] || return 1
+  rest="${rest:${#BASH_REMATCH[0]}-${#BASH_REMATCH[3]}}"
+  for ((k = 0; k < ${#rest}; k++)); do
+    case "${rest:k:1}" in
+    '{') ((depth++)) ;;
+    '}') ((--depth)) || break ;;
+    *) ;;
+    esac
+  done
+  substring_text="${rest:0:k}"
 }
 # The last unquoted, unescaped `$` and the run of them it ends. A `'` right
 # after an odd run opens `$'...'`; after an even one it is an ordinary quote,
@@ -1002,6 +1027,10 @@ for ((i = 0; i < ${#command_string}; i++)); do
     arith_text_at "${i}"
     arith_texts+=("${arith_text}")
   fi
+  # shellcheck disable=SC2016 # the literal `${` is what is being looked for
+  if [[ "${raw_quote}" != "'" && "${ch}${next}" == '${' ]] && substring_text_at "${i}"; then
+    arith_texts+=("${substring_text}")
+  fi
   if [[ -n "${raw_quote}" ]]; then
     raw_word+="${ch}"
     if [[ "${ch}" == "${raw_quote}" ]]; then
@@ -1073,7 +1102,10 @@ for ((i = 0; i < ${#command_string}; i++)); do
   '<' | '>')
     # `2>` and `10<`: the digits are the descriptor, not a word, and so is
     # bash's `{name}>` form, which allocates a descriptor into the variable.
+    # The `{name}` form assigns the descriptor's number to the name, in this
+    # shell, so the name is kept for the check at the end of this file.
     if ((!redirect_pending)) && [[ "${raw_word}" =~ ^([0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})$ ]]; then
+      [[ "${raw_word}" == '{'* ]] && descriptor_names+=("${raw_word:1:${#raw_word}-2}")
       raw_word=''
       raw_glob=0
     else
@@ -1731,7 +1763,13 @@ COSIGN_EXPAND_MSG='blocked: a brace bash could expand, a $ or a backtick in a wo
 SKOPEO_CONF_MSG='blocked: skopeo --registries-conf FILE (and the = form) hands skopeo a registries file of the caller'"'"'s choosing, and skopeo parses it as TOML before it contacts a registry and quotes what it could not read back on error -- `skopeo inspect --registries-conf ./.env docker://x` prints a .env key and its value, past the Read(...) deny rules in .claude/settings.json, which gate the Read tool and not the shell. It also re-points where image names resolve. It is a global option, so every skopeo subcommand takes it, and Bash(skopeo inspect:*) approves the whole command line with no prompt. Nothing in this repository passes it. Run the command without the option.'
 
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal text
-EXPORT_ENV_MSG='blocked: an assignment made by the export family (`export NAME=value`, `declare -x`, `typeset -x`, `readonly`) reaches a later command of the same string exactly as a leading `NAME=value` does, and this string arms one and then runs git or an allow-listed command: `export GIT_EXTERNAL_DIFF=prog; git diff HEAD~1 HEAD` runs prog once per changed path while no word of the git invocation carries an assignment at all. The builtin is refused rather than its options read, because the flag that exports has several spellings (-x, -gx, an earlier `declare -x NAME` with a plain `NAME=value` after it) and a half-modelled option list is a gate that disagrees with bash in some other direction. Only a string that also runs one of those commands is refused; an export on its own is not this gate'"'"'s business, and does not need to be -- a PreToolUse hook reads one command string, and Claude Code'"'"'s own permission matcher already holds every later command of that same string to its own allow rule, on every recognized separator (`;`, `&&`, `||`, `|`, `|&`, `&`, a newline): the export half of `git status; export FOO=1` prompts on its own account whether or not this gate says anything about it.'
+EXPORT_ENV_MSG='blocked: an assignment made by the export family (`export NAME=value`, `declare -x`, `typeset -x`, `readonly`, and `local`, which assigns for every command the function runs after it) reaches a later command of the same string exactly as a leading `NAME=value` does, and this string arms one and then runs git or an allow-listed command: `export GIT_EXTERNAL_DIFF=prog; git diff HEAD~1 HEAD` runs prog once per changed path while no word of the git invocation carries an assignment at all. The builtin is refused rather than its options read, because the flag that exports has several spellings (-x, -gx, an earlier `declare -x NAME` with a plain `NAME=value` after it) and a half-modelled option list is a gate that disagrees with bash in some other direction. Only a string that also runs one of those commands is refused; an export on its own is not this gate'"'"'s business, and does not need to be -- a PreToolUse hook reads one command string, and Claude Code'"'"'s own permission matcher already holds every later command of that same string to its own allow rule, on every recognized separator (`;`, `&&`, `||`, `|`, `|&`, `&`, a newline): the export half of `git status; export FOO=1` prompts on its own account whether or not this gate says anything about it.'
+
+# shellcheck disable=SC2016 # the message quotes shell spellings as literal text
+TYPED_MSG='blocked: this string gives a variable the integer attribute (`declare -i`, `typeset -i`, `local -i`) or makes it a name reference (`-n`), and assigns a value that names HOME, XDG_CONFIG_HOME, PATH or GIT_CONFIG_*. Bash evaluates every value stored in an integer variable as arithmetic, and arithmetic assigns the names written in it, so `declare -i n; n=HOME=5` sets HOME; a name reference assigns the variable it names. Either way the value re-points git'"'"'s global configuration, the PATH git is found on, or the settings environment that keeps safe.bareRepository=explicit, for the git or allow-listed command the string runs. Which variables carry the attribute is not tracked: once the string declares one, every value it assigns is read this way. Drop the attribute, or keep those names out of the values.'
+
+# shellcheck disable=SC2016 # the message quotes shell spellings as literal text
+EVAL_MSG='blocked: eval runs its operands, joined by spaces, as shell code in this shell, so a variable it assigns (`eval '"'"'HOME=/tmp'"'"'`), a setting it removes or a cd it makes reaches the git or allow-listed command this string runs after it. This gate reads that text in the place of the eval only when every operand is plain text: quoted or bare words with no `$`, backtick, backslash, unquoted glob, brace or `~`, and no quote, `#` or `<<` left in the joined text, since those would make the reading split it differently from bash. This eval has such an operand, or a command substitution among them (`eval "$(ssh-agent -s)"`), and the string runs git or an allow-listed command. Run the commands eval would run directly, or run the eval in a command of its own.'
 
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal text
 XARGS_MSG='blocked: xargs adds the words it reads from standard input (or from the file named by -a) to the command it runs, so the operands git or an allow-listed command receive are not in this string and nothing here can check them: `printf '"'"'%s\n'"'"' /dev/null ./cosign.key | xargs git diff` is the plain-file read of the key with no operand written anywhere, and `xargs cosign verify <args.txt` hands cosign an --output-file this gate never sees. The allow rule is no stop either: Claude Code matches Bash(git diff:*) against `xargs git diff` as readily as against `git diff`, so nothing prompts. So xargs is refused when the command it runs is git or one of the allow-listed prefixes, wherever it stands among the wrappers (`timeout 5 xargs git diff`, `xargs -a list.txt git diff`). Name the operands in the command itself instead. xargs in front of any other command (`git diff --name-only | xargs echo`) is not affected: it matches no allow row in .claude/settings.json, so it is left to the permission prompt.'
@@ -2207,7 +2245,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     # them, and bash applies them to every later command of the string.
     if [[ -z "${cmd_prefix}" ]]; then
       case "${words[idx]}" in
-      export | declare | typeset | readonly) cmd_export=1 ;;
+      export | declare | typeset | readonly | local) cmd_export=1 ;;
       *) ;;
       esac
     fi
@@ -2445,6 +2483,15 @@ check_settings_env_segment() {
       ((i++))
       ;;
     '') break ;; # the command's name
+    command)
+      # command's options (`-p`, `--`) take no value: the next word that is
+      # not one is the name, so `command -p read GIT_CONFIG_COUNT` is read.
+      [[ "${word}" == -* ]] || {
+        cur=''
+        continue
+      }
+      ((i++))
+      ;;
     *)
       # Any other wrapper: step over its options, an option's value and a bare
       # number or duration (`timeout -s KILL 5`, `nice -n 5`).
@@ -2627,8 +2674,25 @@ note_reach() {
 }
 check_reach_segment() {
   local -a at=("$@")
-  local n=${#at[@]} i=0 k first piece
+  local n=${#at[@]} i=0 k first piece operand
   ((n)) || return 0
+  # Inside `[[ ]]` the operands of -eq, -ne, -lt, -le, -gt and -ge are
+  # arithmetic, so `[[ x=HOME=1 -eq 1 ]]` sets HOME. A `&&`, `||` or `(` inside
+  # the test is a separator to this split, so a segment with such an operator
+  # is read whole wherever a `[[` stands in the string; a `[ ]` or `test`
+  # operand is not arithmetic and only refuses more.
+  if ((double_bracket)); then
+    for ((k = 0; k < n; k++)); do
+      [[ "${words[at[k]]}" =~ ^-(eq|ne|lt|le|gt|ge)$ ]] && break
+    done
+    if ((k < n)); then
+      for k in "${at[@]}"; do
+        operand="${words[k]}"
+        [[ "${operand}" == *GIT_CONFIG* ]] && refuse "${SETTINGS_ENV_MSG}"
+        expr_names_reach_env "${operand}" && note_reach "${k}"
+      done
+    fi
+  fi
   while ((i < n)); do
     case "${words[at[i]]}" in
     '{' | '!' | if | then | else | elif | do | while | until | time) ((i++)) ;;
@@ -2649,7 +2713,8 @@ check_reach_segment() {
     done
     return 0
   fi
-  while ((i < n)) && [[ "${words[at[i]]}" == command || "${words[at[i]]}" == builtin ]]; do
+  # `command -p` and `command --` still run the builtin that follows.
+  while ((i < n)) && [[ "${words[at[i]]}" =~ ^(command|builtin|-p|--)$ ]]; do
     ((i++))
   done
   ((i < n)) || return 0
@@ -2743,6 +2808,11 @@ check_reach_arith() {
   return 0
 }
 
+# Whether a `[[` stands anywhere in the string (see `check_reach_segment`).
+double_bracket=0
+for ((idx = 0; idx < ${#words[@]}; idx++)); do
+  [[ "${kinds[idx]}" == word && "${words[idx]}" == '[[' ]] && double_bracket=1
+done
 reach_segment=()
 # How many opening separators in a row stand before the words, as `open_run`
 # counts them for the settings environment.
@@ -2768,6 +2838,40 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
 done
 check_reach_segment "${reach_segment[@]+"${reach_segment[@]}"}"
 ((reach_idx >= 0 && gate_idx > reach_idx)) && refuse "${REACH_ENV_MSG}"
+
+# A variable with the integer attribute evaluates every value later stored in
+# it as arithmetic, which assigns the names written in the value, and a name
+# reference assigns the variable it names: after `declare -i n`,
+# `n=HOME=5` sets HOME, and after `declare -n r`, `r=HOME` points r at HOME.
+# The export family rule above refuses the declaration only when it assigns
+# too. Which names carry the attribute is not tracked: once a declare, typeset
+# or local command in the string has an option word with an i or an n in it,
+# every assignment's value is read for the settings environment, wherever it
+# stands, and for HOME, XDG_CONFIG_HOME or PATH when git or a gated command
+# runs after it (`gate_idx`).
+typed_seen=0
+in_declare=0
+for ((idx = 0; idx < ${#words[@]}; idx++)); do
+  case "${kinds[idx]}" in
+  sep) in_declare=0 ;;
+  word)
+    case "${words[idx]}" in
+    declare | typeset | local) in_declare=1 ;;
+    -*[in]*) ((in_declare)) && typed_seen=1 ;;
+    *) ;;
+    esac
+    ;;
+  *) ;;
+  esac
+done
+if ((typed_seen)); then
+  for ((idx = 0; idx < ${#words[@]}; idx++)); do
+    [[ "${kinds[idx]}" == word && "${words[idx]}" =~ ^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?= ]] || continue
+    typed_value="${words[idx]#*=}"
+    [[ "${typed_value}" == *GIT_CONFIG* ]] && refuse "${TYPED_MSG}"
+    expr_names_reach_env "${typed_value}" && ((gate_idx > idx)) && refuse "${TYPED_MSG}"
+  done
+fi
 
 # The whole string with quoting removed, for the one test that is a substring
 # match rather than a word: the shell removes quotes and backslashes on the
@@ -3492,6 +3596,92 @@ read_on_its_own() {
   refuse "blocked: ${program} is a program this gate neither checks nor steps over, and it runs \`${shown}\` as a command of its own -- the words after it, or a command string it hands to a shell -- and that command is refused here when it stands alone. No allow rule covers ${program}, so Claude Code prompts for it in the default mode, but bypass and auto modes prompt for nothing, so the command behind it is read as though it stood alone and refused for the same reason. Run the command on its own instead. The reason it is refused (exit ${status}): ${reason#blocked: }"
 }
 
+# Whether an operand of eval, as typed, is plain text: quote removal is all
+# bash does to it before eval reads it, so the text eval runs is known. A `$`,
+# a backtick or a backslash outside single quotes, and an unquoted glob,
+# brace or `~`, are expanded first, and the text is not.
+eval_operand_plain() {
+  local raw="$1" quote='' ch i
+  for ((i = 0; i < ${#raw}; i++)); do
+    ch="${raw:i:1}"
+    if [[ "${quote}" == "'" ]]; then
+      [[ "${ch}" == "'" ]] && quote=''
+      continue
+    fi
+    [[ "${ch}" == [\$\`\\] ]] && return 1
+    if [[ "${ch}" == '"' ]]; then
+      if [[ -z "${quote}" ]]; then quote='"'; else quote=''; fi
+    elif [[ -z "${quote}" ]]; then
+      [[ "${ch}" == "'" ]] && quote="'"
+      [[ "${ch}" == [*?[{}~] ]] && return 1
+    fi
+  done
+  return 0
+}
+
+# eval joins its operands with spaces and runs the text as commands of this
+# shell, so what that text assigns, removes or changes reaches every later
+# command of the string: `eval 'HOME=/tmp'; git log -p` reads a planted
+# configuration, `eval 'unset GIT_CONFIG_COUNT'; git log -p` drops
+# safe.bareRepository=explicit, and `eval 'cd /tmp'; git diff -- x .env` runs
+# git outside the checkout. The quoted text is one word to this split, so no
+# rule above saw it as a command. When the string names a checked command,
+# the eval at entry $1 is read in place: the string is read again with the
+# eval and its operands replaced by the text they make, and refused with that
+# reading's reason. An eval counts when the words of its command before it
+# are only assignments, keywords (`{`, `if`, `time` and the like) and the
+# builtins that run the next word as a builtin (`builtin`, `command`, with
+# `-p` or `--`); in the reading the assignments and keywords stay and those
+# builtins go, as `builtin HOME=/tmp` would read as a command named
+# HOME=/tmp. A leading `--` ends eval's options and is not text. The
+# text is known only when every operand is plain (`eval_operand_plain`) and
+# no command substitution stands among them, and it reads the same to this
+# split only when it holds no quote, backslash, backtick, `#`, `<<`, `$(` or
+# `${` that could carry what follows it in the string into one word, a
+# comment or a here-document. Any other eval is refused (`EVAL_MSG`), so
+# `eval "$(ssh-agent -s)"` passes on its own and is refused before git.
+read_eval() {
+  local at="$1" k text='' operands=0 reason shown kept=''
+  for ((k = cmd_first; k < at; k++)); do
+    [[ "${kinds[k]}" == word ]] || continue
+    if ((${name_assignments[k]:-0})); then
+      kept+="${raw_words[k]} "
+      continue
+    fi
+    case "${words[k]}" in
+    '{' | '!' | if | then | else | elif | do | while | until | time) kept+="${words[k]} " ;;
+    builtin | command | -p | --) ;;
+    *) return 0 ;;
+    esac
+  done
+  text_names_a_checked_command "${command_string//$'\\\n'/}" || return 0
+  for ((k = at + 1; k < ${#words[@]}; k++)); do
+    if [[ "${kinds[k]}" == sep ]]; then
+      [[ "${roles[k]}" == open ]] && refuse "${EVAL_MSG}"
+      break
+    fi
+    [[ "${kinds[k]}" == word ]] || continue
+    eval_operand_plain "${raw_words[k]}" || refuse "${EVAL_MSG}"
+    unquote_word "${raw_words[k]}"
+    operands=$((operands + 1))
+    ((operands == 1)) && [[ "${unquoted}" == -- ]] && continue
+    text+="${text:+ }${unquoted}"
+  done
+  [[ -n "${text}" ]] || return 0
+  # shellcheck disable=SC2016 # the literal `$(` and `${` are what is being looked for
+  if [[ "${text}" =~ [\'\"\\\`#] || "${text}" == *'<<'* || "${text}" == *'$('* || "${text}" == *'${'* ]]; then
+    refuse "${EVAL_MSG}"
+  fi
+  [[ "${command_string:offsets[at]:4}" == eval ]] || refuse "${CMD_MSG}"
+  command_end "${at}"
+  readings=$((readings + 1))
+  ((readings > MAX_READINGS || reading_depth >= MAX_READING_DEPTH)) && refuse "${READINGS_MSG}"
+  reason="$(gate_reading "${command_string:0:cmd_start}${kept}${text}${command_string:end_offset}")" && return 0
+  shown="${text:0:200}"
+  ((${#text} > 200)) && shown+='...'
+  refuse "blocked: eval runs \`${shown}\` as commands of this shell, and this string, read with that text in the place of the eval, is refused. ${reason#blocked: }"
+}
+
 # The words of this command before the program that are assignments, which
 # the program hands to whatever it runs, and the command's redirections, with
 # their operators: a string run by `sh -c` inherits both.
@@ -3588,6 +3778,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     continue
   fi
   [[ "${kinds[idx]}" == word ]] || continue
+  [[ "${words[idx]}" == eval ]] && read_eval "${idx}"
   note_dir_move "${words[idx]}" "${idx}"
   if ((program_idx < 0)); then
     ((${command_names[idx]:-0})) || continue
@@ -3660,6 +3851,16 @@ for text in "${arith_texts[@]+"${arith_texts[@]}"}"; do
   text="${text//$'\\\n'/}"
   [[ "${text}" == *GIT_CONFIG* ]] && refuse "${SETTINGS_ENV_MSG}"
   if expr_names_reach_env "${text}" && text_names_a_checked_command "${command_string//$'\\\n'/}"; then
+    refuse "${REACH_ENV_MSG}"
+  fi
+done
+
+# The names `{name}>` redirections assign (see `descriptor_names`), read like
+# the arithmetic above: the settings environment wherever it stands, and HOME,
+# XDG_CONFIG_HOME or PATH when the string names a checked command.
+for name in "${descriptor_names[@]+"${descriptor_names[@]}"}"; do
+  [[ "${name}" == GIT_CONFIG* ]] && refuse "${SETTINGS_ENV_MSG}"
+  if names_reach_env "${name}" && text_names_a_checked_command "${command_string//$'\\\n'/}"; then
     refuse "${REACH_ENV_MSG}"
   fi
 done
