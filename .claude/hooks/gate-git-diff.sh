@@ -1310,6 +1310,7 @@ wrapper_name=''
 in_backtick=0
 array_values=0 # inside `NAME=(`, no word but a quoted substitution seen yet
 name_stack=() # the outer command's state, while a `$(...)` is being read
+function_name_next=0 # `function` was just read: the next word is the definition's name
 
 # Whether a word in the name position is spelled literally: no `$`, no
 # backtick, no glob (an extended one included) and no brace bash would
@@ -1358,6 +1359,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     # `NAME=(` with nothing between opens an array assignment. Any other
     # separator, a newline included, ends the reading of its values.
     array_values=0
+    function_name_next=0
     if [[ "${words[idx]}" == '(' ]] && ((idx && ${name_assignments[idx - 1]:-0})) &&
       [[ "${raw_words[idx - 1]}" == *= ]] &&
       ((offsets[idx] == offsets[idx - 1] + ${#raw_words[idx - 1]})); then
@@ -1449,6 +1451,19 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   ((command_word_pending)) || continue
   raw_word="${raw_words[idx]}"
   word="${words[idx]}"
+  # `function NAME { body; }`: the keyword and the name are the definition's,
+  # and the body's first word is a command position, as after `f() {`. The
+  # name is stepped over with the command position kept, so an assignment
+  # before a command of the body (`function f { a=1 eval ...; }`) is marked
+  # in `name_assignments` the way it is in the `f() { ... }` form.
+  if ((function_name_next)); then
+    function_name_next=0
+    continue
+  fi
+  if [[ "${raw_word}" == function ]]; then
+    function_name_next=1
+    continue
+  fi
   # A double-quoted substitution among an array's values (`x=("$(git log
   # -1)")`) is a value, not the name of a command. The command inside it is
   # read on its own (see `quoted_substitution`). Only such words are passed
@@ -2895,13 +2910,25 @@ if ((typed_seen)); then
   # refused when git or a gated command runs after them.
   at_command=1
   command_name=''
+  function_header=0
   for ((idx = 0; idx < ${#words[@]}; idx++)); do
     if [[ "${kinds[idx]}" == sep ]]; then
       at_command=1
       command_name=''
+      function_header=0
       continue
     fi
     [[ "${kinds[idx]}" == word ]] || continue
+    # `function NAME { body; }`: the keyword and the name are the header, and
+    # the body's first word stays at command position, as after `f() {`.
+    if ((function_header)); then
+      function_header=0
+      continue
+    fi
+    if ((at_command)) && ! ((${name_assignments[idx]:-0})) && [[ "${words[idx]}" == function ]]; then
+      function_header=1
+      continue
+    fi
     if ((at_command)); then
       if ((${name_assignments[idx]:-0})); then
         continue
