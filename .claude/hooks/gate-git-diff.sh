@@ -4112,7 +4112,12 @@ if text_names_a_checked_command "${command_string//$'\\\n'/}"; then
       continue
     eval_text=''
     eval_ansi=0
-    for ((eval_end = idx + 1; eval_end < ${#words[@]}; eval_end++)); do
+    # eval accepts one leading `--` as end of options and does not run it, so
+    # `eval -- 'HOME=/tmp'` runs the assignment; leave it out of the text.
+    eval_first=$((idx + 1))
+    ((eval_first < ${#words[@]})) && [[ "${kinds[eval_first]}" == word && "${words[eval_first]}" == -- ]] &&
+      eval_first=$((eval_first + 1))
+    for ((eval_end = eval_first; eval_end < ${#words[@]}; eval_end++)); do
       [[ "${kinds[eval_end]}" == sep ]] && break
       [[ "${kinds[eval_end]}" == word ]] && eval_text+="${eval_text:+ }${words[eval_end]}"
       [[ "${raw_words[eval_end]}" == *\$\'* ]] && eval_ansi=1
