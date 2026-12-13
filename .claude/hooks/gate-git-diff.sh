@@ -2849,6 +2849,26 @@ check_reach_segment "${reach_segment[@]+"${reach_segment[@]}"}"
 # every assignment's value is read for the settings environment, wherever it
 # stands, and for HOME, XDG_CONFIG_HOME or PATH when git or a gated command
 # runs after it (`gate_idx`).
+# Whether a raw assignment value holds a `$` or a backtick outside single
+# quotes, so the shell expands it into text this gate has not read.
+value_expands() {
+  local raw="$1" quote='' ch i
+  for ((i = 0; i < ${#raw}; i++)); do
+    ch="${raw:i:1}"
+    if [[ "${quote}" == "'" ]]; then
+      [[ "${ch}" == "'" ]] && quote=''
+      continue
+    fi
+    [[ "${ch}" == [\$\`] ]] && return 0
+    if [[ "${ch}" == '"' ]]; then
+      if [[ -z "${quote}" ]]; then quote='"'; else quote=''; fi
+    elif [[ -z "${quote}" && "${ch}" == "'" ]]; then
+      quote="'"
+    fi
+  done
+  return 1
+}
+
 typed_seen=0
 in_declare=0
 for ((idx = 0; idx < ${#words[@]}; idx++)); do
@@ -2870,6 +2890,12 @@ if ((typed_seen)); then
     typed_value="${words[idx]#*=}"
     [[ "${typed_value}" == *GIT_CONFIG* ]] && refuse "${TYPED_MSG}"
     expr_names_reach_env "${typed_value}" && ((gate_idx > idx)) && refuse "${TYPED_MSG}"
+    # A name built at run time (`r=$a$b`, with a=HO and b=ME) is not in the
+    # text, so a value that expands anything is refused once the string runs
+    # git or a gated command after it.
+    if ((gate_idx > idx)) && value_expands "${raw_words[idx]#*=}"; then
+      refuse "${TYPED_MSG}"
+    fi
   done
 fi
 
@@ -3641,8 +3667,15 @@ eval_operand_plain() {
 # comment or a here-document. Any other eval is refused (`EVAL_MSG`), so
 # `eval "$(ssh-agent -s)"` passes on its own and is refused before git.
 read_eval() {
-  local at="$1" k text='' operands=0 reason shown kept=''
-  for ((k = cmd_first; k < at; k++)); do
+  local at="$1" k first text='' operands=0 reason shown kept=''
+  # `f() { eval ...; }`: the `)` of the definition puts this command back at
+  # the function's name, so the words before the `()` are not the body's and
+  # are left out of the reading.
+  first="${cmd_first}"
+  for ((k = cmd_first + 1; k < at; k++)); do
+    [[ "${kinds[k]}" == sep && "${roles[k]}" == close && "${kinds[k - 1]}" == sep && "${roles[k - 1]}" == open ]] && first=$((k + 1))
+  done
+  for ((k = first; k < at; k++)); do
     [[ "${kinds[k]}" == word ]] || continue
     if ((${name_assignments[k]:-0})); then
       kept+="${raw_words[k]} "

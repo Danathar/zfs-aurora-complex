@@ -252,6 +252,28 @@ class GateRunner:
 class GateBehaviourTests(GateRunner, unittest.TestCase):
     """Run the hook. Each case is a command line and the exit code it must produce."""
 
+    def test_eval_in_function_body_and_runtime_built_names(self) -> None:
+        # The corpus is a pinned copy of the canonical file, so these rows live
+        # here until they land there.
+        for command in (
+            "f() { eval 'HOME=/tmp'; }; f; git log -p",
+            "f() { eval 'cd /tmp'; }; f; git diff -- x .env",
+            "f() { eval 'unset GIT_CONFIG_COUNT'; }; f; git log -p",
+            "declare -n r; a=HO; b=ME; r=$a$b; r=/tmp; git log -p",
+            "declare -i n; a=HO; b=ME; n=$a$b=5; git log -p",
+            'declare -i n; a=HO; b=ME; n="$a$b=5"; git log -p',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_gate(command).returncode, 2, command)
+        for command in (
+            "f() { eval 'echo hi'; }; f; git log -1",
+            "declare -i n; n=3; git log -p",
+            "declare -i n; n='$x'; git log -1",
+            "git log --grep eval",
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
     def test_current_shared_corpus_additions(self) -> None:
         for command in (
             'echo "$(git log --output=x -1)"',
