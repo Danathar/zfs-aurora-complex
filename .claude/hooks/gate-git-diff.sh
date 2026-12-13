@@ -2964,7 +2964,7 @@ if ((typed_seen)); then
   # word of the shape NAME=value, so it is refused once git or a gated command
   # runs after it, wherever it stands in a word.
   for ((idx = 0; idx < ${#words[@]}; idx++)); do
-    [[ "${kinds[idx]}" == word ]] || continue
+    [[ "${kinds[idx]}" == word || "${kinds[idx]}" == target ]] || continue
     if ((gate_idx > idx)) &&
       [[ "${raw_words[idx]}" =~ \$\{!?[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?:?= ]]; then
       refuse "${TYPED_MSG}"
