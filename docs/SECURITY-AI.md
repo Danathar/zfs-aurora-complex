@@ -368,9 +368,11 @@ write a file, or run a program, that a prefix rule cannot see.
   and `eval 'cd /tmp'; git diff -- x .env` are refused. The hook writes each
   eval out as the text it runs and reads the whole string again that way. A
   command that passes with its eval written out still passes
-  (`eval 'echo hi'; git log -1`). An eval whose text starts with a word built
-  while it runs (`eval "$(ssh-agent -s)"`) has no command here to read and is
-  left to the other checks, like any command taken from a variable.
+  (`eval 'echo hi'; git log -1`). An eval whose text is one word built while
+  it runs and nothing else (`eval "$(ssh-agent -s)"`) has no command here to
+  read and is left to the other checks, like any command taken from a
+  variable. Anything after that word is still read, since bash drops a word
+  that expands to nothing: `eval "$x" HOME=/tmp; git log -p` is refused.
 - **Directory change.** Every operand check resolves paths against the checkout,
   so `cd /some/dir && git diff -- a.env b` passed as two in-tree operands, then
   git ran outside any repository, fell back to `--no-index` on its own and printed

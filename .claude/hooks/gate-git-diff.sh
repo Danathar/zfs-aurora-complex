@@ -4097,6 +4097,59 @@ done
 # read. A command that passes with its eval written out still passes
 # (`eval 'echo hi'; git log -1`), and so does an eval whose text starts with
 # a word built while it runs (`eval "$(ssh-agent -s)"`).
+# The expansion a word starts with (`$name`, `${...}`, `$(...)`, `$((...))`,
+# `$[...]`, or a backtick pair): sets strip_rest to what follows it. Fails
+# when the expansion has no end in the text.
+strip_leading_expansion() {
+  local t="$1" i=1 depth=1 open close ch
+  strip_rest=''
+  if [[ "${t:0:1}" == '`' ]]; then
+    while ((i < ${#t})); do
+      ch="${t:i:1}"
+      if [[ "${ch}" == '\\' ]]; then
+        i=$((i + 2))
+        continue
+      fi
+      if [[ "${ch}" == '`' ]]; then
+        strip_rest="${t:i+1}"
+        return 0
+      fi
+      i=$((i + 1))
+    done
+    return 1
+  fi
+  case "${t:1:1}" in
+    '(') open='(' close=')' ;;
+    '{') open='{' close='}' ;;
+    '[') open='[' close=']' ;;
+    [A-Za-z_])
+      [[ "${t}" =~ ^\$[A-Za-z_][A-Za-z0-9_]* ]]
+      strip_rest="${t:${#BASH_REMATCH[0]}}"
+      return 0
+      ;;
+    '') return 1 ;;
+    *)
+      strip_rest="${t:2}"
+      return 0
+      ;;
+  esac
+  i=2
+  while ((i < ${#t})); do
+    ch="${t:i:1}"
+    if [[ "${ch}" == "${open}" ]]; then
+      depth=$((depth + 1))
+    elif [[ "${ch}" == "${close}" ]]; then
+      depth=$((depth - 1))
+      if ((depth == 0)); then
+        strip_rest="${t:i+1}"
+        return 0
+      fi
+    fi
+    i=$((i + 1))
+  done
+  return 1
+}
+
 if text_names_a_checked_command "${command_string//$'\\\n'/}"; then
   for ((idx = 0; idx < ${#words[@]}; idx++)); do
     [[ "${kinds[idx]}" == word && "${words[idx]}" == eval ]] || continue
@@ -4128,17 +4181,19 @@ if text_names_a_checked_command "${command_string//$'\\\n'/}"; then
     # `cd /tmp`) runs in this shell unread, whether the text starts with a
     # literal word (`eval echo $'\n' HOME=/tmp`) or a runtime-built one.
     ((eval_ansi)) && refuse "blocked: an eval has an operand written as \$'...', whose escapes can spell a separator this gate does not decode, so what follows that separator in this shell (\`HOME=/tmp\`, \`cd /tmp\`) cannot be read. Run the commands without eval, or spell the text without \$'...'."
-    # Text whose first word is built while it runs (`eval "$(ssh-agent -s)"`,
-    # `eval "$cmd"`) has no command here to read; that is the variable case
-    # stated at the top of this file. Only that word is skipped: when a
-    # separator follows it, what comes after still runs in this shell
-    # (`eval '$PWD >/dev/null; HOME=/tmp'`), so the text after the separator
-    # is read.
+    # Text that starts with a word built while it runs (`eval "$(ssh-agent -s)"`,
+    # `eval "$cmd"`) has no command there to read; that is the variable case
+    # stated at the top of this file. Only that one expansion is left out:
+    # bash drops a word that expands to nothing, so what follows it still runs
+    # in this shell (`eval "$x" HOME=/tmp`, `eval "${x}HOME=/tmp"`,
+    # `eval '$PWD >/dev/null; HOME=/tmp'`) and is read. The text is skipped
+    # only when it is that expansion and nothing else.
     if [[ "${eval_text}" == [\$\`]* ]]; then
-      eval_lead="${eval_text%%[;&|$'\n']*}"
-      [[ "${eval_lead}" == "${eval_text}" ]] && continue
-      eval_text="${eval_text:${#eval_lead}}"
-      while [[ "${eval_text}" == [\;\&\|$'\n']* ]]; do eval_text="${eval_text:1}"; done
+      strip_leading_expansion "${eval_text}" ||
+        refuse "blocked: an eval has text that starts with an expansion this gate cannot find the end of, so what follows it in this shell (\`HOME=/tmp\`, \`cd /tmp\`) cannot be read. Run the commands without eval."
+      eval_text="${strip_rest}"
+      while [[ "${eval_text}" == [[:space:]\;\&\|$'\n']* ]]; do eval_text="${eval_text:1}"; done
+      [[ -z "${eval_text}" ]] && continue
     fi
     eval_rest=''
     ((eval_end < ${#words[@]})) && eval_rest="${command_string:offsets[eval_end]}"
