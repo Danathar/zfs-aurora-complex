@@ -4136,9 +4136,22 @@ strip_leading_expansion() {
   i=2
   while ((i < ${#t})); do
     ch="${t:i:1}"
-    if [[ "${ch}" == "${open}" ]]; then
+    if [[ "${open}" == '{' ]]; then
+      # bash ends `${...}` at the first unescaped `}`; only a nested `${`
+      # opens another level, so a bare `{` in a default (`${x-{}`) does not.
+      if [[ "${ch}" == '\' ]]; then
+        i=$((i + 2))
+        continue
+      fi
+      if [[ "${ch}" == '$' && "${t:i+1:1}" == '{' ]]; then
+        depth=$((depth + 1))
+        i=$((i + 2))
+        continue
+      fi
+    elif [[ "${ch}" == "${open}" ]]; then
       depth=$((depth + 1))
-    elif [[ "${ch}" == "${close}" ]]; then
+    fi
+    if [[ "${ch}" == "${close}" ]]; then
       depth=$((depth - 1))
       if ((depth == 0)); then
         strip_rest="${t:i+1}"

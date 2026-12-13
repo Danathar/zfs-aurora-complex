@@ -3331,6 +3331,20 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "environment",
+        'eval "${x-{} HOME=/tmp; }"; git log -p',
+        "refused",
+        "a bare brace in a default ends the expansion at the first close brace; the rest is a brace group that assigns",
+        "an eval runs its text in this shell",
+    ),
+    Row(
+        "environment",
+        'eval "${x-{} cd /tmp; }"; git diff -- x .env',
+        "refused",
+        "the same bare brace hiding a directory change",
+        "an eval runs its text in this shell",
+    ),
+    Row(
+        "environment",
         "eval '$PWD >/dev/null; echo hi'; git log -1",
         "allowed",
         "text after the runtime-built word that assigns nothing still passes",
