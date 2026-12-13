@@ -2958,6 +2958,18 @@ if ((typed_seen)); then
       refuse "${TYPED_MSG}"
     fi
   done
+  # A default-value expansion assigns too: after `declare -n r`,
+  # `: ${r:=HOME}` points r at HOME, and after `declare -i n`,
+  # `: ${n:=HOME=5}` evaluates the default as arithmetic. The expansion is no
+  # word of the shape NAME=value, so it is refused once git or a gated command
+  # runs after it, wherever it stands in a word.
+  for ((idx = 0; idx < ${#words[@]}; idx++)); do
+    [[ "${kinds[idx]}" == word ]] || continue
+    if ((gate_idx > idx)) &&
+      [[ "${raw_words[idx]}" =~ \$\{!?[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?:?= ]]; then
+      refuse "${TYPED_MSG}"
+    fi
+  done
 fi
 
 # The whole string with quoting removed, for the one test that is a substring

@@ -283,6 +283,9 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             "y=${#:HOME=1}; git log -p",
             "y=${!:HOME=1}; git log -p",
             "y=${-:HOME=1}; git log -p",
+            "declare -n r; : ${r:=HOME}; r=/tmp; git log -p",
+            "declare -i n; : ${n:=HOME=5}; git log -p",
+            'declare -i n; : "${n:=HOME=5}"; git log -p',
         ):
             with self.subTest(command=command):
                 self.assertEqual(self.run_gate(command).returncode, 2, command)
