@@ -367,7 +367,13 @@ write a file, or run a program, that a prefix rule cannot see.
   (`[[ x=HOME=1 -eq 1 ]]`), and every value assigned once the string has
   declared a variable with the integer attribute or as a name reference
   (`declare -i n; n=HOME=5`, `declare -n r; r=HOME`), since which name carries
-  the attribute is not tracked. A `{NAME}>` redirection assigns a descriptor
+  the attribute is not tracked. Once the string has
+  declared one, it also refuses, before git or an allow-listed command, any
+  `read`, `mapfile`, `readarray`, `getopts`, `for`, `select` or `printf -v`
+  (they store into a variable), any `${NAME:=...}` default, and any assigned
+  value that expands (`$`, a backtick), since the stored text is not known.
+  That over-refuses harmless commands such as
+  `declare -i n=0; for f in a b; do :; done; git log -1`. A `{NAME}>` redirection assigns a descriptor
   number to NAME, so `exec {HOME}>/dev/null` is refused before git and
   `exec {fd}>/dev/null` is not. `eval` runs its operands, joined by spaces, as
   commands of the same shell, so the string is read again with the eval
