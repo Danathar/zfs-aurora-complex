@@ -262,6 +262,20 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             "declare -n r; a=HO; b=ME; r=$a$b; r=/tmp; git log -p",
             "declare -i n; a=HO; b=ME; n=$a$b=5; git log -p",
             'declare -i n; a=HO; b=ME; n="$a$b=5"; git log -p',
+            "function f { eval 'HOME=/tmp'; }; f; git log -p",
+            "function f { eval 'cd /tmp'; }; f; git diff -- x .env",
+            "function f() { eval 'HOME=/tmp'; }; f; git log -p",
+            "declare -n r; for r in HOME; do r=/tmp; done; git log -p",
+            "declare -n r; read r <<< HOME; r=/tmp; git log -p",
+            "declare -n r; printf -v r %s HOME; r=/tmp; git log -p",
+            "declare -n r; mapfile r <<< HOME; r=/tmp; git log -p",
+            "declare -n r; getopts a r; r=/tmp; git log -p",
+            "o=n; declare -$o r; a=HO; b=ME; r=$a$b; r=/tmp; git log -p",
+            "y=${?:HOME=1}; git log -p",
+            "y=${$:HOME=1}; git log -p",
+            "y=${#:HOME=1}; git log -p",
+            "y=${!:HOME=1}; git log -p",
+            "y=${-:HOME=1}; git log -p",
         ):
             with self.subTest(command=command):
                 self.assertEqual(self.run_gate(command).returncode, 2, command)
@@ -269,6 +283,11 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             "f() { eval 'echo hi'; }; f; git log -1",
             "declare -i n; n=3; git log -p",
             "declare -i n; n='$x'; git log -1",
+            "function f { eval 'echo hi'; }; f; git log -1",
+            "read x <<< a; git log -1",
+            "declare -i n; git log --grep read",
+            "declare -n r; git log -1; read x",
+            "y=${$:-x}; git log -1",
             "git log --grep eval",
         ):
             with self.subTest(command=command):

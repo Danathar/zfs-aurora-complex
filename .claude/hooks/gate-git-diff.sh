@@ -933,7 +933,7 @@ arith_text_at() {
 substring_text=''
 substring_text_at() {
   local rest="${command_string:$1}" k depth=1
-  [[ "${rest}" =~ ^\$\{!?([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])(\[[^]]*\])?:([^-=?+]|$) ]] || return 1
+  [[ "${rest}" =~ ^\$\{!?([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*?\$#!-])(\[[^]]*\])?:([^-=?+]|$) ]] || return 1
   rest="${rest:${#BASH_REMATCH[0]}-${#BASH_REMATCH[3]}}"
   for ((k = 0; k < ${#rest}; k++)); do
     case "${rest:k:1}" in
@@ -2877,7 +2877,9 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   word)
     case "${words[idx]}" in
     declare | typeset | local) in_declare=1 ;;
-    -*[in]*) ((in_declare)) && typed_seen=1 ;;
+    # An option or a word built at run time (`o=n; declare -$o r`,
+    # `declare $o r`) may carry the attribute, so it counts as one that does.
+    -*[in\$\`]* | \$* | \`*) ((in_declare)) && typed_seen=1 ;;
     *) ;;
     esac
     ;;
@@ -2885,6 +2887,38 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   esac
 done
 if ((typed_seen)); then
+  # A builtin that stores into a variable by name writes a value this gate
+  # never reads: `declare -n r; read r <<< HOME; r=/tmp` points r at HOME
+  # with the name typed into a here-string, and `for r in HOME`, `printf -v`,
+  # `mapfile`, `readarray`, `getopts` and `select` do the same. Which variable
+  # carries the attribute is not tracked, so once one is declared these are
+  # refused when git or a gated command runs after them.
+  at_command=1
+  command_name=''
+  for ((idx = 0; idx < ${#words[@]}; idx++)); do
+    if [[ "${kinds[idx]}" == sep ]]; then
+      at_command=1
+      command_name=''
+      continue
+    fi
+    [[ "${kinds[idx]}" == word ]] || continue
+    if ((at_command)); then
+      if ((${name_assignments[idx]:-0})); then
+        continue
+      fi
+      case "${words[idx]}" in
+      '{' | '!' | if | then | else | elif | do | while | until | time | builtin | command | -p | --) continue ;;
+      read | mapfile | readarray | getopts | for | select)
+        ((gate_idx > idx)) && refuse "${TYPED_MSG}"
+        ;;
+      *) ;;
+      esac
+      at_command=0
+      command_name="${words[idx]}"
+    elif [[ "${command_name}" == printf && "${words[idx]}" == -v* ]]; then
+      ((gate_idx > idx)) && refuse "${TYPED_MSG}"
+    fi
+  done
   for ((idx = 0; idx < ${#words[@]}; idx++)); do
     [[ "${kinds[idx]}" == word && "${words[idx]}" =~ ^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?= ]] || continue
     typed_value="${words[idx]#*=}"
@@ -3671,8 +3705,13 @@ read_eval() {
   # `f() { eval ...; }`: the `)` of the definition puts this command back at
   # the function's name, so the words before the `()` are not the body's and
   # are left out of the reading.
+  # So are `function f` and `function f()`, the keyword and the name.
   first="${cmd_first}"
-  for ((k = cmd_first + 1; k < at; k++)); do
+  for ((k = cmd_first; k < at; k++)); do
+    # `function f { eval ...; }`: the keyword and the name, with or without a
+    # `()` after it, are the definition's, not the body's.
+    [[ "${kinds[k]}" == word && "${words[k]}" == function ]] && ((k + 1 < at)) && first=$((k + 2))
+    ((k > cmd_first)) || continue
     [[ "${kinds[k]}" == sep && "${roles[k]}" == close && "${kinds[k - 1]}" == sep && "${roles[k - 1]}" == open ]] && first=$((k + 1))
   done
   for ((k = first; k < at; k++)); do
