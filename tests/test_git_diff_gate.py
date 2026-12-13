@@ -308,6 +308,82 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             with self.subTest(command=command):
                 self.assertAllowed(command)
 
+    def test_a_typed_variable_refuses_a_store_builtin_in_any_command_position(self) -> None:
+        # Each row puts the store builtin behind a different word that leaves
+        # the next word at command position, so a case alternative dropped
+        # from that list, or a flag the scan starts with, lets it through.
+        for command in (
+            "read r <<< HOME; declare -n r; r=/tmp; git log -p",
+            "declare -n r; readarray r <<< HOME; r=/tmp; git log -p",
+            "declare -n r; select r in HOME; do break; done; r=/tmp; git log -p",
+            "declare -n r; ! read r <<< HOME; r=/tmp; git log -p",
+            "declare -n r; if read r <<< HOME; then :; fi; r=/tmp; git log -p",
+            "declare -n r; if true; then read r <<< HOME; fi; r=/tmp; git log -p",
+            "declare -n r; if false; then :; else read r <<< HOME; fi; r=/tmp; git log -p",
+            "declare -n r; if false; then :; elif read r <<< HOME; then :; fi; r=/tmp; git log -p",
+            "declare -n r; while false; do read r <<< HOME; done; r=/tmp; git log -p",
+            "declare -n r; while read r <<< HOME; do :; done; r=/tmp; git log -p",
+            "declare -n r; until read r <<< HOME; do :; done; r=/tmp; git log -p",
+            "declare -n r; time read r <<< HOME; r=/tmp; git log -p",
+            "declare -n r; builtin read r <<< HOME; r=/tmp; git log -p",
+            "declare -n r; command read r <<< HOME; r=/tmp; git log -p",
+            "declare -n r; command -p read r <<< HOME; r=/tmp; git log -p",
+            "declare -n r; command -- read r <<< HOME; r=/tmp; git log -p",
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, "the integer attribute")
+        for command in (
+            # `printf` without `-v` and another command's `-v` store nothing.
+            "declare -i n; printf hi; git log -1",
+            "declare -i n; echo -v; git log -1",
+            # A single-quoted `$` is text, and the quote ends at the next `'`.
+            "declare -i n; n='ab$x'; git log -1",
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
+    def test_an_eval_is_read_behind_every_keyword_and_builtin_that_runs_it(self) -> None:
+        for command in (
+            "! eval 'HOME=/tmp'; git log -p",
+            "if eval 'HOME=/tmp'; then :; fi; git log -p",
+            "if true; then eval 'HOME=/tmp'; fi; git log -p",
+            "if false; then :; else eval 'HOME=/tmp'; fi; git log -p",
+            "if false; then :; elif eval 'HOME=/tmp'; then :; fi; git log -p",
+            "while false; do eval 'HOME=/tmp'; done; git log -p",
+            "while eval 'HOME=/tmp'; do :; done; git log -p",
+            "until eval 'HOME=/tmp'; do :; done; git log -p",
+            "command -- eval 'HOME=/tmp'; git log -p",
+            "function f { eval 'HOME=/tmp'; }; f; git log -p",
+            "function f { a=1 eval 'HOME=/tmp'; }; f; git log -p",
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, "blocked: eval runs `HOME=/tmp`")
+
+    def test_assignments_before_an_eval_stay_in_the_reading(self) -> None:
+        # The assignments are the only reason the reading is refused, so
+        # dropping them from it, as the step over `function NAME` does, would
+        # read `git log -1` alone and let the string through.
+        self.assertRefused(
+            "GIT_EXTERNAL_DIFF=prog A=1 eval 'git log -1'",
+            "blocked: eval runs `git log -1`",
+        )
+
+    def test_an_eval_whose_name_is_not_spelled_literally_is_refused_as_such(self) -> None:
+        for command in (
+            "'eval' 'HOME=/tmp'; git log -p",
+            "e\\val 'HOME=/tmp'; git log -p",
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, "is not spelled literally")
+
+    def test_evals_count_toward_max_readings(self) -> None:
+        result = self.run_gate("; ".join(["eval 'git log -1'"] * 17))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("each one has to be read on its own", result.stderr)
+        # The refusal comes at the nesting limit, three readings deep; without
+        # the check each of the 16 evals reads the rest of the string again.
+        self.assertEqual(result.stderr.count("eval runs"), 3, result.stderr)
+
     def test_current_shared_corpus_additions(self) -> None:
         for command in (
             'echo "$(git log --output=x -1)"',
