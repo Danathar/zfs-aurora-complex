@@ -4117,8 +4117,16 @@ if text_names_a_checked_command "${command_string//$'\\\n'/}"; then
     done
     # Text whose first word is built while it runs (`eval "$(ssh-agent -s)"`,
     # `eval "$cmd"`) has no command here to read; that is the variable case
-    # stated at the top of this file.
-    [[ "${eval_text}" == [\$\`]* ]] && continue
+    # stated at the top of this file. Only that word is skipped: when a
+    # separator follows it, what comes after still runs in this shell
+    # (`eval '$PWD >/dev/null; HOME=/tmp'`), so the text after the separator
+    # is read.
+    if [[ "${eval_text}" == [\$\`]* ]]; then
+      eval_lead="${eval_text%%[;&|$'\n']*}"
+      [[ "${eval_lead}" == "${eval_text}" ]] && continue
+      eval_text="${eval_text:${#eval_lead}}"
+      while [[ "${eval_text}" == [\;\&\|$'\n']* ]]; do eval_text="${eval_text:1}"; done
+    fi
     eval_rest=''
     ((eval_end < ${#words[@]})) && eval_rest="${command_string:offsets[eval_end]}"
     readings=$((readings + 1))
