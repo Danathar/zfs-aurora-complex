@@ -6004,6 +6004,95 @@ CORPUS: tuple[Row, ...] = (
         "local with an assignment counts as the export family, as declare does (stricter on purpose)",
         "export family",
     ),
+    # --- a redirection after a group, and an exec that opens a file (#502) --
+    #
+    # The shared corpus carries the brace, subshell, if, for, case and coproc
+    # forms; these are the other compound commands the same reading covers,
+    # and the allowed shapes next to them.
+    Row(
+        "redirection",
+        "while false; do git diff HEAD; done >.env",
+        "refused",
+        "bash opens the redirection after done for every command of the loop, "
+        "so the file is truncated before git starts",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "until true; do git log --stdin; done <.env",
+        "refused",
+        "the loop's commands read the file on standard input, and git log --stdin "
+        "prints its first line",
+        "hands that file to every command inside the group",
+    ),
+    Row(
+        "redirection",
+        "time { git diff HEAD; } >.env",
+        "refused",
+        "time leads the group, which still takes the redirection after its }",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "f() { git diff HEAD; } >.env; f",
+        "refused",
+        "a redirection on a function's body is opened each time the function runs",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "case x in\n  x) git log --stdin ;;\nesac <.env",
+        "refused",
+        "the case reads the file on standard input for the clause it runs; a newline "
+        "is no ;; and does not end the clause",
+        "hands that file to every command inside the group",
+    ),
+    Row(
+        "redirection",
+        "coproc NAME { git log --stdin; } <.env",
+        "refused",
+        "NAME is the coprocess's name, not a command, so the git inside the braces "
+        "is the command that reads the file",
+        "hands that file to every command inside the group",
+    ),
+    Row(
+        "redirection",
+        "coproc NAME ( git log --stdin ) <.env",
+        "refused",
+        "the subshell spelling of the coprocess group",
+        "hands that file to every command inside the group",
+    ),
+    Row(
+        "redirection",
+        "exec 3<>.env; git log --stdin <&3",
+        "refused",
+        "<> opens the file for reading as well, and git reads it through descriptor 3",
+        "an exec in this string opens a file for reading",
+    ),
+    Row(
+        "redirection",
+        "if true; then git log -1; fi 2>&1",
+        "allowed",
+        "2>&1 after the fi names a descriptor and opens no path",
+    ),
+    Row(
+        "redirection",
+        "for f in a; do echo x; done >out.txt; git log -1",
+        "allowed",
+        "the loop holds no checked command, so its redirection is echo's",
+    ),
+    Row(
+        "redirection",
+        "trap 'echo done' EXIT; git log -1",
+        "allowed",
+        "a trap action with no exec in it opens nothing for git",
+    ),
+    Row(
+        "redirection",
+        "exec 3<README.md; cat <&3",
+        "allowed",
+        "an exec in a string that runs no git hands its file to no checked command",
+    ),
 )
 
 
@@ -7085,7 +7174,45 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         "export | declare | typeset | readonly) cmd_export=1 ;;",
         "f() { local HOME=/tmp; git log -p -1; }; f",
     ),
+    (
+        "the write rule on a redirection after a group",
+        '      refuse "${GROUPED_REDIRECT_MSG}"',
+        "      true",
+        "while false; do git diff HEAD; done >.env",
+    ),
+    (
+        "the input rule on a redirection after a group",
+        '      refuse "${GROUPED_STDIN_MSG}"',
+        "      true",
+        "until true; do git log --stdin; done <.env",
+    ),
+    (
+        "the exec that opens a file for a later git",
+        '((seg_exec && seg_opens)) && refuse "${EXEC_STDIN_MSG}"',
+        "((seg_exec && seg_opens)) && true",
+        "exec 3<>.env; git log --stdin <&3",
+    ),
+    (
+        "stepping over a coprocess NAME in the name scan",
+        '    coproc_name_is_next "${idx}" && coproc_name_at=$((idx + 1))',
+        "    true",
+        "coproc NAME { git log --stdin; } <.env",
+    ),
 )
+
+
+@unittest.skipUnless(BASH and JQ, "the gate is a bash script written in terms of jq")
+class LeadingParenTests(GateRunner, unittest.TestCase):
+    """A `(` that opens the string is read without a bash error (#502)."""
+
+    def test_a_leading_subshell_prints_no_bash_error(self) -> None:
+        # The array check read `name_assignments[idx - 1]` at index 0, which
+        # bash reports as `bad array subscript` on stderr.
+        for command in ("( git log -1 )", "(git log -1) 2>&1"):
+            with self.subTest(command=command):
+                result = self.run_gate(command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("bad array subscript", result.stderr)
 
 
 # The reserved words that open a compound command, and the two (`time`, `!`)
@@ -7257,9 +7384,11 @@ class CorpusTests(GateRunner, unittest.TestCase):
         # `(git diff HEAD) >cosign.pub` and `{ git log --stdin; } <cosign.key`
         # write and read the same files as the refused `git diff HEAD
         # >cosign.pub` and `git log --stdin <cosign.key`, but the redirection
-        # stands outside the git command, and the gate does not charge it to
-        # git (issue #246). It does not need to while nothing here reaches
-        # those strings: Claude Code asks before it runs any command that
+        # stands outside the git command. The gate did not charge it to git
+        # (issue #246) until #502, which reads a redirection after a group with
+        # the rule of the commands inside it; this check stays as a second
+        # line for the shapes that reading does not model. It did not need to
+        # while nothing here reaches those strings: Claude Code asks before it runs any command that
         # contains a subshell or a brace group, whatever the allow rows say
         # about the command inside ("Contains subshell", "Contains
         # compound_statement"). Checked on 2.1.273 and 2.1.280 with
