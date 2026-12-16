@@ -413,6 +413,8 @@ brace_would_expand() {
 raw_words=()
 words=()
 kinds=()
+body_flags=()     # per entry: 1 for a word of a here-document body, which is text
+in_body=0          # the character being read is inside a body, its closing newline too
 redirects=() # the operator, for a `target`; empty for anything else
 globs=()     # 1 when the word carries a `*`, `?`, `[` or extglob bash would expand
 offsets=()   # where each entry starts in the command string
@@ -442,6 +444,7 @@ push_word() {
   raw_words+=("${raw_word}")
   words+=("${raw_word//[\'\"\\]/}")
   kinds+=("$1")
+  body_flags+=("${in_body}")
   redirects+=("${2-}")
   globs+=("${raw_glob}")
   offsets+=("${raw_start}")
@@ -508,6 +511,7 @@ push_sep() {
   raw_words+=('')
   words+=("$1")
   kinds+=(sep)
+  body_flags+=($((heredoc_end >= 0)))
   redirects+=('')
   globs+=(0)
   offsets+=("${i}")
@@ -954,6 +958,7 @@ raw_ansi='' # 1 inside `$'...'`, where a backslash escapes the next character
 for ((i = 0; i < ${#command_string}; i++)); do
   ch="${command_string:i:1}"
   next="${command_string:i+1:1}"
+  in_body=$((heredoc_end >= 0))
   # The end of the here-document bodies: whatever quote a body opened, and
   # the plain-text reading of a body bash expands, stop here.
   if ((i == heredoc_end)); then
@@ -3210,6 +3215,9 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
       ((${git_words[idx]:-0})) && group_reads[g]=1
     done
   fi
+  # A body line is text to bash: a `}` or `fi` in one closes nothing, and a
+  # redirection in one is no redirection of the group.
+  ((${body_flags[idx]:-0})) && continue
   closed_kind=''
   top=$((${#group_kinds[@]} - 1))
   top_kind=''
@@ -3367,6 +3375,13 @@ done
 # shellcheck disable=SC2016 # the backticks quote command spellings for the reader
 EXEC_STDIN_MSG='blocked: an exec in this string opens a file for reading (<FILE, N<FILE, <>FILE), and an exec that keeps the shell (it runs no command, or its command fails under shopt -s execfail) opens it for the shell itself, so every later command of the string inherits it: `exec <.env; git log --stdin` and `exec 3<.env; git log --stdin <&3` print the first line of the file as a bad revision exactly as `git log --stdin <.env` does, past the Read(...) deny rules in .claude/settings.json. An exec in the text of an eval or the action of a trap runs in this shell too, and a child shell (`bash -c`) inherits the descriptor. This string also runs git, so the exec is refused. Name revisions and paths as arguments instead. exec </dev/null opens nothing to print and is not affected.'
 
+# An `exec` with an output redirection is the write twin: `exec >.env; git
+# diff HEAD` makes the file the shell's standard output, so git's diff is
+# written into it exactly as `git diff HEAD >.env` writes it. Refused the same
+# way, wherever the exec stands in a string that names git. A descriptor form
+# (`exec 2>&1`, `exec >&-`) and /dev/null open no file to write.
+EXEC_STDOUT_MSG='blocked: an exec in this string opens a file for writing (>FILE, >>FILE, >|FILE, &>FILE, N>FILE), and an exec that keeps the shell opens it for the shell itself, so every later command of the string writes to it: `exec >.env; git diff HEAD` writes the diff into .env exactly as the refused `git diff HEAD >.env` does. This string also runs git, so the exec is refused. Descriptor forms (2>&1, >&2, >&-) and /dev/null are not affected.'
+
 # Whether a command text, quotes already removed, holds an `exec` with an
 # input redirection from a path other than /dev/null. `<<`, `<<<` and `<&N`
 # open no path; a `(` or `)` ends the command as a `;` does.
@@ -3388,18 +3403,24 @@ text_execs_an_input() {
 if [[ "${normalized}" =~ ${git_name_re} ]]; then
   seg_exec=0   # a word of this command is exec
   seg_opens=0  # a redirection of this command reads a path other than /dev/null
+  seg_writes=0 # a redirection of this command writes a path other than /dev/null
   seg_runs=0   # this command is an eval or a trap, whose words are shell text
   for ((idx = 0; idx <= ${#words[@]}; idx++)); do
     if ((idx == ${#words[@]})) || [[ "${kinds[idx]}" == sep ]]; then
       ((seg_exec && seg_opens)) && refuse "${EXEC_STDIN_MSG}"
+      ((seg_exec && seg_writes)) && refuse "${EXEC_STDOUT_MSG}"
       seg_exec=0
       seg_opens=0
+      seg_writes=0
       seg_runs=0
       continue
     fi
     if [[ "${kinds[idx]}" == target ]]; then
       if [[ "${redirects[idx]}" == '<' || "${redirects[idx]}" == '<>' ]] && [[ "${words[idx]}" != /dev/null ]]; then
         seg_opens=1
+      fi
+      if [[ "${redirects[idx]}" != '<>' && "${words[idx]}" != /dev/null ]] && redirection_writes_a_path "${redirects[idx]}" "${words[idx]}"; then
+        seg_writes=1
       fi
       continue
     fi
