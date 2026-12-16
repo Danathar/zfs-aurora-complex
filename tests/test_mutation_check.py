@@ -1479,6 +1479,170 @@ class MainTests(unittest.TestCase):
             self.assertEqual(listed, "")
 
 
+class BudgetTests(unittest.TestCase):
+    """The time budget: a run stops starting mutants when it is spent (#504)."""
+
+    HOOK_SOURCE = b"a=1\r\nb=1\n[[ x == y ]]\n"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / HOOK).parent.mkdir(parents=True)
+        (self.root / HOOK).write_bytes(self.HOOK_SOURCE)
+        self.ledger = self.root / "ledger.json"
+        self.ledger.write_text(json.dumps({"accepted": []}))
+
+    def run_main(self, run_mutant, *extra, changed=(HOOK,), **patches):
+        def git(*args):
+            if "--name-only" in args:
+                return "".join(f"{name}\n" for name in changed)
+            return "@@ -1,2 +1,2 @@\n@@ -3 +3 @@\n"
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.multiple(
+            mutation_check,
+            ROOT=self.root,
+            git=git,
+            baseline=mock.Mock(),
+            run_mutant=run_mutant,
+            **patches,
+        ), mock.patch.object(mutation_check.os, "chdir"), mock.patch.object(
+            mutation_check.os, "cpu_count", return_value=1
+        ), contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = mutation_check.main(
+                ["--base", "b", "--ledger", str(self.ledger), *extra]
+            )
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_the_default_budget_is_fifty_minutes(self) -> None:
+        self.assertEqual(mutation_check.BUDGET_SECONDS, 50 * 60)
+        with mock.patch.object(mutation_check.time, "monotonic", return_value=100.0):
+            self.run_main(mock.Mock(return_value="killed"))
+            self.assertIsNone(mutation_check.deadline)
+
+    def test_the_budget_is_counted_from_the_start_of_the_run(self) -> None:
+        seen = []
+
+        def run_mutant(tests, cwd):
+            seen.append(mutation_check.deadline)
+            return "killed"
+
+        with mock.patch.object(mutation_check.time, "monotonic", return_value=100.0):
+            self.run_main(run_mutant, "--budget-seconds", "30")
+        self.assertEqual(seen, [130.0] * 3)
+
+    def test_a_budget_of_zero_runs_no_mutant_and_fails_with_the_unrun_count(self) -> None:
+        run_mutant = mock.Mock(return_value="killed")
+        code, out, err = self.run_main(run_mutant, "--budget-seconds", "0")
+        run_mutant.assert_not_called()
+        self.assertEqual(code, 1)
+        self.assertIn(f"- `{HOOK}`: 3 unrun", out)
+        self.assertIn("3 mutant(s) never ran", out)
+        self.assertIn("--budget-seconds budget of 0 seconds", out)
+        self.assertNotIn("No surviving mutant outside the ledger.", out)
+        self.assertIn("--budget-seconds budget of 0 seconds with 3 mutant(s) unrun and 0 file(s) not started", err)
+        self.assertEqual((self.root / HOOK).read_bytes(), self.HOOK_SOURCE)
+
+    def test_a_budget_that_runs_out_part_way_reports_the_finished_mutants(self) -> None:
+        def run_mutant(tests, cwd):
+            # The budget is spent while the first mutant runs.
+            mutation_check.deadline = time.monotonic() - 1
+            return "survived"
+
+        code, out, err = self.run_main(run_mutant)
+        self.assertEqual(code, 1)
+        self.assertIn(f"- `{HOOK}`: 1 survived, 2 unrun", out)
+        self.assertIn("2 mutant(s) never ran", out)
+        self.assertIn(f"| `{HOOK}:1` | `bash/FlipFlag_1_0` | `a=1` |", out)
+        self.assertIn("2 mutant(s) unrun", err)
+
+    def test_a_timeout_after_the_budget_is_spent_is_not_run_again(self) -> None:
+        runs = []
+
+        def run_mutant(tests, cwd):
+            runs.append(cwd)
+            mutation_check.deadline = time.monotonic() - 1
+            return "timeout"
+
+        code, out, _ = self.run_main(run_mutant)
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(code, 1)
+        self.assertIn(f"- `{HOOK}`: 3 unrun", out)
+
+    def test_a_module_after_the_hook_is_not_started_once_the_hook_spent_the_budget(self) -> None:
+        def run_mutant(tests, cwd):
+            mutation_check.deadline = time.monotonic() - 1
+            return "killed"
+
+        check = mock.Mock(return_value=({"killed": 1}, []))
+        importing = mock.Mock(return_value=("tests/test_m.py",))
+        code, out, err = self.run_main(
+            run_mutant,
+            changed=(HOOK, "shared/m.py"),
+            check=check,
+            importing_tests=importing,
+        )
+        check.assert_not_called()
+        self.assertEqual(code, 1)
+        self.assertIn(f"- `{HOOK}`: 1 killed, 2 unrun", out)
+        self.assertIn("- `shared/m.py`: 1 not started", out)
+        self.assertIn("2 mutant(s) never ran and 1 changed file(s) were not started", out)
+        self.assertIn("2 mutant(s) unrun and 1 file(s) not started", err)
+
+    def test_report_counts_a_file_not_started_as_a_finding_not_as_mutants(self) -> None:
+        text, new = mutation_check.report({"m.py": ({"not started": 1}, [])}, set())
+        self.assertIn("1 changed file(s) were not started", text)
+        self.assertNotIn("mutant(s) never ran", text)
+        self.assertEqual(new, 1)
+
+    def test_report_names_no_budget_when_none_is_given(self) -> None:
+        text, new = mutation_check.report({"m.py": ({"unrun": 1}, [])}, set())
+        self.assertIn("1 mutant(s) never ran", text)
+        self.assertEqual(new, 1)
+
+    def test_a_budget_that_lets_every_mutant_run_changes_nothing(self) -> None:
+        verdicts = iter(["killed", "survived", "killed"])
+        code, out, err = self.run_main(
+            lambda tests, cwd: next(verdicts), "--budget-seconds", "100000"
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(err, "")
+        self.assertNotIn("never ran", out)
+        self.assertIn(f"- `{HOOK}`: 2 killed, 1 survived", out)
+        self.assertIn(f"| `{HOOK}:2` | `bash/FlipFlag_1_0` | `b=1` |", out)
+        code, out, err = self.run_main(mock.Mock(return_value="killed"), "--budget-seconds", "100000")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"- `{HOOK}`: 3 killed", out)
+        self.assertIn("No surviving mutant outside the ledger.", out)
+
+    def test_the_in_place_run_leaves_the_rest_unrun_once_the_budget_is_spent(self) -> None:
+        target = "x.yml"
+        original = b"a: 1\nb: 2\n"
+        (self.root / target).write_bytes(original)
+        mutants = [(1, "yaml/DeleteLine", None), (2, "yaml/DeleteLine", None)]
+
+        def run_mutant(tests):
+            mutation_check.deadline = time.monotonic() - 1
+            return "killed"
+
+        with mock.patch.multiple(
+            mutation_check, ROOT=self.root, run_mutant=run_mutant, deadline=None
+        ):
+            counts, found = mutation_check.mutate_in_place(target, ("t.py",), mutants)
+        self.assertEqual((counts, found), ({"killed": 1, "unrun": 1}, []))
+        self.assertEqual((self.root / target).read_bytes(), original)
+
+    def test_the_report_counts_the_unrun_mutants_as_a_finding(self) -> None:
+        text, findings = report({"a.py": ({"killed": 1, "unrun": 4}, [])}, set(), 3000.0)
+        self.assertEqual(findings, 1)
+        self.assertIn("- `a.py`: 1 killed, 4 unrun", text)
+        self.assertIn(
+            "4 mutant(s) never ran: the run reached its --budget-seconds budget of 3000 seconds",
+            text,
+        )
+
+
 class MeasuredTests(unittest.TestCase):
     def test_mutates_exactly_the_paths_test_yml_measures_for_coverage(self) -> None:
         workflow = (ROOT / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
