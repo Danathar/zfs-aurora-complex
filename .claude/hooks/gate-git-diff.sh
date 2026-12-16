@@ -3360,13 +3360,29 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
       ;;
     *)
       [[ "${words[idx]}" =~ ^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?= ]] || group_command=0
-      if [[ " ${writing_functions} " == *" ${words[idx]} "* ]]; then
+      call_name="${words[idx]}"
+      if [[ "${call_name}" == eval ]]; then
+        # `eval f >.env`: bash runs the text as this shell's commands and
+        # applies the eval's redirections to the function it names, so the
+        # eval is held to the call rules when its text begins with the name.
+        # read_eval drops the eval's own redirections from its reading.
+        call_name=''
+        for ((k = idx + 1; k < ${#words[@]}; k++)); do
+          [[ "${kinds[k]}" == sep ]] && break
+          [[ "${kinds[k]}" == word ]] || continue
+          call_name="${raw_words[k]//[\'\"\\]/}"
+          [[ "${call_name}" == -- ]] && continue
+          call_name="${call_name%%[[:space:]]*}"
+          break
+        done
+      fi
+      if [[ -n "${call_name}" && " ${writing_functions} " == *" ${call_name} "* ]]; then
         # A call of a function whose body runs git or a gated prefix.
         closed_kind=call
         closed_name=''
         closed_writes=1
         closed_reads=0 # a call reads only if the function's body runs git
-        [[ " ${reading_functions} " == *" ${words[idx]} "* ]] && closed_reads=1
+        [[ " ${reading_functions} " == *" ${call_name} "* ]] && closed_reads=1
         for ((g = 0; g < ${#group_kinds[@]}; g++)); do
           group_writes[g]=1
           ((closed_reads)) && group_reads[g]=1
