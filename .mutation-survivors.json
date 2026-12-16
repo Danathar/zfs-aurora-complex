@@ -126,6 +126,12 @@
       "operator": "core/ReplaceBinaryOperator_Mul_Div",
       "line": "def _read_with_retries(read: Callable[[], T], *, deadline: float) -> T:",
       "reason": "The mutant turns the keyword-only marker `*` into the positional-only marker `/`, so `read` can no longer be passed by keyword. Both callers pass `read` first and `deadline` by keyword, which both signatures accept, so no input tells them apart."
+    },
+    {
+      "module": ".claude/hooks/gate-git-diff.sh",
+      "operator": "bash/FlipFlag_0_1",
+      "line": "in_body=0          # the character being read is inside a body, its closing newline too",
+      "reason": "in_body is set from heredoc_end at the top of every pass of the character loop, before push_word can read it, and the one call after the loop (end_word) returns without pushing when raw_word is empty, which is the only case where the loop never ran. Its starting value is never read."
     }
   ]
 }
