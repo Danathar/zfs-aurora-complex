@@ -3363,17 +3363,28 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
       call_name="${words[idx]}"
       if [[ "${call_name}" == eval ]]; then
         # `eval f >.env`: bash runs the text as this shell's commands and
-        # applies the eval's redirections to the function it names, so the
-        # eval is held to the call rules when its text begins with the name.
-        # read_eval drops the eval's own redirections from its reading.
-        call_name=''
+        # applies the eval's redirections to every command in it, so the eval
+        # is held to the call rules when any command of its text is a
+        # function that runs git. The operands are joined as read_eval joins
+        # them, split on whitespace and `;&|(){}`, and a NAME=value prefix
+        # is not a command. read_eval drops the eval's own redirections.
+        eval_text=''
         for ((k = idx + 1; k < ${#words[@]}; k++)); do
           [[ "${kinds[k]}" == sep ]] && break
           [[ "${kinds[k]}" == word ]] || continue
-          call_name="${raw_words[k]//[\'\"\\]/}"
-          [[ "${call_name}" == -- ]] && continue
-          call_name="${call_name%%[[:space:]]*}"
-          break
+          eval_text+=" ${raw_words[k]//[\'\"\\]/}"
+        done
+        call_name=''
+        eval_split='[;&|(){}]'
+        eval_text="${eval_text//${eval_split}/ }"
+        read -ra eval_tokens <<<"${eval_text}"
+        for eval_token in "${eval_tokens[@]}"; do
+          [[ "${eval_token}" == -- ]] && continue
+          [[ "${eval_token}" =~ ^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?= ]] && continue
+          if [[ " ${writing_functions} " == *" ${eval_token} "* ]]; then
+            call_name="${eval_token}"
+            break
+          fi
         done
       fi
       if [[ -n "${call_name}" && " ${writing_functions} " == *" ${call_name} "* ]]; then
