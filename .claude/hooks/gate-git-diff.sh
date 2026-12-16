@@ -3365,7 +3365,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
         closed_kind=call
         closed_name=''
         closed_writes=1
-        closed_reads=0
+        closed_reads=0 # a call reads only if the function's body runs git
         [[ " ${reading_functions} " == *" ${words[idx]} "* ]] && closed_reads=1
         for ((g = 0; g < ${#group_kinds[@]}; g++)); do
           group_writes[g]=1
