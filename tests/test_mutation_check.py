@@ -988,6 +988,27 @@ class CheckYamlTests(unittest.TestCase):
         baseline.assert_not_called()
         self.assertEqual(self.path.read_bytes(), self.original)
 
+    def skipped(self, diff: str):
+        git = mock.Mock(return_value=diff)
+        run_mutant, baseline = mock.Mock(), mock.Mock()
+        with mock.patch.multiple(
+            mutation_check, ROOT=self.root, git=git, run_mutant=run_mutant, baseline=baseline
+        ):
+            result = mutation_check.skipped_result(self.TARGET, "origin/main")
+        git.assert_called_once_with("diff", "-U0", "origin/main", "--", self.TARGET)
+        run_mutant.assert_not_called()
+        baseline.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), self.original)
+        return result
+
+    def test_a_workflow_skipped_by_the_budget_counts_its_mutants_as_unrun(self) -> None:
+        # Line 4 has two mutants (DeleteLine, EmptyValue): both are unrun, not
+        # one file "not started" as a Python module would be.
+        self.assertEqual(self.skipped("@@ -4 +4 @@\n"), ({"unrun": 2}, []))
+
+    def test_a_workflow_skipped_by_the_budget_with_no_mutant_counts_nothing(self) -> None:
+        self.assertEqual(self.skipped("@@ -5 +5 @@\n"), ({}, []))
+
 
 class ConfigTextTests(unittest.TestCase):
     def values(self, text: str) -> dict[str, object]:
