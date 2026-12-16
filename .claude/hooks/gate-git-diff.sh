@@ -1347,6 +1347,7 @@ coproc_name_is_next() {
   esac
 }
 coproc_name_at=-1 # the entry coproc_name_is_next found to be a coprocess's NAME
+time_opts_at=-1   # the entry after a `time`, where its `-p` or `--` may stand
 
 is_wrapper() {
   case "$1" in
@@ -1555,8 +1556,17 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     continue
   fi
   case "${word}" in
-  '{' | '}' | '!' | if | then | else | elif | fi | do | done | while | until | time)
+  '{' | '}' | '!' | if | then | else | elif | fi | do | done | while | until)
     continue # a keyword; the name is still to come
+    ;;
+  time)
+    # bash's `time` takes `-p` and then `--` before the command it times, so
+    # a word of either spelling next to it is an option and the name is still
+    # to come: `time -p { git diff HEAD; } >.env` reads the `-p` as the
+    # command's name otherwise, and the git in the group is no command to
+    # any scan below (#502).
+    time_opts_at=$((idx + 1))
+    continue
     ;;
   coproc)
     # `coproc NAME { git diff HEAD; }`: bash reads a NAME after coproc only
@@ -1570,6 +1580,10 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     ;;
   *) ;;
   esac
+  if ((idx == time_opts_at)) && [[ "${raw_word}" == -p || "${raw_word}" == -- ]]; then
+    [[ "${raw_word}" == -p ]] && time_opts_at=$((idx + 1))
+    continue
+  fi
   if ((idx == coproc_name_at)); then
     continue
   fi
