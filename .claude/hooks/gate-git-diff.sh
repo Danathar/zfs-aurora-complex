@@ -3361,6 +3361,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     *)
       [[ "${words[idx]}" =~ ^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?= ]] || group_command=0
       call_name="${words[idx]}"
+      eval_reads=0
       if [[ "${call_name}" == eval ]]; then
         # `eval f >.env`: bash runs the text as this shell's commands and
         # applies the eval's redirections to every command in it, so the eval
@@ -3375,15 +3376,19 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
           eval_text+=" ${raw_words[k]//[\'\"\\]/}"
         done
         call_name=''
-        eval_split='[;&|(){}]'
+        eval_split=$'[;&|(){}\n]'
+        eval_reads=0
         eval_text="${eval_text//${eval_split}/ }"
         read -ra eval_tokens <<<"${eval_text}"
         for eval_token in "${eval_tokens[@]}"; do
           [[ "${eval_token}" == -- ]] && continue
           [[ "${eval_token}" =~ ^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?= ]] && continue
           if [[ " ${writing_functions} " == *" ${eval_token} "* ]]; then
-            call_name="${eval_token}"
-            break
+            [[ -n "${call_name}" ]] || call_name="${eval_token}"
+            # A call reads if any named function's body runs git.
+            if [[ " ${reading_functions} " == *" ${eval_token} "* ]]; then
+              eval_reads=1
+            fi
           fi
         done
       fi
@@ -3394,6 +3399,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
         closed_writes=1
         closed_reads=0 # a call reads only if the function's body runs git
         [[ " ${reading_functions} " == *" ${call_name} "* ]] && closed_reads=1
+        ((eval_reads)) && closed_reads=1
         for ((g = 0; g < ${#group_kinds[@]}; g++)); do
           group_writes[g]=1
           ((closed_reads)) && group_reads[g]=1

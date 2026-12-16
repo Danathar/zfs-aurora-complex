@@ -6684,6 +6684,27 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "redirection",
+        "f() { git diff HEAD; }; eval 'true\nf' >.env",
+        "refused",
+        "the eval's redirection reaches every command of its text: a newline separates the commands",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "f() { git diff HEAD; }; eval 'true' '\nf' >.env",
+        "refused",
+        "the eval's redirection reaches every command of its text: a newline inside a later operand",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "g() { gh pr view 1; }; f() { git log --stdin; }; eval 'g; f' <.env",
+        "refused",
+        "the eval's input redirection reaches the git in a later function, past one that does not run git",
+        "hands that file to every command inside the group",
+    ),
+    Row(
+        "redirection",
         "f() { git diff HEAD; }; eval 'f;' >.env",
         "refused",
         "the eval's redirection reaches every command of its text: a separator after the name",
