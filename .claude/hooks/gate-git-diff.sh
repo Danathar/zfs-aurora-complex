@@ -3377,7 +3377,6 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
         done
         call_name=''
         eval_split=$'[;&|(){}\n]'
-        eval_reads=0
         eval_text="${eval_text//${eval_split}/ }"
         read -ra eval_tokens <<<"${eval_text}"
         for eval_token in "${eval_tokens[@]}"; do

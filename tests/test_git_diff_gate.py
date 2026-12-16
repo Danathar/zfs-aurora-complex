@@ -6759,6 +6759,24 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "redirection",
+        "f() { git log -1; }; eval f 2>&1",
+        "allowed",
+        "2>&1 on an eval of the call names a descriptor and opens no path",
+    ),
+    Row(
+        "redirection",
+        "f() { echo hi; }; eval 'true\nf' >out.txt",
+        "allowed",
+        "an eval of a function with no checked command writes no checked command's output",
+    ),
+    Row(
+        "redirection",
+        "g() { gh pr view 1; }; eval 'true; g' <README.md",
+        "allowed",
+        "only git is held to the input rule, and no function named in the eval's text runs git",
+    ),
+    Row(
+        "redirection",
         "f() { echo hi; }; f >out.txt; git log -1",
         "allowed",
         "a function with no checked command in its body writes no checked command's output",
@@ -7903,6 +7921,18 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         '    writing_functions+=" ${closed_name}"',
         "    true",
         "f() { git diff HEAD; }; f >.env",
+    ),
+    (
+        "a newline as a separator in an eval's text",
+        r"eval_split=$'[;&|(){}\n]'",
+        "eval_split='[;&|(){}]'",
+        "f() { git diff HEAD; }; eval 'true\nf' >.env",
+    ),
+    (
+        "the input rule on every function named in an eval's text",
+        "((eval_reads)) && closed_reads=1",
+        "true",
+        "g() { gh pr view 1; }; f() { git log --stdin; }; eval 'g; f' <.env",
     ),
     (
         "stepping over a coprocess NAME in the name scan",
