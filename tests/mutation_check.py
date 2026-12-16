@@ -610,7 +610,7 @@ def report(
         out += [
             (
                 f"{unrun} mutant(s) never ran: the run reached its --budget-seconds budget "
-                f"of {budget:g} seconds, so the list of survivors below may be incomplete "
+                f"of {'the' if budget is None else format(budget, 'g')} seconds, so the list of survivors below may be incomplete "
                 "and the run fails."
             ),
             "",
@@ -901,6 +901,10 @@ def main(argv=None) -> int:
     try:
         with tempfile.TemporaryDirectory() as workdir:
             for target in sorted(changed):
+                if out_of_time():
+                    # Spent: start nothing, not even a baseline or a cosmic-ray run.
+                    results[target] = ({"unrun": 1}, [])
+                    continue
                 if target == HOOK:
                     results[target] = check_hook(args.base)
                     continue
