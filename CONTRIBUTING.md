@@ -316,6 +316,15 @@ file's path (for a workflow, or its directory and quoted file name apart), or
 for an action its directory. A changed line of that form in a
 file no test names is reported on its own (#349).
 
+A run has a time budget, `--budget-seconds` (default 3000, fifty minutes, so it
+ends before the 60 minutes the job is given). When it is spent no new hook or
+workflow mutant starts, the ones running finish or time out, and the report
+covers the mutants that finished and says how many never ran. A run that spent
+its budget with a mutant unrun fails with a message naming the budget, so a
+partial run never reads as a pass; the survivors it found are still listed. The
+cosmic-ray run of a Python module cannot be stopped part way and is not bounded
+by it (#504).
+
 For each mutant it lists, either add a test that fails against it, or add it to
 [`.mutation-survivors.json`](./.mutation-survivors.json) with the reason it
 cannot matter: no input can tell it apart from the original, or it only makes a
