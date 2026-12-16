@@ -3299,7 +3299,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
       ;;
     function)
       group_function=1
-      group_command=0
+      group_command=0 # never read: the entry after function sets it before any test of it
       ;;
     '!' | then | else | elif | do) ;;
     time) group_time=1 ;;

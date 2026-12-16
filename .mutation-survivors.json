@@ -26,6 +26,66 @@
       "reason": "quoted_extglob is read only once quoted_resync is 1, and only quoted_substitution sets quoted_resync; its one caller sets quoted_extglob=${extglob_depth} on the line before it calls it, so the starting value is never read."
     },
     {
+      "module": ".claude/hooks/gate-git-diff.sh",
+      "operator": "bash/DropCaseAlternative_then",
+      "line": "if | then | else | elif | fi | do | done | while | until | for | select | case | 'esac' | in | function | time | coproc) return 1 ;;",
+      "reason": "Dropped from this list, then followed by what opens a group is read as the coprocess's NAME and stepped over. Kept, it is read as the keyword, and both scans treat then where a command name stands as a keyword that leaves the name still to come: the command-name scan steps over it in its keyword list before it looks at the NAME, and the grouped-redirection scan does nothing for it. So the word after it is read the same way either way."
+    },
+    {
+      "module": ".claude/hooks/gate-git-diff.sh",
+      "operator": "bash/DropCaseAlternative_else",
+      "line": "if | then | else | elif | fi | do | done | while | until | for | select | case | 'esac' | in | function | time | coproc) return 1 ;;",
+      "reason": "Dropped from this list, else followed by what opens a group is read as the coprocess's NAME and stepped over. Kept, it is read as the keyword, and both scans treat else where a command name stands as a keyword that leaves the name still to come: the command-name scan steps over it in its keyword list before it looks at the NAME, and the grouped-redirection scan does nothing for it. So the word after it is read the same way either way."
+    },
+    {
+      "module": ".claude/hooks/gate-git-diff.sh",
+      "operator": "bash/DropCaseAlternative_elif",
+      "line": "if | then | else | elif | fi | do | done | while | until | for | select | case | 'esac' | in | function | time | coproc) return 1 ;;",
+      "reason": "Dropped from this list, elif followed by what opens a group is read as the coprocess's NAME and stepped over. Kept, it is read as the keyword, and both scans treat elif where a command name stands as a keyword that leaves the name still to come: the command-name scan steps over it in its keyword list before it looks at the NAME, and the grouped-redirection scan does nothing for it. So the word after it is read the same way either way."
+    },
+    {
+      "module": ".claude/hooks/gate-git-diff.sh",
+      "operator": "bash/DropCaseAlternative_do",
+      "line": "if | then | else | elif | fi | do | done | while | until | for | select | case | 'esac' | in | function | time | coproc) return 1 ;;",
+      "reason": "Dropped from this list, do followed by what opens a group is read as the coprocess's NAME and stepped over. Kept, it is read as the keyword, and both scans treat do where a command name stands as a keyword that leaves the name still to come: the command-name scan steps over it in its keyword list before it looks at the NAME, and the grouped-redirection scan does nothing for it. So the word after it is read the same way either way."
+    },
+    {
+      "module": ".claude/hooks/gate-git-diff.sh",
+      "operator": "bash/DropCaseAlternative_time",
+      "line": "if | then | else | elif | fi | do | done | while | until | for | select | case | 'esac' | in | function | time | coproc) return 1 ;;",
+      "reason": "Dropped, `coproc time {` steps over time as a NAME; kept, time is read as the keyword. The command-name scan steps over time in its keyword list either way, and in the grouped-redirection scan time only marks that a `-p` or `--` after it is its option. Only a word that opens a group makes the mutant step over time, and none of them is `-p` or `--`, so the group after it is opened the same way."
+    },
+    {
+      "module": ".claude/hooks/gate-git-diff.sh",
+      "operator": "bash/DropCaseAlternative_coproc",
+      "line": "if | then | else | elif | fi | do | done | while | until | for | select | case | 'esac' | in | function | time | coproc) return 1 ;;",
+      "reason": "Dropped, the outer coproc of `coproc coproc {` steps over the inner one as a NAME; kept, the inner coproc is read again, and asks whether the word after it is a NAME. That word opens a group (the mutant needs it to), and no such word ({, (, [[, if, for, while, until, select, case) is a NAME, so the inner coproc steps over nothing and the group is read the same way. The command-name scan reads coproc in its keyword list before it looks at the NAME, so it is the same there too."
+    },
+    {
+      "module": ".claude/hooks/gate-git-diff.sh",
+      "operator": "bash/DropCaseAlternative_'[['",
+      "line": "'{' | '[[' | if | for | while | until | select | case) return 0 ;;",
+      "reason": "Dropped, the NAME in `coproc NAME [[ ... ]]` is read as the command coproc runs instead of being stepped over, which can only refuse more. The grouped-redirection scan ends in the same state, since `[[` opens no group it tracks and both NAME and `[[` leave no command name to come; only the command-name scan differs, by reading one more word as a name."
+    },
+    {
+      "module": ".claude/hooks/gate-git-diff.sh",
+      "operator": "bash/FlipFlag_0_1",
+      "line": "closed_writes=0",
+      "reason": "closed_writes is read only after closed_kind is set, and pop_group sets both together, so its starting value is never read."
+    },
+    {
+      "module": ".claude/hooks/gate-git-diff.sh",
+      "operator": "bash/FlipFlag_0_1",
+      "line": "closed_reads=0",
+      "reason": "closed_reads is read only after closed_kind is set, and pop_group sets both together, so its starting value is never read."
+    },
+    {
+      "module": ".claude/hooks/gate-git-diff.sh",
+      "operator": "bash/FlipFlag_0_1",
+      "line": "group_command=0 # never read: the entry after function sets it before any test of it",
+      "reason": "After function, group_function is 1. The next entry is a redirection target, which reads nothing, a separator, whose every branch sets group_command, or a word, which goes to the group_function branch that sets group_command to 1 before anything tests it. So the value set here is never read."
+    },
+    {
       "module": "ci_tools/zfs_release.py",
       "operator": "core/ReplaceComparisonOperator_Gt_GtE",
       "line": "elif latest_line > floor:",
