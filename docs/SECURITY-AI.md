@@ -322,7 +322,11 @@ write a file, or run a program, that a prefix rule cannot see.
   the `fi`, `done` or `esac` of an if, a loop or a case is held to the rule of
   the git or allow-listed command inside (`{ git diff HEAD; } >.env`,
   `( git log --stdin ) <.env`, `coproc NAME { git diff HEAD; } >.env`), while
-  `{ git log -1; } 2>&1` still runs. An `exec` with an input redirection from
+  `{ git log -1; } 2>&1` still runs. A function's body is such a group, and
+  bash applies a redirection on a call of the function to it, so a call of a
+  function whose body runs git or an allow-listed command is held to the same
+  rule (`f() { git diff HEAD; }; f >.env`, `f() { git log --stdin; }; f <.env`),
+  while `f 2>&1` and `f >/dev/null` still run. An `exec` with an input redirection from
   any path but `/dev/null` (`exec <.env`, `exec 3<.env`) opens the file for
   every later command of the shell, so it is refused in a string that also runs
   git, including an exec in the text of an `eval` or the action of a `trap`
