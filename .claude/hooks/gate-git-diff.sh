@@ -3181,10 +3181,13 @@ group_writes=() # 1 once git or a gated prefix runs inside it
 group_reads=()  # 1 once git runs inside it
 case_states=()  # for a case: head before its `in`, pattern where a pattern stands, body in a clause
 group_names=()  # the function a group is the body of, or empty
+group_calls=()  # per open group: space-separated command names run inside it
 closed_kind=''  # the group pop_group ended, and what ran inside it
 closed_writes=0
 closed_reads=0
 closed_name=''
+closed_calls=''
+declare -A function_calls=() # per defined function: the command names its body runs
 function_name=''     # the function whose body the next group opens
 writing_functions='' # space-separated names of functions whose body runs git or a gated prefix
 reading_functions='' # ... and those whose body runs git
@@ -3196,7 +3199,29 @@ push_group() {
   group_reads+=(0)
   case_states+=(head)
   group_names+=("${function_name}")
+  group_calls+=('')
   function_name=''
+}
+
+# Sets res_writes and res_reads for a call of $1: 1 when the function, or
+# any function its body calls, however deep and whether defined before or
+# after its caller, runs git or a gated prefix (writes) or git (reads).
+# Bash looks a function up when it is called, so `g() { f; }; f() { git
+# diff HEAD; }; g >.env` runs git under the redirection.
+resolve_call() {
+  local queue="$1" visited='' n
+  res_writes=0
+  res_reads=0
+  while [[ -n "${queue// /}" ]]; do
+    n="${queue%% *}"
+    queue="${queue#"${n}"}"
+    queue="${queue# }"
+    [[ -n "${n}" && " ${visited} " != *" ${n} "* ]] || continue
+    visited+=" ${n}"
+    [[ " ${writing_functions} " == *" ${n} "* ]] && res_writes=1
+    [[ " ${reading_functions} " == *" ${n} "* ]] && res_reads=1
+    queue+=" ${function_calls[${n}]:-}"
+  done
 }
 
 # Ends the innermost open group whose kind is one of the space-separated
@@ -3213,8 +3238,9 @@ pop_group() {
     closed_writes="${group_writes[p]}"
     closed_reads="${group_reads[p]}"
     closed_name="${group_names[p]}"
+    closed_calls="${group_calls[p]}"
     while ((${#group_kinds[@]} > p)); do
-      unset 'group_kinds[-1]' 'group_starts[-1]' 'group_writes[-1]' 'group_reads[-1]' 'case_states[-1]' 'group_names[-1]'
+      unset 'group_kinds[-1]' 'group_starts[-1]' 'group_writes[-1]' 'group_reads[-1]' 'case_states[-1]' 'group_names[-1]' 'group_calls[-1]'
     done
     return 0
   done
@@ -3361,6 +3387,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     *)
       [[ "${words[idx]}" =~ ^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?= ]] || group_command=0
       call_name="${words[idx]}"
+      seen_calls=''
       eval_reads=0
       if [[ "${call_name}" == eval ]]; then
         # `eval f >.env`: bash runs the text as this shell's commands and
@@ -3382,22 +3409,30 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
         for eval_token in "${eval_tokens[@]}"; do
           [[ "${eval_token}" == -- ]] && continue
           [[ "${eval_token}" =~ ^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?= ]] && continue
-          if [[ " ${writing_functions} " == *" ${eval_token} "* ]]; then
+          seen_calls+=" ${eval_token}"
+          resolve_call "${eval_token}"
+          if ((res_writes)); then
             [[ -n "${call_name}" ]] || call_name="${eval_token}"
             # A call reads if any named function's body runs git.
-            if [[ " ${reading_functions} " == *" ${eval_token} "* ]]; then
-              eval_reads=1
-            fi
+            ((res_reads)) && eval_reads=1
           fi
         done
+      else
+        seen_calls="${call_name}"
       fi
-      if [[ -n "${call_name}" && " ${writing_functions} " == *" ${call_name} "* ]]; then
+      for ((g = 0; g < ${#group_kinds[@]}; g++)); do
+        group_calls[g]+=" ${seen_calls}"
+      done
+      res_writes=0
+      res_reads=0
+      [[ -n "${call_name}" ]] && resolve_call "${call_name}"
+      if ((res_writes)); then
         # A call of a function whose body runs git or a gated prefix.
         closed_kind=call
         closed_name=''
         closed_writes=1
         closed_reads=0 # a call reads only if the function's body runs git
-        [[ " ${reading_functions} " == *" ${call_name} "* ]] && closed_reads=1
+        ((res_reads)) && closed_reads=1
         ((eval_reads)) && closed_reads=1
         for ((g = 0; g < ${#group_kinds[@]}; g++)); do
           group_writes[g]=1
@@ -3406,6 +3441,9 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
       fi
       ;;
     esac
+  fi
+  if [[ -n "${closed_kind}" && -n "${closed_name}" && "${closed_kind}" != call ]]; then
+    function_calls[${closed_name}]+=" ${closed_calls}"
   fi
   if [[ -n "${closed_kind}" && -n "${closed_name}" ]] && ((closed_writes)); then
     writing_functions+=" ${closed_name}"
