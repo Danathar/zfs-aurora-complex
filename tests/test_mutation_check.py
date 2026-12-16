@@ -1537,11 +1537,11 @@ class BudgetTests(unittest.TestCase):
         code, out, err = self.run_main(run_mutant, "--budget-seconds", "0")
         run_mutant.assert_not_called()
         self.assertEqual(code, 1)
-        self.assertIn(f"- `{HOOK}`: 1 unrun", out)
-        self.assertIn("1 mutant(s) never ran", out)
+        self.assertIn(f"- `{HOOK}`: 3 unrun", out)
+        self.assertIn("3 mutant(s) never ran", out)
         self.assertIn("--budget-seconds budget of 0 seconds", out)
         self.assertNotIn("No surviving mutant outside the ledger.", out)
-        self.assertIn("--budget-seconds budget of 0 seconds with 1 mutant(s) unrun", err)
+        self.assertIn("--budget-seconds budget of 0 seconds with 3 mutant(s) unrun and 0 file(s) not started", err)
         self.assertEqual((self.root / HOOK).read_bytes(), self.HOOK_SOURCE)
 
     def test_a_budget_that_runs_out_part_way_reports_the_finished_mutants(self) -> None:
@@ -1586,9 +1586,15 @@ class BudgetTests(unittest.TestCase):
         check.assert_not_called()
         self.assertEqual(code, 1)
         self.assertIn(f"- `{HOOK}`: 1 killed, 2 unrun", out)
-        self.assertIn("- `shared/m.py`: 1 unrun", out)
-        self.assertIn("3 mutant(s) never ran", out)
-        self.assertIn("3 mutant(s) unrun", err)
+        self.assertIn("- `shared/m.py`: 1 not started", out)
+        self.assertIn("2 mutant(s) never ran and 1 changed file(s) were not started", out)
+        self.assertIn("2 mutant(s) unrun and 1 file(s) not started", err)
+
+    def test_report_counts_a_file_not_started_as_a_finding_not_as_mutants(self) -> None:
+        text, new = mutation_check.report({"m.py": ({"not started": 1}, [])}, set())
+        self.assertIn("1 changed file(s) were not started", text)
+        self.assertNotIn("mutant(s) never ran", text)
+        self.assertEqual(new, 1)
 
     def test_report_names_no_budget_when_none_is_given(self) -> None:
         text, new = mutation_check.report({"m.py": ({"unrun": 1}, [])}, set())

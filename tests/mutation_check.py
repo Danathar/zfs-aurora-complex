@@ -520,6 +520,28 @@ def unrun_count(results: dict[str, tuple[dict[str, int], list[dict]] | None]) ->
     return sum(result[0].get("unrun", 0) for result in results.values() if result)
 
 
+def not_started_count(results: dict[str, tuple[dict[str, int], list[dict]] | None]) -> int:
+    """How many changed files the spent time budget kept from starting at all."""
+    return sum(result[0].get("not started", 0) for result in results.values() if result)
+
+
+def skipped_result(target: str, base: str) -> tuple[dict[str, int], list[dict]]:
+    """The result for `target` when the budget is spent before it starts.
+
+    A hook or YAML file counts its mutants without running any, which is cheap.
+    A Python module has no cheap count (cosmic-ray has to be run to list them),
+    so it is a file not started rather than a number of mutants.
+    """
+    lines = changed_lines(git("diff", "-U0", base, "--", target))
+    source = lambda: (ROOT / target).read_bytes().decode("utf-8")  # noqa: E731
+    if target == HOOK:
+        return {"unrun": len(bash_mutants(source(), lines))}, []
+    if target.startswith(".github/"):
+        mutants = yaml_mutants(source(), lines)
+        return ({"unrun": len(mutants)} if mutants else {}), []
+    return {"not started": 1}, []
+
+
 def never_killed(result: dict | None) -> bool:
     """Whether a `cosmic-ray dump` result leaves its mutant unprotected.
 
@@ -586,7 +608,7 @@ def report(
     A result of None is a changed module no test file imports, or a changed
     workflow or action no test file names: every mutant in it would survive,
     so it counts as one finding without running any. Mutants the time `budget`
-    left unrun count as one more finding, and a line says how many.
+    left unrun, or a file it kept from starting, count as one more finding, and a line says how many.
     """
     out = ["## Mutation check", ""]
     if not results:
@@ -606,10 +628,16 @@ def report(
         new.extend(s for s in found if (s["module"], s["operator"], s["line"]) not in accepted)
     out.append("")
     unrun = unrun_count(results)
-    if unrun:
+    not_started = not_started_count(results)
+    if unrun or not_started:
+        what = []
+        if unrun:
+            what.append(f"{unrun} mutant(s) never ran")
+        if not_started:
+            what.append(f"{not_started} changed file(s) were not started")
         out += [
             (
-                f"{unrun} mutant(s) never ran: the run reached its --budget-seconds budget "
+                f"{' and '.join(what)}: the run reached its --budget-seconds budget "
                 f"of {'the' if budget is None else format(budget, 'g')} seconds, so the list of survivors below may be incomplete "
                 "and the run fails."
             ),
@@ -638,9 +666,9 @@ def report(
             line = s["line"].replace("|", "\\|")
             operator = s["operator"].replace("|", "\\|")
             out.append(f"| `{s['module']}:{s['line_number']}` | `{operator}` | `{line}` |")
-    elif not untested and not unrun:
+    elif not untested and not unrun and not not_started:
         out.append("No surviving mutant outside the ledger.")
-    return "\n".join(out).rstrip("\n") + "\n", len(untested) + len(new) + bool(unrun)
+    return "\n".join(out).rstrip("\n") + "\n", len(untested) + len(new) + bool(unrun or not_started)
 
 
 def git(*args: str) -> str:
@@ -903,7 +931,7 @@ def main(argv=None) -> int:
             for target in sorted(changed):
                 if out_of_time():
                     # Spent: start nothing, not even a baseline or a cosmic-ray run.
-                    results[target] = ({"unrun": 1}, [])
+                    results[target] = skipped_result(target, args.base)
                     continue
                 if target == HOOK:
                     results[target] = check_hook(args.base)
@@ -922,11 +950,11 @@ def main(argv=None) -> int:
         deadline = None
     text, new = report(results, accepted, args.budget_seconds)
     print(text, end="", flush=True)
-    if unrun_count(results):
+    if unrun_count(results) or not_started_count(results):
         print(
             f"mutation check: the run reached its --budget-seconds budget of "
-            f"{args.budget_seconds:g} seconds with {unrun_count(results)} mutant(s) unrun, "
-            "so it fails.",
+            f"{args.budget_seconds:g} seconds with {unrun_count(results)} mutant(s) unrun "
+            f"and {not_started_count(results)} file(s) not started, so it fails.",
             file=sys.stderr,
         )
     return 1 if new else 0
