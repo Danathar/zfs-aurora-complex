@@ -533,7 +533,7 @@ def skipped_result(target: str, base: str) -> tuple[dict[str, int], list[dict]]:
     so it is a file not started rather than a number of mutants.
     """
     lines = changed_lines(git("diff", "-U0", base, "--", target))
-    source = lambda: (ROOT / target).read_bytes().decode("utf-8")  # noqa: E731
+    source = lambda: (ROOT / target).read_bytes().decode("utf-8")
     if target == HOOK:
         return {"unrun": len(bash_mutants(source(), lines))}, []
     if target.startswith(".github/"):
