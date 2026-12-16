@@ -6004,6 +6004,577 @@ CORPUS: tuple[Row, ...] = (
         "local with an assignment counts as the export family, as declare does (stricter on purpose)",
         "export family",
     ),
+    # --- a redirection after a group, and an exec that opens a file (#502) --
+    #
+    # The shared corpus carries the brace, subshell, if, for, case and coproc
+    # forms; these are the other compound commands the same reading covers,
+    # and the allowed shapes next to them.
+    Row(
+        "redirection",
+        "while false; do git diff HEAD; done >.env",
+        "refused",
+        "bash opens the redirection after done for every command of the loop, "
+        "so the file is truncated before git starts",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "until true; do git log --stdin; done <.env",
+        "refused",
+        "the loop's commands read the file on standard input, and git log --stdin "
+        "prints its first line",
+        "hands that file to every command inside the group",
+    ),
+    Row(
+        "redirection",
+        "time { git diff HEAD; } >.env",
+        "refused",
+        "time leads the group, which still takes the redirection after its }",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "f() { git diff HEAD; } >.env; f",
+        "refused",
+        "a redirection on a function's body is opened each time the function runs",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "case x in\n  x) git log --stdin ;;\nesac <.env",
+        "refused",
+        "the case reads the file on standard input for the clause it runs; a newline "
+        "is no ;; and does not end the clause",
+        "hands that file to every command inside the group",
+    ),
+    Row(
+        "redirection",
+        "coproc NAME { git log --stdin; } <.env",
+        "refused",
+        "NAME is the coprocess's name, not a command, so the git inside the braces "
+        "is the command that reads the file",
+        "hands that file to every command inside the group",
+    ),
+    Row(
+        "redirection",
+        "coproc NAME ( git log --stdin ) <.env",
+        "refused",
+        "the subshell spelling of the coprocess group",
+        "hands that file to every command inside the group",
+    ),
+    Row(
+        "redirection",
+        "exec 3<>.env; git log --stdin <&3",
+        "refused",
+        "<> opens the file for reading as well, and git reads it through descriptor 3",
+        "an exec in this string opens a file for reading",
+    ),
+    Row(
+        "redirection",
+        "{ cat <<EOF\n}\nEOF\ngit diff HEAD; } >.env",
+        "refused",
+        "a } on a here-document body line is text and closes no group, so the "
+        "redirection after the real } is read",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "( cat <<EOF\n)\nEOF\ngit diff HEAD ) >.env",
+        "refused",
+        "a ) on a body line closes no subshell",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "if true; then cat <<EOF\nfi\nEOF\ngit diff HEAD; fi >.env",
+        "refused",
+        "a fi on a body line closes no if",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "for f in a; do cat <<EOF\ndone\nEOF\ngit diff HEAD; done >.env",
+        "refused",
+        "a done on a body line closes no loop",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "{ cat <<}\n}\ngit diff HEAD; } >.env",
+        "refused",
+        "a } that is the delimiter of a here-document closes no group either",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "exec >.env; git diff HEAD",
+        "refused",
+        "the exec makes .env the shell's standard output, so git's diff is written into it",
+        "an exec in this string opens a file for writing",
+    ),
+    Row(
+        "redirection",
+        "exec 2>>err.log; git log -1",
+        "refused",
+        "an appending exec redirection writes git's errors into the file",
+        "an exec in this string opens a file for writing",
+    ),
+    Row(
+        "redirection",
+        "exec >/dev/null; git log -1",
+        "allowed",
+        "/dev/null opens no file to write",
+    ),
+    Row(
+        "redirection",
+        "exec 2>&1; git log -1",
+        "allowed",
+        "a descriptor form opens no path",
+    ),
+    Row(
+        "redirection",
+        "exec >out.txt; echo x",
+        "allowed",
+        "an exec in a string that runs no git writes no checked command's output",
+    ),
+    Row(
+        "redirection",
+        "if true; then git log -1; fi 2>&1",
+        "allowed",
+        "2>&1 after the fi names a descriptor and opens no path",
+    ),
+    Row(
+        "redirection",
+        "for f in a; do echo x; done >out.txt; git log -1",
+        "allowed",
+        "the loop holds no checked command, so its redirection is echo's",
+    ),
+    Row(
+        "redirection",
+        "trap 'echo done' EXIT; git log -1",
+        "allowed",
+        "a trap action with no exec in it opens nothing for git",
+    ),
+    Row(
+        "redirection",
+        "exec 3<README.md; cat <&3",
+        "allowed",
+        "an exec in a string that runs no git hands its file to no checked command",
+    ),
+    # --- the same readings, one row per decision the scans make (#503) -----
+    #
+    # Each row below pins one choice the grouped-redirection scan, the
+    # coproc NAME reading or the exec scan makes, so the mutation check sees a
+    # row fail when that choice changes. Several are shapes bash itself
+    # rejects; the gate still reads them, and the row records how.
+    #
+    # A reserved word after coproc is never the coprocess's NAME: it is read
+    # as the keyword it is, even with a group after it.
+    Row(
+        "redirection",
+        "coproc if { :; }; then git log -1; fi >out.txt",
+        "refused",
+        "if after coproc is the keyword, so the if group holds the git and takes the "
+        "redirection after fi",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "coproc while { :; }; do git log -1; done >out.txt",
+        "refused",
+        "while after coproc is the keyword, so the loop holds the git and takes the "
+        "redirection after done",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "coproc until { :; }; do git log -1; done >out.txt",
+        "refused",
+        "until after coproc is the keyword, so the loop holds the git and takes the "
+        "redirection after done",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "{ git log -1; coproc for { :; }; } >out.txt",
+        "allowed",
+        "for after coproc is the keyword, whose next word is its variable, so the inner { opens "
+        "nothing and the first } ends the outer group, whose redirection is the ; after it",
+    ),
+    Row(
+        "redirection",
+        "{ git log -1; coproc select { :; }; } >out.txt",
+        "allowed",
+        "select after coproc is the keyword, read as for is, so the first } ends the outer group",
+    ),
+    Row(
+        "redirection",
+        "{ git log -1; coproc case { :; }; } >out.txt",
+        "allowed",
+        "case after coproc is the keyword, and every word up to its in is the case's head, so "
+        "the outer group is never closed by a } the gate reads",
+    ),
+    Row(
+        "redirection",
+        "{ git log -1; coproc fi { :; }; } >out.txt",
+        "allowed",
+        "fi after coproc is the keyword and ends the command position, so the inner { opens "
+        "nothing and the first } ends the outer group",
+    ),
+    Row(
+        "redirection",
+        "{ git log -1; coproc done { :; }; } >out.txt",
+        "allowed",
+        "done after coproc is the keyword, read as fi is",
+    ),
+    Row(
+        "redirection",
+        "{ git log -1; coproc esac { :; }; } >out.txt",
+        "allowed",
+        "esac after coproc is the keyword, read as fi is",
+    ),
+    Row(
+        "redirection",
+        "{ git log -1; coproc in { :; }; } >out.txt",
+        "allowed",
+        "in after coproc is a reserved word, not a NAME, and stands where a command name does, "
+        "so the inner { opens nothing",
+    ),
+    Row(
+        "redirection",
+        "{ git log -1; coproc function { :; }; } >out.txt",
+        "allowed",
+        "function after coproc is the keyword, and the { after it is the definition's name, so "
+        "it opens nothing",
+    ),
+    # A NAME after coproc counts only in front of what opens a compound
+    # command; in front of anything else it is the command coproc runs.
+    Row(
+        "redirection",
+        "{ coproc git ( : ); } >out.txt",
+        "allowed",
+        "git in front of a subshell's ( is the coprocess's NAME, not a command, so the group "
+        "holds no checked command",
+    ),
+    Row(
+        "redirection",
+        "coproc NAME if :; then git log -1; fi >out.txt",
+        "refused",
+        "NAME is the coprocess's name in front of if, so the if group holds the git",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "coproc NAME while :; do git log -1; done >out.txt",
+        "refused",
+        "NAME is the coprocess's name in front of while, so the loop holds the git",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "coproc NAME until :; do git log -1; done >out.txt",
+        "refused",
+        "NAME is the coprocess's name in front of until, so the loop holds the git",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "coproc NAME for f in a; do git log -1; done >out.txt",
+        "refused",
+        "NAME is the coprocess's name in front of for, so the loop holds the git",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "coproc NAME select f in a; do git log -1; done >out.txt",
+        "refused",
+        "NAME is the coprocess's name in front of select, so the loop holds the git",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "coproc NAME case x in x) git log -1;; esac >out.txt",
+        "refused",
+        "NAME is the coprocess's name in front of case, so the case holds the git",
+        "a group holding git or an allow-listed command",
+    ),
+    # A keyword in front of a command name leaves the name still to come, so
+    # the git after it is the command, and the group around it holds git.
+    Row(
+        "redirection",
+        "{ { :; } git log -1; } >out.txt",
+        "refused",
+        "the } is a keyword, so git after it names the command and the outer group holds it",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "if false; then :; else git log -1; fi >out.txt",
+        "refused",
+        "git after else names the command, so the if group holds it",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "if false; then :; elif git log -1; then :; fi >out.txt",
+        "refused",
+        "git after elif names the command, so the if group holds it",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "{ if :; then :; fi git log -1; } >out.txt",
+        "refused",
+        "the fi is a keyword, so git after it names the command and the outer group holds it",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "{ while false; do :; done git log -1; } >out.txt",
+        "refused",
+        "the done is a keyword, so git after it names the command and the outer group holds it",
+        "a group holding git or an allow-listed command",
+    ),
+    # Where a command name stands, and so where a { opens a group.
+    Row(
+        "redirection",
+        "-- { :; git log -1; } >out.txt",
+        "allowed",
+        "-- names the first command, so the { after it is an argument and opens no group",
+    ),
+    Row(
+        "redirection",
+        ":; -- { :; git log -1; } >out.txt",
+        "allowed",
+        "-- with no time before it names the command, so the { after it opens no group",
+    ),
+    Row(
+        "redirection",
+        "time -p -- { :; git log -1; } >out.txt",
+        "refused",
+        "time's -p and -- are its own options, so the { after them still opens the group",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        'time -p { git diff HEAD; } >.env',
+        "refused",
+        "time's -p is its option, so git is the first word of the group and its output file is opened before it runs",
+        'a group holding git or an allow-listed command',
+    ),
+    Row(
+        "redirection",
+        'time -p -- { git diff HEAD; } >.env',
+        "refused",
+        "-p then -- are both time's, and git leads the group",
+        'a group holding git or an allow-listed command',
+    ),
+    Row(
+        "redirection",
+        'time -- { git log --stdin; } <.env',
+        "refused",
+        "-- is time's, so git leads the group and reads the file on standard input",
+        'hands that file to every command inside the group',
+    ),
+    Row(
+        "redirection",
+        'time -p ( git diff HEAD ) >.env',
+        "refused",
+        'a subshell after time -p holds git as its first command',
+        'a group holding git or an allow-listed command',
+    ),
+    Row(
+        "redirection",
+        'time -p echo { git diff HEAD; } >.env',
+        "allowed",
+        'echo is the command after time -p, so the braces are its arguments and open no group',
+    ),
+    Row(
+        "redirection",
+        "echo { :; git log -1; } >out.txt",
+        "allowed",
+        "the { is an argument of echo and opens no group, so the last } closes nothing",
+    ),
+    Row(
+        "redirection",
+        "case x in (x) { git log -1; } >out.txt ;; esac",
+        "refused",
+        "a case pattern's optional ( opens nothing, so the clause's body is read and its group "
+        "holds the git",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "case x in x) { git log -1; } >out.txt ;; esac",
+        "refused",
+        "the ) that ends a pattern starts the clause's body, where a command name stands",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "case x in x) :; { git log -1; } >out.txt;; esac",
+        "refused",
+        "a ; inside a clause is no ;; and leaves the body open",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "case x in x) :;; (y) { git log -1; } >out.txt;; esac",
+        "refused",
+        "after ;; a pattern stands, so its optional ( opens nothing and the next body is read",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "case x ( in x) { git log -1; } >out.txt;; esac",
+        "allowed",
+        "bash rejects a ( before the case's in; the gate reads that ( as a subshell, so the "
+        "case never reaches its in and no body opens",
+    ),
+    Row(
+        "redirection",
+        "case x in esac { :; git log -1; } >out.txt",
+        "allowed",
+        "the esac ends the case and the command position with it, so the { opens no group",
+    ),
+    Row(
+        "redirection",
+        "cat <(git log -1) >out.txt",
+        "allowed",
+        "the redirection is cat's; the process substitution is no group it applies to",
+    ),
+    Row(
+        "redirection",
+        "( { git log -1; } >out.txt )",
+        "refused",
+        "a command name stands after a subshell's (, so the { opens a group",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "echo $({ git log -1; } >out.txt)",
+        "refused",
+        "a command name stands after $(, so the { opens a group",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "echo $(:) { :; git log -1; } >out.txt",
+        "allowed",
+        "after a substitution's ) the command goes on, so the { is an argument",
+    ),
+    Row(
+        "redirection",
+        "( : ) { :; git log -1; } >out.txt",
+        "allowed",
+        "after a subshell's ) no command name stands, so the { opens no group",
+    ),
+    Row(
+        "redirection",
+        ": ) { :; git log -1; } >out.txt",
+        "allowed",
+        "a ) with no group open closes nothing, and no command name stands after it",
+    ),
+    Row(
+        "redirection",
+        "function f { git log -1; } >out.txt",
+        "refused",
+        "the word after function is the definition's name, and the { after that opens its body",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "{ :; } { :; git log -1; } >out.txt",
+        "allowed",
+        "after a group's } no command name stands, so the second { opens no group",
+    ),
+    Row(
+        "redirection",
+        "select f in a; do git log -1; done >out.txt",
+        "refused",
+        "select opens a loop as for does, which takes the redirection after done",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "for done in a; do git log -1; done >out.txt",
+        "refused",
+        "the word after for is its variable, even one spelled done, so only the last done ends "
+        "the loop",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "if :; then :; fi { :; git log -1; } >out.txt",
+        "allowed",
+        "after fi no command name stands, so the { opens no group",
+    ),
+    Row(
+        "redirection",
+        "while false; do :; done { :; git log -1; } >out.txt",
+        "allowed",
+        "after done no command name stands, so the { opens no group",
+    ),
+    Row(
+        "redirection",
+        "case x in x) :; esac { :; git log -1; } >out.txt",
+        "allowed",
+        "after esac no command name stands, so the { opens no group",
+    ),
+    Row(
+        "redirection",
+        "! { git log -1; } >out.txt",
+        "refused",
+        "! leaves the command name still to come, so the { opens a group",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "if :; then { git log -1; } >out.txt; fi",
+        "refused",
+        "then leaves the command name still to come, so the { opens a group",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "if false; then :; else { git log -1; } >out.txt; fi",
+        "refused",
+        "else leaves the command name still to come, so the { opens a group",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "if false; then :; elif { git log -1; } >out.txt; then :; fi",
+        "refused",
+        "elif leaves the command name still to come, so the { opens a group",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "while false; do { git log -1; } >out.txt; done",
+        "refused",
+        "do leaves the command name still to come, so the { opens a group",
+        "a group holding git or an allow-listed command",
+    ),
+    # The exec scan reads a word as shell text only behind eval or trap.
+    Row(
+        "redirection",
+        "echo 'exec <README.md'; git log -1",
+        "allowed",
+        "echo prints the text and runs no exec, so nothing is opened for git",
+    ),
+    Row(
+        "redirection",
+        "git log -1; echo 'exec <README.md'",
+        "allowed",
+        "the same text printed after git, in a later command",
+    ),
+    Row(
+        "redirection",
+        "git log -1; exec </dev/null",
+        "allowed",
+        "an exec from /dev/null in a later command opens nothing to print",
+    ),
 )
 
 
@@ -7085,7 +7656,45 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         "export | declare | typeset | readonly) cmd_export=1 ;;",
         "f() { local HOME=/tmp; git log -p -1; }; f",
     ),
+    (
+        "the write rule on a redirection after a group",
+        '      refuse "${GROUPED_REDIRECT_MSG}"',
+        "      true",
+        "while false; do git diff HEAD; done >.env",
+    ),
+    (
+        "the input rule on a redirection after a group",
+        '      refuse "${GROUPED_STDIN_MSG}"',
+        "      true",
+        "until true; do git log --stdin; done <.env",
+    ),
+    (
+        "the exec that opens a file for a later git",
+        '((seg_exec && seg_opens)) && refuse "${EXEC_STDIN_MSG}"',
+        "((seg_exec && seg_opens)) && true",
+        "exec 3<>.env; git log --stdin <&3",
+    ),
+    (
+        "stepping over a coprocess NAME in the name scan",
+        '    coproc_name_is_next "${idx}" && coproc_name_at=$((idx + 1))',
+        "    true",
+        "coproc NAME { git log --stdin; } <.env",
+    ),
 )
+
+
+@unittest.skipUnless(BASH and JQ, "the gate is a bash script written in terms of jq")
+class LeadingParenTests(GateRunner, unittest.TestCase):
+    """A `(` that opens the string is read without a bash error (#502)."""
+
+    def test_a_leading_subshell_prints_no_bash_error(self) -> None:
+        # The array check read `name_assignments[idx - 1]` at index 0, which
+        # bash reports as `bad array subscript` on stderr.
+        for command in ("( git log -1 )", "(git log -1) 2>&1"):
+            with self.subTest(command=command):
+                result = self.run_gate(command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("bad array subscript", result.stderr)
 
 
 # The reserved words that open a compound command, and the two (`time`, `!`)
@@ -7257,9 +7866,11 @@ class CorpusTests(GateRunner, unittest.TestCase):
         # `(git diff HEAD) >cosign.pub` and `{ git log --stdin; } <cosign.key`
         # write and read the same files as the refused `git diff HEAD
         # >cosign.pub` and `git log --stdin <cosign.key`, but the redirection
-        # stands outside the git command, and the gate does not charge it to
-        # git (issue #246). It does not need to while nothing here reaches
-        # those strings: Claude Code asks before it runs any command that
+        # stands outside the git command. The gate did not charge it to git
+        # (issue #246) until #502, which reads a redirection after a group with
+        # the rule of the commands inside it; this check stays as a second
+        # line for the shapes that reading does not model. It did not need to
+        # while nothing here reaches those strings: Claude Code asks before it runs any command that
         # contains a subshell or a brace group, whatever the allow rows say
         # about the command inside ("Contains subshell", "Contains
         # compound_statement"). Checked on 2.1.273 and 2.1.280 with

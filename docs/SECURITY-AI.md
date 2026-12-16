@@ -317,6 +317,16 @@ write a file, or run a program, that a prefix rule cannot see.
 - **Redirection.** An output redirection on a git command truncates its target
   before git starts, even when it comes before the command name, and an input
   redirection (`git log --stdin <.env`) hands a file to git on standard input.
+  A redirection written after a compound command applies to every command
+  inside it, so one after the `}` of a brace group, the `)` of a subshell, or
+  the `fi`, `done` or `esac` of an if, a loop or a case is held to the rule of
+  the git or allow-listed command inside (`{ git diff HEAD; } >.env`,
+  `( git log --stdin ) <.env`, `coproc NAME { git diff HEAD; } >.env`), while
+  `{ git log -1; } 2>&1` still runs. An `exec` with an input redirection from
+  any path but `/dev/null` (`exec <.env`, `exec 3<.env`) opens the file for
+  every later command of the shell, so it is refused in a string that also runs
+  git, including an exec in the text of an `eval` or the action of a `trap`
+  and a git in a child shell (`bash -c`) that inherits the descriptor.
 - **Option that reads a file.** `git blame --contents FILE` prints every line of
   FILE, `skopeo inspect --registries-conf FILE` parses FILE and quotes the first
   line it cannot read, and `git --shallow-file FILE` reads FILE as its shallow

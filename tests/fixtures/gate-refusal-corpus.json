@@ -80,6 +80,247 @@
       "why": "git log --stdin prints the first line of the file on standard input"
     },
     {
+      "id": "grouped-redirect-write-brace",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "{ git diff HEAD; } >.env",
+      "why": "bash applies a redirection written after a brace group to every command inside it, so the file is truncated before git starts"
+    },
+    {
+      "id": "grouped-redirect-write-subshell",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "( git diff HEAD ) >.env",
+      "why": "the same write after a subshell"
+    },
+    {
+      "id": "grouped-redirect-write-if",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "if true; then git diff HEAD; fi >.env",
+      "why": "the same write after an if compound"
+    },
+    {
+      "id": "grouped-redirect-write-for",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "for i in 1; do git diff HEAD; done >.env",
+      "why": "the same write after a for loop"
+    },
+    {
+      "id": "grouped-redirect-write-case",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "case x in x) git diff HEAD;; esac >.env",
+      "why": "the same write after a case statement, whose pattern paren opens no group"
+    },
+    {
+      "id": "grouped-redirect-stdin-brace",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "{ git log --stdin; } <.env",
+      "why": "an input redirection after a brace group reaches git log --stdin, which prints the first line of the file"
+    },
+    {
+      "id": "grouped-redirect-stdin-subshell",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "( git log --stdin ) <.env",
+      "why": "the same read after a subshell"
+    },
+    {
+      "id": "grouped-redirect-stdin-if",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "if true; then git log --stdin; fi <.env",
+      "why": "the same read after an if compound"
+    },
+    {
+      "id": "allow-grouped-descriptor",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "{ git log -1; } 2>&1",
+      "why": "a descriptor form after a group touches no path, so an ordinary group stays open"
+    },
+    {
+      "id": "allow-grouped-redirect-no-gated-command",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "{ echo hi; } >out.txt; git log -1",
+      "why": "the redirected group holds no gated command, and the git log after it has no redirection"
+    },
+    {
+      "id": "coproc-redirect-write",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "coproc git diff HEAD >.env",
+      "why": "coproc runs its command with the redirections written on it, so the file is truncated before git starts"
+    },
+    {
+      "id": "grouped-redirect-write-coproc",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "coproc { git diff HEAD; } >.env",
+      "why": "the same write after a brace group that coproc starts"
+    },
+    {
+      "id": "grouped-redirect-write-coproc-name",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "coproc NAME { git diff HEAD; } >.env",
+      "why": "the word before a compound command is the coprocess's name, so the group is still the command"
+    },
+    {
+      "id": "grouped-redirect-stdin-coproc",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "coproc { git log --stdin; } <.env",
+      "why": "an input redirection after a group that coproc starts reaches git log --stdin, which prints the first line of the file"
+    },
+    {
+      "id": "allow-coproc",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "coproc git log -1",
+      "why": "a coprocess with no redirection reaches nothing the plain command does not"
+    },
+    {
+      "id": "allow-grouped-coproc-descriptor",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "coproc { git log -1; } 2>&1",
+      "why": "a descriptor form after a coprocess's group touches no path"
+    },
+    {
+      "id": "exec-redirect-stdin",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "exec <.env; git log --stdin",
+      "why": "an exec with no command opens the file as the shell's own standard input, so git log --stdin inherits it and prints its first line"
+    },
+    {
+      "id": "exec-redirect-stdin-descriptor",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "exec 3<.env; git log --stdin <&3",
+      "why": "the same file opened on another descriptor, which git log --stdin is then pointed at"
+    },
+    {
+      "id": "exec-redirect-stdin-brace",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "{ exec <.env; git log --stdin; }",
+      "why": "the same exec inside a brace group, which runs in the current shell"
+    },
+    {
+      "id": "exec-redirect-stdin-zero",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "exec 0<.env; git log --stdin",
+      "why": "the same exec with standard input's descriptor written out"
+    },
+    {
+      "id": "exec-redirect-stdin-eval",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "eval 'exec <.env'; git log --stdin",
+      "why": "the same exec in the text of an eval, which runs in this shell"
+    },
+    {
+      "id": "exec-redirect-stdin-trap",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "trap 'exec <.env' DEBUG; git log --stdin",
+      "why": "a DEBUG trap runs its text in this shell before every simple command, so the exec opens the file as standard input for the git log --stdin that follows"
+    },
+    {
+      "id": "exec-redirect-stdin-child-shell",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "wraps": "exec",
+      "command": "exec <.env; bash -c 'git log --stdin'",
+      "why": "a child shell inherits the descriptor the exec opened, so the git log --stdin it runs prints the first line of the file"
+    },
+    {
+      "id": "allow-exec-redirect-dev-null",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "exec </dev/null; git log --stdin",
+      "why": "/dev/null has nothing to print back, so an exec that closes off standard input stays open"
+    },
+    {
       "id": "brace-expansion",
       "class": "shell expansion",
       "verdict": "refuse",
