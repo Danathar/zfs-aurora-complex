@@ -55,10 +55,18 @@ came close to the job's time limit (#466). Each processor gets a throwaway copy
 of the checkout that holds one mutant at a time, so the hook in the checkout is
 never written (see mutate_in_copies).
 
-Exit status: 0 when no unaccepted mutant survives, 1 when one does or when a
+A run has a time budget, --budget-seconds (default 3000, so it ends before the
+60 minutes test.yml gives the job; #504). Once it is spent no new hook or YAML
+mutant starts, the ones already running finish or time out, and the report
+covers the mutants that finished and counts the ones that never ran. A run that
+spent its budget with a mutant unrun fails, so a partial run never reads as a
+pass. The report is flushed as soon as it is written. The cosmic-ray run of a
+Python module cannot be stopped part way and is not bounded by the budget.
+
+Exit status: 0 when no unaccepted mutant survives, 1 when one does, when a
 changed module has no test file that imports it (or a changed wiring line is
-in a file no test file names), 2 when the unmodified tests
-fail or cosmic-ray itself fails.
+in a file no test file names) or when the time budget left a mutant unrun,
+2 when the unmodified tests fail or cosmic-ray itself fails.
 """
 
 from __future__ import annotations
@@ -77,6 +85,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,6 +132,13 @@ WIRING_FILES = (
 )
 
 TIMEOUT_SECONDS = 120.0
+
+# Fifty minutes, so a run ends before the 60 the job in test.yml is given (#504).
+BUDGET_SECONDS = 3000.0
+
+# When the run's time budget is spent, on the time.monotonic clock; None for no
+# limit. main sets it for the length of a run.
+deadline: float | None = None
 
 # What a throwaway copy of the checkout leaves out: compiled files, and the
 # private signing key a maintainer's checkout may hold, which no test needs.
@@ -494,6 +510,16 @@ def load_ledger(path: Path) -> set[tuple[str, str, str]]:
     return {(entry["module"], entry["operator"], entry["line"]) for entry in data["accepted"]}
 
 
+def out_of_time() -> bool:
+    """Whether the run's time budget is spent, so no new mutant may start."""
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def unrun_count(results: dict[str, tuple[dict[str, int], list[dict]] | None]) -> int:
+    """How many mutants the time budget kept from running or from finishing."""
+    return sum(result[0].get("unrun", 0) for result in results.values() if result)
+
+
 def never_killed(result: dict | None) -> bool:
     """Whether a `cosmic-ray dump` result leaves its mutant unprotected.
 
@@ -551,13 +577,16 @@ def outcomes(dump: str) -> dict[str, int]:
 
 
 def report(
-    results: dict[str, tuple[dict[str, int], list[dict]] | None], accepted
+    results: dict[str, tuple[dict[str, int], list[dict]] | None],
+    accepted,
+    budget: float | None = None,
 ) -> tuple[str, int]:
     """Markdown for every changed module, and how many findings are new.
 
     A result of None is a changed module no test file imports, or a changed
     workflow or action no test file names: every mutant in it would survive,
-    so it counts as one finding without running any.
+    so it counts as one finding without running any. Mutants the time `budget`
+    left unrun count as one more finding, and a line says how many.
     """
     out = ["## Mutation check", ""]
     if not results:
@@ -576,6 +605,16 @@ def report(
         out.append(f"- `{target}`: {summary or 'no mutant on a changed line'}")
         new.extend(s for s in found if (s["module"], s["operator"], s["line"]) not in accepted)
     out.append("")
+    unrun = unrun_count(results)
+    if unrun:
+        out += [
+            (
+                f"{unrun} mutant(s) never ran: the run reached its --budget-seconds budget "
+                f"of {budget:g} seconds, so the list of survivors below may be incomplete "
+                "and the run fails."
+            ),
+            "",
+        ]
     if untested:
         out += [
             (
@@ -599,9 +638,9 @@ def report(
             line = s["line"].replace("|", "\\|")
             operator = s["operator"].replace("|", "\\|")
             out.append(f"| `{s['module']}:{s['line_number']}` | `{operator}` | `{line}` |")
-    elif not untested:
+    elif not untested and not unrun:
         out.append("No surviving mutant outside the ledger.")
-    return "\n".join(out).rstrip("\n") + "\n", len(untested) + len(new)
+    return "\n".join(out).rstrip("\n") + "\n", len(untested) + len(new) + bool(unrun)
 
 
 def git(*args: str) -> str:
@@ -715,7 +754,8 @@ def mutate_in_place(
     """Write each mutant over `target` in turn and run `tests` against it.
 
     A mutated line of None deletes the line. The tests run the file they
-    always run. The original bytes are written back however the run ends.
+    always run. The original bytes are written back however the run ends. Once
+    the time budget is spent the rest are not run and count as "unrun".
     """
     path = ROOT / target
     original = path.read_bytes()
@@ -728,6 +768,9 @@ def mutate_in_place(
     with stop_signals_raise():
         try:
             for number, _, mutated in mutants:
+                if out_of_time():
+                    verdicts.append("unrun")
+                    continue
                 path.write_bytes(with_mutant(rows, number, mutated))
                 verdicts.append(run_mutant(tests))
         finally:
@@ -746,7 +789,10 @@ def mutate_in_copies(
     stops the run instead of killing every mutant. A mutant that timed out
     beside the others is run again alone, and that verdict stands: otherwise a
     busy machine could turn a survivor into a timeout, which does not fail the
-    check.
+    check. Once the time budget is spent no new mutant starts, the running ones
+    finish or time out, and every mutant that did not get a verdict counts as
+    "unrun": a timed out one is not run again alone, which could outlast the
+    job's limit.
     """
     if not mutants:
         return {}, []
@@ -771,6 +817,8 @@ def mutate_in_copies(
                 (copy / target).write_bytes(original)
 
         def run_in_a_free_copy(mutant: tuple[int, str, str | None]) -> str:
+            if out_of_time():
+                return "unrun"
             copy = free.get()
             try:
                 return run_in(copy, mutant)
@@ -784,7 +832,9 @@ def mutate_in_copies(
         finally:
             pool.shutdown(cancel_futures=True)
         verdicts = [
-            run_in(copies[0], mutant) if verdict == "timeout" else verdict
+            ("unrun" if out_of_time() else run_in(copies[0], mutant))
+            if verdict == "timeout"
+            else verdict
             for mutant, verdict in zip(mutants, verdicts, strict=True)
         ]
     return tally(target, rows, mutants, verdicts)
@@ -816,6 +866,7 @@ def check_yaml(target: str, base: str) -> tuple[dict[str, int], list[dict]] | No
 
 
 def main(argv=None) -> int:
+    global deadline
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -824,6 +875,16 @@ def main(argv=None) -> int:
     )
     parser.add_argument(
         "--ledger", type=Path, default=LEDGER, help="the accepted-survivor ledger"
+    )
+    parser.add_argument(
+        "--budget-seconds",
+        type=float,
+        default=BUDGET_SECONDS,
+        help=(
+            "stop starting hook and YAML mutants after this many seconds, report the "
+            "finished ones and fail (default: %(default)g, so a run ends before the "
+            "job's 60 minutes)"
+        ),
     )
     args = parser.parse_args(argv)
 
@@ -836,6 +897,7 @@ def main(argv=None) -> int:
     ).splitlines()
     results = {}
     os.chdir(ROOT)
+    deadline = time.monotonic() + args.budget_seconds
     try:
         with tempfile.TemporaryDirectory() as workdir:
             for target in sorted(changed):
@@ -852,8 +914,17 @@ def main(argv=None) -> int:
         output = "".join(part for part in (error.stdout, error.stderr) if part)
         print(f"mutation check failed: {' '.join(error.cmd)}\n{output}", file=sys.stderr)
         return 2
-    text, new = report(results, accepted)
-    print(text, end="")
+    finally:
+        deadline = None
+    text, new = report(results, accepted, args.budget_seconds)
+    print(text, end="", flush=True)
+    if unrun_count(results):
+        print(
+            f"mutation check: the run reached its --budget-seconds budget of "
+            f"{args.budget_seconds:g} seconds with {unrun_count(results)} mutant(s) unrun, "
+            "so it fails.",
+            file=sys.stderr,
+        )
     return 1 if new else 0
 
 
