@@ -6771,6 +6771,20 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "redirection",
+        "printf 'git diff HEAD >.env' | source -- /dev/stdin",
+        "refused",
+        "bash takes -- as the end of the options before the file",
+        "reads its program from standard input",
+    ),
+    Row(
+        "redirection",
+        "printf 'git diff HEAD >.env' | . -- /dev/stdin",
+        "refused",
+        "the dot builtin takes -- the same way",
+        "reads its program from standard input",
+    ),
+    Row(
+        "redirection",
         "printf 'git diff HEAD >.env' | source /proc/self/fd/0",
         "refused",
         "a descriptor path names standard input too",
@@ -8325,6 +8339,12 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         '/dev/stdin | */fd/[0-9]*) refuse "${STDIN_SHELL_MSG}" ;;',
         "/dev/stdin | */fd/[0-9]*) ;;",
         "printf 'git diff HEAD >.env' | source /dev/stdin",
+    ),
+    (
+        "stepping over -- before the file source reads",
+        'while [[ "${pieces[source_at]-}" == -- ]]; do source_at=$((source_at + 1)); done',
+        "true",
+        "printf 'git diff HEAD >.env' | source -- /dev/stdin",
     ),
     (
         "reading the stdin-shell rule only in a string that names a checked command",

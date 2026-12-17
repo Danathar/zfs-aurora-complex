@@ -4373,7 +4373,10 @@ if text_names_a_checked_command "${command_string//$'\\\n'/}"; then
         shell_reads_stdin "${pieces[@]:k+1}" && refuse "${STDIN_SHELL_MSG}"
       fi
       if [[ "${pieces[k]}" == source || "${pieces[k]}" == . ]]; then
-        case "${pieces[k + 1]-}" in
+        # `--` ends the options and the file follows it: `source -- /dev/stdin`
+        source_at=$((k + 1))
+        while [[ "${pieces[source_at]-}" == -- ]]; do source_at=$((source_at + 1)); done
+        case "${pieces[source_at]-}" in
         /dev/stdin | */fd/[0-9]*) refuse "${STDIN_SHELL_MSG}" ;;
         *) ;;
         esac
