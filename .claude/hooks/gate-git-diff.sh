@@ -4382,10 +4382,11 @@ command_reads_stdin() {
       continue
     fi
     if ((options)); then
-      # fish's -C, -d and -o (and their long names) take the next word.
+      # fish's -C, -d, -o, -p, -f and -D (and their long names, and
+      # --profile-startup) take the next word.
       if [[ "${shell}" == fish ]]; then
         case "${word}" in
-        -C | -d | -o | --init-command | --debug | --debug-output)
+        -C | -d | -o | -p | -f | -D | --init-command | --debug | --debug-output | --profile | --profile-startup | --features | --debug-stack-frames)
           takes=1
           continue
           ;;
@@ -4548,7 +4549,7 @@ word_is_data_of_command() {
     [[ "${kinds[k]}" == sep ]] && return 1
     [[ "${kinds[k]}" == word ]] && ((${command_names[k]:-0})) || continue
     case "${words[k]##*/}" in
-    git | gh | grep | egrep | fgrep | rg | echo | printf | cat | head | tail | wc | sort | uniq | cut | tr | ls | jq) return 0 ;;
+    git | gh | grep | egrep | fgrep | rg | echo | printf | cat | head | tail | wc | sort | uniq | cut | tr | ls | jq | which | type | file | readlink) return 0 ;;
     *) return 1 ;;
     esac
   done
