@@ -6570,6 +6570,27 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "redirection",
+        "f() { git diff HEAD; }; trap 'f >.env' EXIT",
+        "refused",
+        "a trap action runs in the current shell, so the function needs no export and its "
+        "redirection sits inside a quoted word (#512)",
+        "sets a trap",
+    ),
+    Row(
+        "redirection",
+        "f() { git log --stdin; }; trap 'f <.env' EXIT",
+        "refused",
+        "the same for a file handed to git on standard input",
+        "sets a trap",
+    ),
+    Row(
+        "redirection",
+        "f() { :; }; trap 'echo done' EXIT",
+        "allowed",
+        "a function that runs no checked command takes a trap as any command does",
+    ),
+    Row(
+        "redirection",
         "f() { :; }; { git log -1; }; echo >out.txt",
         "allowed",
         "only the group right after a function's name is its body; a later brace group that "
@@ -7829,6 +7850,12 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         ),
         "      -*f*) ;;",
         "f() { git diff HEAD; }; export -f f; bash -c 'f >.env'",
+    ),
+    (
+        "refusing a trap in a string with a git-running function",
+        '      trap) refuse "${FUNCTION_TRAP_MSG}" ;;\n',
+        "",
+        "f() { git diff HEAD; }; trap 'f >.env' EXIT",
     ),
     (
         "refusing set -a with a git-running function",

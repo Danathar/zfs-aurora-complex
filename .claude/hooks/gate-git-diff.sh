@@ -3394,6 +3394,9 @@ FUNCTION_STDIN_MSG='blocked: this string defines a function whose body runs git,
 # shellcheck disable=SC2016 # the backticks quote command spellings for the reader
 FUNCTION_EXPORT_MSG='blocked: this string defines a function whose body runs git or an allow-listed command and exports functions to child shells (export -f, declare -fx, typeset -fx, or set -a before the definition). A child shell runs the exported function with whatever redirection its command string puts on the call: `f() { git diff HEAD; }; export -f f; bash -c '"'"'f >.env'"'"'` truncates .env exactly as the refused `git diff HEAD >.env` does, from a command string this gate reads as one word. Run git directly instead of through an exported function.'
 
+# shellcheck disable=SC2016 # the backticks quote command spellings for the reader
+FUNCTION_TRAP_MSG='blocked: this string defines a function whose body runs git or an allow-listed command and sets a trap. A trap action is a command string this gate reads as one word, and the shell runs it in the current shell, so `f() { git diff HEAD; }; trap '"'"'f >.env'"'"' EXIT` truncates .env exactly as the refused `git diff HEAD >.env` does, with no export needed. Run git directly instead of through a function, or leave the trap out.'
+
 if ((fn_writes || fn_reads)); then
   ((allexport)) && refuse "${FUNCTION_EXPORT_MSG}"
   exporter=0 # an export, declare or typeset word was read in this command
@@ -3412,6 +3415,7 @@ if ((fn_writes || fn_reads)); then
     *)
       case "${words[k]}" in
       export | declare | typeset) exporter=1 ;;
+      trap) refuse "${FUNCTION_TRAP_MSG}" ;;
       -*f*) ((exporter)) && [[ "${words[k]}" != --* ]] && refuse "${FUNCTION_EXPORT_MSG}" ;;
       *) ;;
       esac
