@@ -4337,7 +4337,7 @@ note_dir_move() {
 # (`printf 'ls -la' | bash -s`) is not this gate's business and passes.
 #
 # shellcheck disable=SC2016 # the backticks quote command spellings for the reader
-STDIN_SHELL_MSG='blocked: this string holds a shell that reads its program from standard input (source /dev/stdin, . /dev/stdin, /dev/fd/N or /proc/self/fd/N, a process substitution <(...) handed to source, . or a shell as its program, bash -s, sh, bash, dash, zsh or ksh with no script and no -c, one of these inside a bash -c string, or a bash -c string that runs the text of an expansion such as $(cat) or eval $(cat)), and it also names git or an allow-listed command. The shell runs the text a pipe, here-string or here-document hands it as commands of its own, which this gate cannot read: `printf '"'"'git diff HEAD >.env'"'"' | source /dev/stdin` truncates .env exactly as the refused `git diff HEAD >.env` does, and so does `f() { git diff HEAD; }; printf '"'"'f >.env'"'"' | bash -s`. Run git directly instead of through a shell reading standard input.'
+STDIN_SHELL_MSG='blocked: this string holds a shell that reads its program from standard input (source /dev/stdin, . /dev/stdin, /dev/fd/N or /proc/self/fd/N, a process substitution <(...) handed to source, . or a shell as its program, bash -s, sh, bash, dash, zsh, ksh, fish, csh or tcsh with no script and no -c, also behind setsid or flock, one of these inside a bash -c string, or a bash -c string that runs the text of an expansion such as $(cat) or eval $(cat)), and it also names git or an allow-listed command. The shell runs the text a pipe, here-string or here-document hands it as commands of its own, which this gate cannot read: `printf '"'"'git diff HEAD >.env'"'"' | source /dev/stdin` truncates .env exactly as the refused `git diff HEAD >.env` does, and so does `f() { git diff HEAD; }; printf '"'"'f >.env'"'"' | bash -s`. Run git directly instead of through a shell reading standard input.'
 
 # A program operand that is not a file on disk: standard input by any of its
 # names, a descriptor (`/dev/fd/N` is whatever the shell opened as N, which
@@ -4360,7 +4360,7 @@ is_stdin_path() {
 # since `bash -c 'source /dev/stdin'` and `bash -c bash` run the piped text
 # just as the shell without -c does.
 command_reads_stdin() {
-  local word takes=0 options=1 cmd_string=0
+  local word shell takes=0 options=1 cmd_string=0
   case "${1##*/}" in
   source | .)
     shift
@@ -4371,9 +4371,10 @@ command_reads_stdin() {
     done
     return 1
     ;;
-  bash | sh | dash | zsh | ksh | mksh | ash | rbash) ;;
+  bash | sh | dash | zsh | ksh | mksh | ash | rbash | fish | tcsh | csh | yash | posh) ;;
   *) return 1 ;;
   esac
+  shell="${1##*/}"
   shift
   for word; do
     if ((takes)); then
@@ -4381,6 +4382,15 @@ command_reads_stdin() {
       continue
     fi
     if ((options)); then
+      # fish's -C, -d and -o (and their long names) take the next word.
+      if [[ "${shell}" == fish ]]; then
+        case "${word}" in
+        -C | -d | -o | --init-command | --debug | --debug-output)
+          takes=1
+          continue
+          ;;
+        esac
+      fi
       case "${word}" in
       -- | -)
         options=0
@@ -4525,9 +4535,30 @@ reads_program_from_stdin() {
   command_reads_stdin "${words[$1]}" "${args[@]+"${args[@]}"}"
 }
 
+# Whether word $1, which is no command name, is an argument of a program that
+# only reads or prints its words (`grep sh`, `echo bash`, `git log sh`): it
+# never runs one, so a shell's name there is data. Any other program (`setsid
+# bash`, `flock /tmp/l sh`, `watch sh`) may hand its words to a command of its
+# own, which the wrapper walk does not step over, so there the word is tried as
+# a command. The program is the nearest earlier command name of the same
+# command.
+word_is_data_of_command() {
+  local k
+  for ((k = $1 - 1; k >= 0; k--)); do
+    [[ "${kinds[k]}" == sep ]] && return 1
+    [[ "${kinds[k]}" == word ]] && ((${command_names[k]:-0})) || continue
+    case "${words[k]##*/}" in
+    git | gh | grep | egrep | fgrep | rg | echo | printf | cat | head | tail | wc | sort | uniq | cut | tr | ls | jq) return 0 ;;
+    *) return 1 ;;
+    esac
+  done
+  return 1
+}
+
 if text_names_a_checked_command "${command_string//$'\\\n'/}"; then
   for ((idx = 0; idx < ${#words[@]}; idx++)); do
-    [[ "${kinds[idx]}" == word ]] && ((${command_names[idx]:-0})) || continue
+    [[ "${kinds[idx]}" == word ]] && ((!${body_flags[idx]:-0})) || continue
+    if ((!${command_names[idx]:-0})) && word_is_data_of_command "${idx}"; then continue; fi
     reads_program_from_stdin "${idx}" && refuse "${STDIN_SHELL_MSG}"
   done
 fi
