@@ -336,7 +336,11 @@ write a file, or run a program, that a prefix rule cannot see.
   any path but `/dev/null` (`exec <.env`, `exec 3<.env`) opens the file for
   every later command of the shell, so it is refused in a string that also runs
   git, including an exec in the text of an `eval` or the action of a `trap`
-  and a git in a child shell (`bash -c`) that inherits the descriptor.
+  and a git in a child shell (`bash -c`) that inherits the descriptor. A
+  shell that reads its program from standard input runs whatever text reaches
+  it there, so in a string that names git or an allow-listed command it is
+  refused (`printf 'git diff HEAD >.env' | bash -s`, `... | source
+  /dev/stdin`, `bash <<< '...'`, `source <(...)`).
 - **Option that reads a file.** `git blame --contents FILE` prints every line of
   FILE, `skopeo inspect --registries-conf FILE` parses FILE and quotes the first
   line it cannot read, and `git --shallow-file FILE` reads FILE as its shallow
