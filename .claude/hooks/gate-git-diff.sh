@@ -4338,7 +4338,7 @@ note_dir_move() {
 # read as one (`source <(printf ...)`).
 #
 # shellcheck disable=SC2016 # the backticks quote command spellings for the reader
-STDIN_SHELL_MSG='blocked: this string names git or an allow-listed command, and it also starts a shell that reads its program from standard input: source or . of /dev/stdin, /dev/fd/N or a process substitution, or a shell (bash, sh, dash, zsh, ksh, fish and the like) given -s, -, an input redirection, a here-string or here-document, a /dev/fd path, or neither -c nor a script file. That shell runs whatever text reaches it as commands, which this gate never reads: `printf '"'"'git diff HEAD >.env'"'"' | bash -s` truncates .env exactly as the refused `git diff HEAD >.env` does. Run the commands directly, or write them to a script file and run that.'
+STDIN_SHELL_MSG='blocked: this string names git or an allow-listed command, and it also starts a shell that reads its program from standard input: source or . of /dev/stdin, /dev/fd/N or a process substitution, or a shell (bash, sh, dash, zsh, ksh, fish and the like) given -s, -, an input redirection, a here-string or here-document, a /dev/fd path, or neither -c nor a script file, or any shell run by xargs (its -c string is the piped text). That shell runs whatever text reaches it as commands, which this gate never reads: `printf '"'"'git diff HEAD >.env'"'"' | bash -s` truncates .env exactly as the refused `git diff HEAD >.env` does. Run the commands directly, or write them to a script file and run that.'
 
 # Whether a shell given the words "$@" reads its program from standard input:
 # it does unless a -c cluster or a script file (a word with a `/` or a `.`)
@@ -4368,8 +4368,13 @@ if text_names_a_checked_command "${command_string//$'\\\n'/}"; then
     segment_first="${pieces[0]-}"
     is_argument_only "${segment_first}" || is_checked_name "${segment_first##*/}" && continue
     [[ "${segment_first}" == '#'* ]] && continue
+    behind_xargs=0
     for ((k = 0; k < ${#pieces[@]}; k++)); do
+      [[ "${pieces[k]##*/}" == xargs ]] && behind_xargs=1
       if [[ "${pieces[k]##*/}" =~ ^(r?ba|da|z|m?k|a|c|tc|ya|po|fi)?sh$ ]]; then
+        # Behind xargs the command string of `-c` is the text piped in, which
+        # this gate never reads: `printf ': >.env' | xargs -0 bash -c`.
+        ((behind_xargs)) && refuse "${STDIN_SHELL_MSG}"
         shell_reads_stdin "${pieces[@]:k+1}" && refuse "${STDIN_SHELL_MSG}"
       fi
       if [[ "${pieces[k]}" == source || "${pieces[k]}" == . ]]; then
