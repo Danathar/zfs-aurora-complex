@@ -4321,8 +4321,10 @@ note_dir_move() {
 }
 
 # A shell that reads its program from standard input: `source /dev/stdin`,
-# `. /dev/stdin` (or /dev/fd/0, /proc/self/fd/0), `bash -s`, and a shell
-# given no program operand and no -c. It runs whatever a pipe, a here-string
+# `. /dev/stdin` (or /dev/fd/N, /proc/self/fd/N), `source <(...)`, `bash
+# <(...)`, `bash -s`, and a shell given no program operand and no -c. A -c
+# string that runs text an expansion builds (`bash -c "$(cat)"`) is read the
+# same way. It runs whatever a pipe, a here-string
 # or a here-document hands it, and this scan sees that text only as the
 # arguments of printf or echo, or as a quoted word: `printf 'git diff HEAD
 # >.env' | source /dev/stdin` and `f() { git diff HEAD; }; printf 'f
@@ -4335,11 +4337,16 @@ note_dir_move() {
 # (`printf 'ls -la' | bash -s`) is not this gate's business and passes.
 #
 # shellcheck disable=SC2016 # the backticks quote command spellings for the reader
-STDIN_SHELL_MSG='blocked: this string holds a shell that reads its program from standard input (source /dev/stdin, . /dev/stdin, /dev/fd/0 or /proc/self/fd/0, bash -s, or sh, bash, dash, zsh or ksh with no script and no -c, or one of these inside a bash -c string), and it also names git or an allow-listed command. The shell runs the text a pipe, here-string or here-document hands it as commands of its own, which this gate cannot read: `printf '"'"'git diff HEAD >.env'"'"' | source /dev/stdin` truncates .env exactly as the refused `git diff HEAD >.env` does, and so does `f() { git diff HEAD; }; printf '"'"'f >.env'"'"' | bash -s`. Run git directly instead of through a shell reading standard input.'
+STDIN_SHELL_MSG='blocked: this string holds a shell that reads its program from standard input (source /dev/stdin, . /dev/stdin, /dev/fd/N or /proc/self/fd/N, a process substitution <(...) handed to source, . or a shell as its program, bash -s, sh, bash, dash, zsh or ksh with no script and no -c, one of these inside a bash -c string, or a bash -c string that runs the text of an expansion such as $(cat) or eval $(cat)), and it also names git or an allow-listed command. The shell runs the text a pipe, here-string or here-document hands it as commands of its own, which this gate cannot read: `printf '"'"'git diff HEAD >.env'"'"' | source /dev/stdin` truncates .env exactly as the refused `git diff HEAD >.env` does, and so does `f() { git diff HEAD; }; printf '"'"'f >.env'"'"' | bash -s`. Run git directly instead of through a shell reading standard input.'
 
+# A program operand that is not a file on disk: standard input by any of its
+# names, a descriptor (`/dev/fd/N` is whatever the shell opened as N, which
+# `exec 3<.env` or a pipe makes the text of a file or of a command), and a
+# process substitution (`<(...)`, kept as a word of this spelling by the
+# reader), which bash runs and hands over as `/dev/fd/N`.
 is_stdin_path() {
   case "$1" in
-  /dev/stdin | /dev/fd/0 | /proc/self/fd/0) return 0 ;;
+  /dev/stdin | /dev/fd/[0-9]* | /proc/self/fd/[0-9]* | '<(') return 0 ;;
   *) return 1 ;;
   esac
 }
@@ -4407,14 +4414,39 @@ command_reads_stdin() {
   return 0
 }
 
+# Whether a command, from its name on, runs text an expansion builds: a name
+# that carries a `$` or a backtick (`$(cat)` alone, `cat` in backticks, `$x`),
+# or an `eval` with such a word. A -c string of `$(cat)`, `eval "$(cat)"` or
+# a backticked `cat` runs whatever standard input holds, and so does `read x;
+# eval "$x"`. What an expansion prints is not known here, so it is refused as
+# the gate refuses an expansion in the name of a command anywhere else. An
+# assignment (`x=$(date)`) is not a name, and an argument of another command
+# (`echo "$(date)"`) is not read.
+string_runs_expanded_text() {
+  local word
+  case "$1" in
+  *=*) return 1 ;;
+  *'$'* | *'`'*) return 0 ;;
+  esac
+  [[ "${1##*/}" == eval ]] || return 1
+  shift
+  for word; do
+    [[ "${word}" == *'$'* || "${word}" == *'`'* ]] && return 0
+  done
+  return 1
+}
+
 # Whether a command string holds a command that reads its program from
 # standard input. The string is cut into commands at its unquoted `; & | ( )
 # < >` and newlines, and each command is tried from its first word, and from
 # every word after a wrapper or a keyword (`exec bash`, `env -i bash -s`,
 # `then bash`). A quote or a backslash is read as the shell reads it, a
 # separator inside quotes is not one, and an unclosed quote runs to the end.
+# A `<(` is kept as a word, since it is the program operand of `source` and
+# of a shell, and a command whose name or eval text is built by an expansion
+# is refused (`string_runs_expanded_text`).
 string_reads_stdin_shell() {
-  local text="$1" i ch quote='' raw='' k after
+  local text="$1" i ch quote='' raw='' k after named
   local -a cmd=()
   for ((i = 0; i <= ${#text}; i++)); do
     ch="${text:i:1}"
@@ -4451,14 +4483,27 @@ string_reads_stdin_shell() {
       raw=''
     fi
     [[ "${ch}" == ' ' || "${ch}" == $'\t' ]] && continue
+    # `<(` is a program operand of its own: `source <(...)` and `bash <(...)`
+    # run what the substitution prints. The `(` is read with it, and the
+    # commands inside are read as the commands they are.
+    if [[ "${ch}" == '<' && "${text:i+1:1}" == '(' ]]; then
+      cmd+=('<(')
+      i=$((i + 1))
+    fi
     after=0
+    named=1
     for ((k = 0; k < ${#cmd[@]}; k++)); do
       if ((k == 0 || after)); then
         command_reads_stdin "${cmd[@]:k}" && return 0
       fi
+      if ((named)); then
+        string_runs_expanded_text "${cmd[@]:k}" && return 0
+      fi
+      named=0
       case "${cmd[k]##*/}" in
-      '!' | '{' | if | then | elif | else | do | while | until | time | *=*) after=1 ;;
-      *) is_wrapper "${cmd[k]##*/}" && after=1 ;;
+      '!' | '{' | if | then | elif | else | do | while | until | time) after=1 named=1 ;;
+      *=*) after=1 named=1 ;;
+      *) is_wrapper "${cmd[k]##*/}" && after=1 named=1 ;;
       esac
     done
     cmd=()
