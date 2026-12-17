@@ -3397,6 +3397,12 @@ FUNCTION_EXPORT_MSG='blocked: this string defines a function whose body runs git
 # shellcheck disable=SC2016 # the backticks quote command spellings for the reader
 FUNCTION_TRAP_MSG='blocked: this string defines a function whose body runs git or an allow-listed command and sets a trap. A trap action is a command string this gate reads as one word, and the shell runs it in the current shell, so `f() { git diff HEAD; }; trap '"'"'f >.env'"'"' EXIT` truncates .env exactly as the refused `git diff HEAD >.env` does, with no export needed. Run git directly instead of through a function, or leave the trap out.'
 
+# shellcheck disable=SC2016 # the backticks quote command spellings for the reader
+FUNCTION_CALLBACK_MSG='blocked: this string defines a function whose body runs git or an allow-listed command and uses mapfile or readarray. The -C callback is a command string this gate reads as one word, and the shell runs it in the current shell, so `f() { git diff HEAD; }; mapfile -C '"'"'f >.env'"'"' -c 1 a <<< x` truncates .env exactly as the refused `git diff HEAD >.env` does. Run git directly instead of through a function, or leave mapfile out.'
+
+# shellcheck disable=SC2016 # the backticks quote command spellings for the reader
+FUNCTION_SUBST_MSG='blocked: this string defines a function whose body runs git or an allow-listed command, and a command substitution inside double quotes holds a redirection (> or <). The substitution is one word of the main scan, so `echo "$(f >.env)"` calls the function with a redirection that opens a file exactly as the refused `f >.env` does. Every > or < in such a body is refused. Run git directly instead of through a function.'
+
 if ((fn_writes || fn_reads)); then
   ((allexport)) && refuse "${FUNCTION_EXPORT_MSG}"
   exporter=0 # an export, declare or typeset word was read in this command
@@ -3416,6 +3422,7 @@ if ((fn_writes || fn_reads)); then
       case "${words[k]}" in
       export | declare | typeset) exporter=1 ;;
       trap) refuse "${FUNCTION_TRAP_MSG}" ;;
+      mapfile | readarray) refuse "${FUNCTION_CALLBACK_MSG}" ;;
       -*f*) ((exporter)) && [[ "${words[k]}" != --* ]] && refuse "${FUNCTION_EXPORT_MSG}" ;;
       *) ;;
       esac
@@ -4426,6 +4433,10 @@ done
 # command, braces expanded either way and backslash-newlines joined.
 for ((body_idx = 0; body_idx < ${#quoted_bodies[@]}; body_idx++)); do
   text="${quoted_bodies[body_idx]//$'\\\n'/}"
+  # A function that runs git is called with whatever redirection the body
+  # puts on it, and the body is no word of the main scan above.
+  if ((fn_writes)) && [[ "${text}" == *'>'* ]]; then refuse "${FUNCTION_SUBST_MSG}"; fi
+  if ((fn_reads)) && [[ "${text}" == *'<'* ]]; then refuse "${FUNCTION_SUBST_MSG}"; fi
   # Whether a command other than a cd or a plain git read ended before this
   # body in the string (`ran_other_at`): the body runs after it.
   body_ran=0
