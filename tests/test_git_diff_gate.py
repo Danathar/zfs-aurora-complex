@@ -6563,6 +6563,32 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "redirection",
+        "f() { git diff HEAD; }; typeset -fx f; bash -c 'f >.env'",
+        "refused",
+        "typeset -fx exports the function as declare -fx does",
+        "exports functions to child shells",
+    ),
+    Row(
+        "redirection",
+        "f() { :; }; { git log -1; }; echo >out.txt",
+        "allowed",
+        "only the group right after a function's name is its body; a later brace group that "
+        "runs git is not, so the redirection reaches no git-running function",
+    ),
+    Row(
+        "redirection",
+        "ls -f; f() { git diff HEAD; }",
+        "allowed",
+        "an -f word is an export only after export, declare or typeset, not at the start",
+    ),
+    Row(
+        "redirection",
+        "f() { git diff HEAD; }; ls -f",
+        "allowed",
+        "a separator ends the export, so an -f word after it is an ordinary option",
+    ),
+    Row(
+        "redirection",
         "f() { git log -1; }; f 2>&1",
         "allowed",
         "a descriptor form opens no file",
@@ -7797,8 +7823,10 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
     ),
     (
         "refusing an export of a git-running function",
-        '      -*f*) ((exporter)) && [[ "${words[k]}" != --* ]] && '
-        'refuse "${FUNCTION_EXPORT_MSG}" ;;',
+        (
+            '      -*f*) ((exporter)) && [[ "${words[k]}" != --* ]] && '
+            'refuse "${FUNCTION_EXPORT_MSG}" ;;'
+        ),
         "      -*f*) ;;",
         "f() { git diff HEAD; }; export -f f; bash -c 'f >.env'",
     ),
