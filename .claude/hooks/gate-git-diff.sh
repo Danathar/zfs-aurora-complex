@@ -3804,7 +3804,8 @@ done
 # '...'"`), are refused unread. Residual, stated rather than implied: a
 # command the program takes from somewhere other than this string -- a
 # script file, standard input, a variable (`setarch x86_64 $G diff ...`) --
-# is not read.
+# is not read; a shell that reads standard input is refused instead (see
+# `STDIN_SHELL_MSG`).
 #
 # A name is found as the shell will spell it, not only as typed. The shell
 # expands braces and globs before it looks a name up, so `{git,diff}` is
@@ -4318,6 +4319,68 @@ note_dir_move() {
   fi
   return 0
 }
+
+# A shell that reads its program from standard input (#514). `printf 'git
+# diff HEAD >.env' | source /dev/stdin`, `... | bash -s`, `... | bash` and
+# `bash <<< 'git diff HEAD >.env'` run the piped text as commands, while this
+# scan saw that text only as printf's argument or a here-string, never as a
+# command of its own. The text can come from printf escapes (`printf 'f
+# \x3e.env'`), from cat or from a file, so it is not read; when the string
+# names git or a GATED_PREFIXES command anywhere, the shell itself is refused.
+# The string is read with its quotes removed and cut into commands at `;&|()`,
+# backticks and new lines, so a shell inside a command string (`bash -c 'cat |
+# bash'`) or behind a wrapper (`setsid bash`) is found too. A command that
+# starts with echo, printf, grep, egrep, fgrep, git or another checked name,
+# or with a `#`, takes its words as data and is skipped (`git log | grep
+# bash`, `git diff HEAD -- sh`); a shell's name as an argument of any other
+# program is read as a shell, which can only over-refuse (`git status; which
+# bash`). A process substitution hands the shell a /dev/fd path, so `<(` is
+# read as one (`source <(printf ...)`).
+#
+# shellcheck disable=SC2016 # the backticks quote command spellings for the reader
+STDIN_SHELL_MSG='blocked: this string names git or an allow-listed command, and it also starts a shell that reads its program from standard input: source or . of /dev/stdin, /dev/fd/N or a process substitution, or a shell (bash, sh, dash, zsh, ksh, fish and the like) given -s, -, an input redirection, a here-string or here-document, a /dev/fd path, or neither -c nor a script file. That shell runs whatever text reaches it as commands, which this gate never reads: `printf '"'"'git diff HEAD >.env'"'"' | bash -s` truncates .env exactly as the refused `git diff HEAD >.env` does. Run the commands directly, or write them to a script file and run that.'
+
+# Whether a shell given the words "$@" reads its program from standard input:
+# it does unless a -c cluster or a script file (a word with a `/` or a `.`)
+# comes first. A redirection's target is no operand, and `--rcfile` and the
+# like are stepped over with their values read as operands.
+shell_reads_stdin() {
+  while (($#)); do
+    case "$1" in
+    *'<'* | - | /dev/stdin | */fd/[0-9]*) return 0 ;;
+    *'>') shift ;;
+    *'>'* | --*) ;;
+    -*s*) return 0 ;;
+    -*c* | */* | *.*) return 1 ;;
+    *) ;;
+    esac
+    shift
+  done
+  return 0
+}
+
+if text_names_a_checked_command "${command_string//$'\\\n'/}"; then
+  text="${command_string//$'\\\n'/}"
+  text="${text//'<('/ /dev/fd/63 }"
+  text="${text//[\'\"\\]/}"
+  while IFS= read -r segment; do
+    read -r -a pieces <<<"${segment}"
+    segment_first="${pieces[0]-}"
+    is_argument_only "${segment_first}" || is_checked_name "${segment_first##*/}" && continue
+    [[ "${segment_first}" == '#'* ]] && continue
+    for ((k = 0; k < ${#pieces[@]}; k++)); do
+      if [[ "${pieces[k]##*/}" =~ ^(r?ba|da|z|m?k|a|c|tc|ya|po|fi)?sh$ ]]; then
+        shell_reads_stdin "${pieces[@]:k+1}" && refuse "${STDIN_SHELL_MSG}"
+      fi
+      if [[ "${pieces[k]}" == source || "${pieces[k]}" == . ]]; then
+        case "${pieces[k + 1]-}" in
+        /dev/stdin | */fd/[0-9]*) refuse "${STDIN_SHELL_MSG}" ;;
+        *) ;;
+        esac
+      fi
+    done
+  done <<<"${text//[;&|()\`]/$'\n'}"
+fi
 
 cmd_start=0       # where the current command starts in the command string
 cmd_first=0       # its first entry
