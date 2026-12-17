@@ -7906,13 +7906,21 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
     ),
     (
         "refusing a write redirection in a quoted substitution with a git-running function",
-        '  if ((fn_writes)) && [[ "${text}" == *'"'>'"'* ]]; then refuse "${FUNCTION_SUBST_MSG}"; fi\n',
+        (
+            '  if ((fn_writes)) && [[ "${text}" == *'
+            "'>'"
+            '* ]]; then refuse "${FUNCTION_SUBST_MSG}"; fi\n'
+        ),
         "",
         'f() { git diff HEAD; }; echo "$(f >.env)"',
     ),
     (
         "refusing a read redirection in a quoted substitution with a git-running function",
-        '  if ((fn_reads)) && [[ "${text}" == *'"'<'"'* ]]; then refuse "${FUNCTION_SUBST_MSG}"; fi\n',
+        (
+            '  if ((fn_reads)) && [[ "${text}" == *'
+            "'<'"
+            '* ]]; then refuse "${FUNCTION_SUBST_MSG}"; fi\n'
+        ),
         "",
         'f() { git log --stdin; }; echo "$(f <.env)"',
     ),
