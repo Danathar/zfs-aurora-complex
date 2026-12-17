@@ -8425,7 +8425,7 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
     ),
     (
         "skipping every > word of an appended redirection before its target",
-        '      while [[ "${2-}" == *'"'"'>'"'"' ]]; do shift; done\n',
+        ('      while [[ "${2-}" == *'"'"'>'"'"' ]]; do shift; done\n'),
         "",
         "printf 'git diff HEAD >.env' | bash 2>>err.log",
     ),
