@@ -3438,8 +3438,8 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
       for ((g = 0; g < ${#group_kinds[@]}; g++)); do
         group_calls[g]+=" ${seen_calls}"
       done
+      # resolve_call sets res_reads; it is read only once res_writes is 1.
       res_writes=0
-      res_reads=0
       [[ -n "${call_name}" ]] && resolve_call "${call_name}"
       if ((res_writes)); then
         # A call of a function whose body runs git or a gated prefix.
