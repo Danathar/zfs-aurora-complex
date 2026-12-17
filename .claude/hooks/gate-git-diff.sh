@@ -2454,10 +2454,14 @@ check_settings_env_segment() {
   ((n)) || return 0
   # The words that can open a command and come before its name. A `(` is a
   # separator, never a word here, and `}`, `fi` and `done` only close a
-  # command: bash allows no word after them in the same one.
+  # command: bash allows no word after them in the same one. A `function
+  # NAME` header is stepped over with its name, so the body of `function f {
+  # GIT_CONFIG_COUNT=0; }` is read at command position as after `f() {`
+  # (#518).
   while ((i < n)); do
     case "${seg[i]}" in
     '{' | '!' | if | then | else | elif | do | while | until | time | coproc) ((i++)) ;;
+    function) i=$((i + 2)) ;;
     *) break ;;
     esac
   done
@@ -2775,9 +2779,13 @@ check_reach_segment() {
       done
     fi
   fi
+  # A `function NAME` header is stepped over with its name, as in
+  # `check_settings_env_segment`: `function f { HOME=/tmp; }` assigns HOME in
+  # the calling shell when f is called, as `f() { HOME=/tmp; }` does (#518).
   while ((i < n)); do
     case "${words[at[i]]}" in
     '{' | '!' | if | then | else | elif | do | while | until | time) ((i++)) ;;
+    function) i=$((i + 2)) ;;
     *) break ;;
     esac
   done
