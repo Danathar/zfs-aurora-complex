@@ -3804,7 +3804,8 @@ done
 # '...'"`), are refused unread. Residual, stated rather than implied: a
 # command the program takes from somewhere other than this string -- a
 # script file, standard input, a variable (`setarch x86_64 $G diff ...`) --
-# is not read.
+# is not read. A shell that reads its program from standard input is refused
+# instead, when the string names a checked command (`STDIN_SHELL_MSG`).
 #
 # A name is found as the shell will spell it, not only as typed. The shell
 # expands braces and globs before it looks a name up, so `{git,diff}` is
@@ -4318,6 +4319,93 @@ note_dir_move() {
   fi
   return 0
 }
+
+# A shell that reads its program from standard input: `source /dev/stdin`,
+# `. /dev/stdin` (or /dev/fd/0, /proc/self/fd/0), `bash -s`, and a shell
+# given no program operand and no -c. It runs whatever a pipe, a here-string
+# or a here-document hands it, and this scan sees that text only as the
+# arguments of printf or echo, or as a quoted word: `printf 'git diff HEAD
+# >.env' | source /dev/stdin` and `f() { git diff HEAD; }; printf 'f
+# \x3e.env' | bash -s` truncate .env exactly as the refused `git diff HEAD
+# >.env` does, and printf decodes the `\x3e` before the shell reads it. The
+# text it runs is not known here (it can come from `cat`, a file or printf's
+# own escapes), so a string that names git or a GATED_PREFIXES command
+# anywhere, in that text or in a function it defines, is refused when it also
+# holds such a shell. A piped program that names no checked command
+# (`printf 'ls -la' | bash -s`) is not this gate's business and passes.
+#
+# shellcheck disable=SC2016 # the backticks quote command spellings for the reader
+STDIN_SHELL_MSG='blocked: this string holds a shell that reads its program from standard input (source /dev/stdin, . /dev/stdin, /dev/fd/0 or /proc/self/fd/0, bash -s, or sh, bash, dash, zsh or ksh with no script and no -c), and it also names git or an allow-listed command. The shell runs the text a pipe, here-string or here-document hands it as commands of its own, which this gate cannot read: `printf '"'"'git diff HEAD >.env'"'"' | source /dev/stdin` truncates .env exactly as the refused `git diff HEAD >.env` does, and so does `f() { git diff HEAD; }; printf '"'"'f >.env'"'"' | bash -s`. Run git directly instead of through a shell reading standard input.'
+
+is_stdin_path() {
+  case "$1" in
+  /dev/stdin | /dev/fd/0 | /proc/self/fd/0) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+
+# Whether the command whose name is entry $1 reads its program from standard
+# input. A shell's options are read as bash reads them: -c anywhere in a
+# cluster makes the next word a command string, -s reads standard input
+# whatever follows, -o and -O take the next word, and the first other word
+# (or the first after `--` or `-`) is the script it runs.
+reads_program_from_stdin() {
+  local k word takes=0 options=1
+  case "${words[$1]##*/}" in
+  source | .)
+    for ((k = $1 + 1; k < ${#words[@]}; k++)); do
+      [[ "${kinds[k]}" == sep ]] && return 1
+      [[ "${kinds[k]}" == word ]] && ((!${body_flags[k]:-0})) || continue
+      [[ "${words[k]}" == -- ]] && continue
+      is_stdin_path "${words[k]}"
+      return
+    done
+    return 1
+    ;;
+  bash | sh | dash | zsh | ksh | mksh | ash | rbash) ;;
+  *) return 1 ;;
+  esac
+  for ((k = $1 + 1; k < ${#words[@]}; k++)); do
+    [[ "${kinds[k]}" == sep ]] && break
+    [[ "${kinds[k]}" == word ]] && ((!${body_flags[k]:-0})) || continue
+    word="${words[k]}"
+    if ((takes)); then
+      takes=0
+      continue
+    fi
+    if ((options)); then
+      case "${word}" in
+      -- | -)
+        options=0
+        continue
+        ;;
+      --rcfile | --init-file)
+        takes=1
+        continue
+        ;;
+      --*) continue ;;
+      -*c* | +*c*) return 1 ;;
+      -*s*) return 0 ;;
+      [-+]*[oO]*)
+        takes=1
+        continue
+        ;;
+      [-+]*) continue ;;
+      *) ;;
+      esac
+    fi
+    is_stdin_path "${word}"
+    return
+  done
+  return 0
+}
+
+if text_names_a_checked_command "${command_string//$'\\\n'/}"; then
+  for ((idx = 0; idx < ${#words[@]}; idx++)); do
+    [[ "${kinds[idx]}" == word ]] && ((${command_names[idx]:-0})) || continue
+    reads_program_from_stdin "${idx}" && refuse "${STDIN_SHELL_MSG}"
+  done
+fi
 
 cmd_start=0       # where the current command starts in the command string
 cmd_first=0       # its first entry
