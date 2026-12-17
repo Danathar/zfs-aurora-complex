@@ -4335,7 +4335,7 @@ note_dir_move() {
 # (`printf 'ls -la' | bash -s`) is not this gate's business and passes.
 #
 # shellcheck disable=SC2016 # the backticks quote command spellings for the reader
-STDIN_SHELL_MSG='blocked: this string holds a shell that reads its program from standard input (source /dev/stdin, . /dev/stdin, /dev/fd/0 or /proc/self/fd/0, bash -s, or sh, bash, dash, zsh or ksh with no script and no -c), and it also names git or an allow-listed command. The shell runs the text a pipe, here-string or here-document hands it as commands of its own, which this gate cannot read: `printf '"'"'git diff HEAD >.env'"'"' | source /dev/stdin` truncates .env exactly as the refused `git diff HEAD >.env` does, and so does `f() { git diff HEAD; }; printf '"'"'f >.env'"'"' | bash -s`. Run git directly instead of through a shell reading standard input.'
+STDIN_SHELL_MSG='blocked: this string holds a shell that reads its program from standard input (source /dev/stdin, . /dev/stdin, /dev/fd/0 or /proc/self/fd/0, bash -s, or sh, bash, dash, zsh or ksh with no script and no -c, or one of these inside a bash -c string), and it also names git or an allow-listed command. The shell runs the text a pipe, here-string or here-document hands it as commands of its own, which this gate cannot read: `printf '"'"'git diff HEAD >.env'"'"' | source /dev/stdin` truncates .env exactly as the refused `git diff HEAD >.env` does, and so does `f() { git diff HEAD; }; printf '"'"'f >.env'"'"' | bash -s`. Run git directly instead of through a shell reading standard input.'
 
 is_stdin_path() {
   case "$1" in
@@ -4344,20 +4344,22 @@ is_stdin_path() {
   esac
 }
 
-# Whether the command whose name is entry $1 reads its program from standard
-# input. A shell's options are read as bash reads them: -c anywhere in a
-# cluster makes the next word a command string, -s reads standard input
-# whatever follows, -o and -O take the next word, and the first other word
-# (or the first after `--` or `-`) is the script it runs.
-reads_program_from_stdin() {
-  local k word takes=0 options=1
-  case "${words[$1]##*/}" in
+# Whether a command reads its program from standard input: $1 is its name and
+# the rest are its arguments, quotes removed. A shell's options are read as
+# bash reads them: -c anywhere in a cluster makes the next word a command
+# string, -s reads standard input whatever follows, -o and -O take the next
+# word, and the first other word (or the first after `--` or `-`) is the
+# script it runs. A command string is read in turn (`string_reads_stdin_shell`),
+# since `bash -c 'source /dev/stdin'` and `bash -c bash` run the piped text
+# just as the shell without -c does.
+command_reads_stdin() {
+  local word takes=0 options=1 cmd_string=0
+  case "${1##*/}" in
   source | .)
-    for ((k = $1 + 1; k < ${#words[@]}; k++)); do
-      [[ "${kinds[k]}" == sep ]] && return 1
-      [[ "${kinds[k]}" == word ]] && ((!${body_flags[k]:-0})) || continue
-      [[ "${words[k]}" == -- ]] && continue
-      is_stdin_path "${words[k]}"
+    shift
+    for word; do
+      [[ "${word}" == -- ]] && continue
+      is_stdin_path "${word}"
       return
     done
     return 1
@@ -4365,10 +4367,8 @@ reads_program_from_stdin() {
   bash | sh | dash | zsh | ksh | mksh | ash | rbash) ;;
   *) return 1 ;;
   esac
-  for ((k = $1 + 1; k < ${#words[@]}; k++)); do
-    [[ "${kinds[k]}" == sep ]] && break
-    [[ "${kinds[k]}" == word ]] && ((!${body_flags[k]:-0})) || continue
-    word="${words[k]}"
+  shift
+  for word; do
     if ((takes)); then
       takes=0
       continue
@@ -4384,7 +4384,10 @@ reads_program_from_stdin() {
         continue
         ;;
       --*) continue ;;
-      -*c* | +*c*) return 1 ;;
+      -*c* | +*c*)
+        cmd_string=1
+        continue
+        ;;
       -*s*) return 0 ;;
       [-+]*[oO]*)
         takes=1
@@ -4394,10 +4397,87 @@ reads_program_from_stdin() {
       *) ;;
       esac
     fi
+    if ((cmd_string)); then
+      string_reads_stdin_shell "${word}"
+      return
+    fi
     is_stdin_path "${word}"
     return
   done
   return 0
+}
+
+# Whether a command string holds a command that reads its program from
+# standard input. The string is cut into commands at its unquoted `; & | ( )
+# < >` and newlines, and each command is tried from its first word, and from
+# every word after a wrapper or a keyword (`exec bash`, `env -i bash -s`,
+# `then bash`). A quote or a backslash is read as the shell reads it, a
+# separator inside quotes is not one, and an unclosed quote runs to the end.
+string_reads_stdin_shell() {
+  local text="$1" i ch quote='' raw='' k after
+  local -a cmd=()
+  for ((i = 0; i <= ${#text}; i++)); do
+    ch="${text:i:1}"
+    if [[ -n "${quote}" ]]; then
+      raw+="${ch}"
+      if [[ "${quote}" == '"' && "${ch}" == '\' ]]; then
+        raw+="${text:i+1:1}"
+        i=$((i + 1))
+      elif [[ "${ch}" == "${quote}" ]]; then
+        quote=''
+      fi
+      continue
+    fi
+    case "${ch}" in
+    '\')
+      raw+="${ch}${text:i+1:1}"
+      i=$((i + 1))
+      continue
+      ;;
+    "'" | '"')
+      quote="${ch}"
+      raw+="${ch}"
+      continue
+      ;;
+    ' ' | $'\t' | ';' | '&' | '|' | '(' | ')' | '<' | '>' | $'\n' | '') ;;
+    *)
+      raw+="${ch}"
+      continue
+      ;;
+    esac
+    if [[ -n "${raw}" ]]; then
+      unquote_word "${raw}"
+      cmd+=("${unquoted}")
+      raw=''
+    fi
+    [[ "${ch}" == ' ' || "${ch}" == $'\t' ]] && continue
+    after=0
+    for ((k = 0; k < ${#cmd[@]}; k++)); do
+      if ((k == 0 || after)); then
+        command_reads_stdin "${cmd[@]:k}" && return 0
+      fi
+      case "${cmd[k]##*/}" in
+      '!' | '{' | if | then | elif | else | do | while | until | time | *=*) after=1 ;;
+      *) is_wrapper "${cmd[k]##*/}" && after=1 ;;
+      esac
+    done
+    cmd=()
+  done
+  return 1
+}
+
+# Whether the command whose name is entry $1 reads its program from standard
+# input, read from the words that follow it in the same command.
+reads_program_from_stdin() {
+  local k
+  local -a args=()
+  for ((k = $1 + 1; k < ${#words[@]}; k++)); do
+    [[ "${kinds[k]}" == sep ]] && break
+    [[ "${kinds[k]}" == word ]] && ((!${body_flags[k]:-0})) || continue
+    unquote_word "${raw_words[k]}"
+    args+=("${unquoted}")
+  done
+  command_reads_stdin "${words[$1]}" "${args[@]+"${args[@]}"}"
 }
 
 if text_names_a_checked_command "${command_string//$'\\\n'/}"; then
