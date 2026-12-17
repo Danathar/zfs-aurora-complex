@@ -330,7 +330,7 @@ write a file, or run a program, that a prefix rule cannot see.
   functions (`export -f`, `declare -fx`, `set -a`) is refused, since a child
   shell runs the function with a redirection written inside its command string
   (`bash -c 'f >.env'`). In such a string any `>` or `<` inside a quoted word, a
-  here-string or a here-document body is refused too, since the shell or a child
+  here-string or a here-document body (or a `$'...'` word with a backslash escape) is refused too, since the shell or a child
   runs that text (`source /dev/stdin <<< 'f >.env'`, `PS4='$(f >.env)'`,
   `bash -c "$(declare -f f); f >.env"`). An `exec` with an input redirection from
   any path but `/dev/null` (`exec <.env`, `exec 3<.env`) opens the file for

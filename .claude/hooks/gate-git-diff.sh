@@ -3401,7 +3401,7 @@ FUNCTION_TRAP_MSG='blocked: this string defines a function whose body runs git o
 FUNCTION_CALLBACK_MSG='blocked: this string defines a function whose body runs git or an allow-listed command and uses mapfile or readarray. The -C callback is a command string this gate reads as one word, and the shell runs it in the current shell, so `f() { git diff HEAD; }; mapfile -C '"'"'f >.env'"'"' -c 1 a <<< x` truncates .env exactly as the refused `git diff HEAD >.env` does. Run git directly instead of through a function, or leave mapfile out.'
 
 # shellcheck disable=SC2016 # the backticks quote command spellings for the reader
-FUNCTION_TEXT_MSG='blocked: this string defines a function whose body runs git or an allow-listed command, and a quoted word, here-string or here-document body holds a redirection (> or <). Such text is run as shell code by `source /dev/stdin <<< '"'"'f >.env'"'"'`, a PS4 or `${x@P}` substitution, `complete -C`, arithmetic, or `bash -c "$(declare -f f); f >.env"`, and it calls the function with a redirection that opens a file exactly as the refused `f >.env` does. Every > or < in such text is refused. Run git directly instead of through a function.'
+FUNCTION_TEXT_MSG='blocked: this string defines a function whose body runs git or an allow-listed command, and a quoted word, here-string or here-document body holds a redirection (> or <). Such text is run as shell code by `source /dev/stdin <<< '"'"'f >.env'"'"'`, a PS4 or `${x@P}` substitution, `complete -C`, arithmetic, or `bash -c "$(declare -f f); f >.env"`, and it calls the function with a redirection that opens a file exactly as the refused `f >.env` does. Every > or < in such text, and any backslash escape in a $'...' word, is refused. Run git directly instead of through a function.'
 
 if ((fn_writes || fn_reads)); then
   ((allexport)) && refuse "${FUNCTION_EXPORT_MSG}"
@@ -3415,6 +3415,15 @@ if ((fn_writes || fn_reads)); then
       if ((fn_writes)) && [[ "${words[k]}" == *'>'* ]]; then refuse "${FUNCTION_TEXT_MSG}"; fi
       if ((fn_reads)) && [[ "${words[k]}" == *'<'* ]]; then refuse "${FUNCTION_TEXT_MSG}"; fi
     fi
+    # A here-document body is tokenized, so a `>` or `<` in it lands in
+    # redirects[k] with only the path in words[k]: refuse that operator too.
+    if ((${body_flags[k]:-0})) && [[ "${kinds[k]}" == target ]]; then
+      if ((fn_writes)) && [[ "${redirects[k]}" == *'>'* ]]; then refuse "${FUNCTION_TEXT_MSG}"; fi
+      if ((fn_reads)) && [[ "${redirects[k]}" == *'<'* ]]; then refuse "${FUNCTION_TEXT_MSG}"; fi
+    fi
+    # An ANSI-C word ($'...') with a backslash can spell a > or < as \x3e,
+    # \076 or \u003e, which bash decodes before it runs the text.
+    if [[ "${kinds[k]}" != sep && "${raw_words[k]}" == *\$\'*\\* ]]; then refuse "${FUNCTION_TEXT_MSG}"; fi
     ((${body_flags[k]:-0})) && continue
     case "${kinds[k]}" in
     sep) exporter=0 ;;
