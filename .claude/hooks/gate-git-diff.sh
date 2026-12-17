@@ -3404,19 +3404,44 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
       call_name="${words[idx]}"
       seen_calls=''
       eval_reads=0
-      if [[ "${call_name}" == eval ]]; then
-        # `eval f >.env`: bash runs the text as this shell's commands and
-        # applies the eval's redirections to every command in it, so the eval
-        # is held to the call rules when any command of its text is a
-        # function that runs git. The operands are joined as read_eval joins
-        # them, split on whitespace and `;&|(){}`, and a NAME=value prefix
-        # is not a command. read_eval drops the eval's own redirections.
-        eval_text=''
+      # `command eval f >.env` and `builtin eval f >.env` run eval as well:
+      # the wrapper words and their options are stepped over to reach it.
+      text_from=-1
+      text_at=${idx}
+      while [[ "${words[text_at]:-}" == command || "${words[text_at]:-}" == builtin ]]; do
+        text_at=$((text_at + 1))
+        while [[ "${kinds[text_at]:-}" == word && "${words[text_at]}" == -* ]]; do
+          text_at=$((text_at + 1))
+        done
+      done
+      if [[ "${kinds[text_at]:-}" == word && "${words[text_at]:-}" == eval ]]; then
+        text_from=$((text_at + 1))
+      elif [[ "${call_name##*/}" =~ ^(bash|sh|dash|ksh|zsh)$ ]]; then
+        # `bash -c 'f'` runs its operand as shell text, and a function
+        # exported with `export -f` is there to be called: the operand is held
+        # to the call rules like an eval's text.
         for ((k = idx + 1; k < ${#words[@]}; k++)); do
           [[ "${kinds[k]}" == sep ]] && break
           [[ "${kinds[k]}" == word ]] || continue
-          eval_text+=" ${raw_words[k]//[\'\"\\]/}"
+          if [[ "${raw_words[k]}" =~ ^-[A-Za-z]*c[A-Za-z]*$ ]]; then
+            text_from=$((k + 1))
+            break
+          fi
         done
+        # only the operand right after -c is the script
+        text_only_first=1
+      fi
+      if ((text_from >= 0)); then
+        # The text is split on whitespace and `;&|(){}`, and a NAME=value
+        # prefix is not a command. read_eval drops the eval's own redirections.
+        eval_text=''
+        for ((k = text_from; k < ${#words[@]}; k++)); do
+          [[ "${kinds[k]}" == sep ]] && break
+          [[ "${kinds[k]}" == word ]] || continue
+          eval_text+=" ${raw_words[k]//[\'\"\\]/}"
+          ((${text_only_first:-0})) && break
+        done
+        text_only_first=0
         call_name=''
         eval_split=$'[;&|(){}\n]'
         eval_text="${eval_text//${eval_split}/ }"
