@@ -4348,7 +4348,11 @@ shell_reads_stdin() {
   while (($#)); do
     case "$1" in
     *'<'* | - | /dev/stdin | */fd/[0-9]*) return 0 ;;
-    *'>') shift ;;
+    *'>')
+      # `>>` is padded into two `>` words: skip them all, then the target.
+      while [[ "${2-}" == *'>' ]]; do shift; done
+      shift
+      ;;
     --*) ;;
     -*s*) return 0 ;;
     -*c* | */* | *.*) return 1 ;;
