@@ -4349,7 +4349,7 @@ shell_reads_stdin() {
     case "$1" in
     *'<'* | - | /dev/stdin | */fd/[0-9]*) return 0 ;;
     *'>') shift ;;
-    *'>'* | --*) ;;
+    --*) ;;
     -*s*) return 0 ;;
     -*c* | */* | *.*) return 1 ;;
     *) ;;
@@ -4363,6 +4363,9 @@ if text_names_a_checked_command "${command_string//$'\\\n'/}"; then
   text="${command_string//$'\\\n'/}"
   text="${text//'<('/ /dev/fd/63 }"
   text="${text//[\'\"\\]/}"
+  # A redirection glued to a word (`bash<<<'...'`, `bash>out`) is its own word.
+  text="${text//</ < }"
+  text="${text//>/ > }"
   while IFS= read -r segment; do
     read -r -a pieces <<<"${segment}"
     segment_first="${pieces[0]-}"
