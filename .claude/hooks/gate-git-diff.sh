@@ -3191,6 +3191,8 @@ declare -A function_calls=() # per defined function: the command names its body 
 function_name=''     # the function whose body the next group opens
 writing_functions='' # space-separated names of functions whose body runs git or a gated prefix
 reading_functions='' # ... and those whose body runs git
+redirected_writing='' # functions whose definition closed with a write redirection on a path
+redirected_reading='' # ... and with a stdin redirection from a path
 
 push_group() {
   group_kinds+=("$1")
@@ -3212,6 +3214,7 @@ resolve_call() {
   local queue="$1" visited='' n
   res_writes=0
   res_reads=0
+  local redir_w=0 redir_r=0
   while [[ -n "${queue// /}" ]]; do
     n="${queue%% *}"
     queue="${queue#"${n}"}"
@@ -3220,8 +3223,20 @@ resolve_call() {
     visited+=" ${n}"
     [[ " ${writing_functions} " == *" ${n} "* ]] && res_writes=1
     [[ " ${reading_functions} " == *" ${n} "* ]] && res_reads=1
+    [[ " ${redirected_writing} " == *" ${n} "* ]] && redir_w=1
+    [[ " ${redirected_reading} " == *" ${n} "* ]] && redir_r=1
     queue+=" ${function_calls[${n}]:-}"
   done
+  # A redirection written after a definition's body (`g() { f; } >.env`) is
+  # applied at every call of g, and g's callee may be defined only later. So
+  # the definition was recorded when it closed, and a call whose chain holds
+  # it and runs git is refused here, where the chain is known.
+  if ((res_writes && redir_w)); then
+    refuse "${GROUPED_REDIRECT_MSG}"
+  fi
+  if ((res_reads && redir_r)); then
+    refuse "${GROUPED_STDIN_MSG}"
+  fi
 }
 
 # Ends the innermost open group whose kind is one of the space-separated
@@ -3448,6 +3463,16 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   if [[ -n "${closed_kind}" && -n "${closed_name}" ]] && ((closed_writes)); then
     writing_functions+=" ${closed_name}"
     ((closed_reads)) && reading_functions+=" ${closed_name}"
+  fi
+  if [[ -n "${closed_kind}" && -n "${closed_name}" && "${closed_kind}" != call ]] && ! ((closed_writes)); then
+    # No git in the body yet, but a callee defined later may add it: keep
+    # the redirections the definition carries for resolve_call.
+    for ((k = idx + 1; k < ${#words[@]}; k++)); do
+      [[ "${kinds[k]}" == sep ]] && break
+      [[ "${kinds[k]}" == target && "${words[k]}" != /dev/null ]] || continue
+      redirection_writes_a_path "${redirects[k]}" "${words[k]}" && redirected_writing+=" ${closed_name}"
+      redirection_reads_a_path "${redirects[k]}" "${words[k]}" && redirected_reading+=" ${closed_name}"
+    done
   fi
   [[ -n "${closed_kind}" ]] && ((closed_writes || closed_reads)) || continue
   scan_from=$((idx + 1))

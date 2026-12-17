@@ -6642,6 +6642,40 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "redirection",
+        "g() { f; } >.env; f() { git diff HEAD; }; g",
+        "refused",
+        "the redirection on the definition applies at every call, and the plain call "
+        "reaches git through f defined after g",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "g() { f; } <.env; f() { git log --stdin; }; g",
+        "refused",
+        "the stdin redirection on the definition hands the file to the late-defined git",
+        "hands that file to every command inside the group",
+    ),
+    Row(
+        "redirection",
+        "function g { f; } >.env; f() { git diff HEAD; }; h() { g; }; h",
+        "refused",
+        "the function keyword and a call through another body reach the same redirection",
+        "a group holding git or an allow-listed command",
+    ),
+    Row(
+        "redirection",
+        "g() { f; } >/dev/null; f() { git diff HEAD; }; g",
+        "allowed",
+        "a definition redirected to /dev/null writes nothing",
+    ),
+    Row(
+        "redirection",
+        "g() { f; } >.env; f() { echo hi; }; g",
+        "allowed",
+        "no git anywhere in the chain",
+    ),
+    Row(
+        "redirection",
         'g() { f; }; f() { git diff HEAD; }; { g; } >.env',
         "refused",
         "a group around the call of a caller defined before its callee",
