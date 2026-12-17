@@ -1,7 +1,7 @@
 """
 Script: tests/test_strategy_doc.py
 What: Joins docs/strategy.md to the documents, workflows and commands it points at.
-Doing: Checks that the four documents the goal section links exist and carry the status the page gives them, that the README quotation and README anchor it cites exist, that the watchlist still has the two headings its `sed` command slices between and the slice yields entries, that the one-line `grep` it says prints nothing prints nothing, that the scheduled workflows it lists are the ones with a `schedule:` trigger and the workflow it says is absent is absent, and that its `gh` commands name this repository.
+Doing: Checks that the four documents the goal section links exist and carry the status the page gives them, that the README quotation and README anchor it cites exist, that the watchlist still has the two headings its `sed` command slices between and the slice yields entries, that the one-line `grep` it says prints nothing prints nothing, that the scheduled workflows it lists are the ones with a `schedule:` trigger and the workflow it says is absent is absent, that what it says Renovate merges is what `renovate.json` lets Renovate merge, and that its `gh` commands name this repository.
 Why: The page stores no numbers on purpose and instead holds commands and claims about what exists. A renamed heading makes the watchlist command print nothing, which reads as "nothing is open"; a new scheduled workflow makes the "scheduled workflows that do exist" list false.
 Goal: Make a renamed heading, a moved status line, a new scheduled workflow or a command aimed at another repository fail here.
 """
@@ -113,6 +113,21 @@ class CommandTests(unittest.TestCase):
         metrics = flat((REPO_ROOT / "docs" / "metrics.md").read_text("utf-8"))
         self.assertIn(schedule, metrics)
         self.assertIn(schedule.replace("gh run list", f"gh run list -R {SLUG}"), flat(doc_text()))
+
+
+class WhoMergesTests(unittest.TestCase):
+    def test_what_the_page_says_renovate_merges_is_what_renovate_json_lets_it_merge(self) -> None:
+        import json
+
+        rules = json.loads((REPO_ROOT / "renovate.json").read_text("utf-8")).get("packageRules", [])
+        automerged = {t for r in rules if r.get("automerge") is True for t in r.get("matchUpdateTypes", [])}
+        text = flat(doc_text())
+        if {"patch", "minor"} <= automerged:
+            self.assertIn("Renovate merges its own patch, minor, digest and pin updates", text)
+            self.assertNotIn("Renovate does not merge its own", text)
+        else:
+            self.assertNotIn("Renovate merges its own", text)
+        self.assertIn("(./multi-agent.md#who-merges)", text)
 
 
 class ScheduledReportTests(unittest.TestCase):
