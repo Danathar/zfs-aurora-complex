@@ -6626,6 +6626,89 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "redirection",
+        "f() { git diff HEAD; }; source /dev/stdin <<< 'f >.env'",
+        "refused",
+        'a here-string the shell sources',
+        "holds a redirection",
+    ),
+    Row(
+        "redirection",
+        "f() { git diff HEAD; }; PS4='$(f >.env)'; set -x; :",
+        "refused",
+        'a prompt string expands a substitution',
+        "holds a redirection",
+    ),
+    Row(
+        "redirection",
+        'f() { git diff HEAD; }; x=\'$(f >.env)\'; echo "${x@P}"',
+        "refused",
+        'the @P transform expands a substitution',
+        "holds a redirection",
+    ),
+    Row(
+        "redirection",
+        "f() { git diff HEAD; }; x='a[$(f >.env)]'; echo $((x))",
+        "refused",
+        'arithmetic expands a subscript substitution',
+        "holds a redirection",
+    ),
+    Row(
+        "redirection",
+        "f() { git diff HEAD; }; complete -C 'f >.env' x",
+        "refused",
+        'a completion command runs as shell text',
+        "holds a redirection",
+    ),
+    Row(
+        "redirection",
+        'f() { git diff HEAD; }; bash -c "$(declare -f f); f >.env"',
+        "refused",
+        'a function handed to a child shell by declare -f',
+        "holds a redirection",
+    ),
+    Row(
+        "redirection",
+        'f() { git diff HEAD; }; bash -c "$(typeset -pf f); f >.env"',
+        "refused",
+        'typeset -pf the same',
+        "holds a redirection",
+    ),
+    Row(
+        "redirection",
+        "f() { :; }; source /dev/stdin <<< 'echo a >out.txt'",
+        "allowed",
+        "a function that runs no checked command leaves quoted text alone",
+    ),
+    Row(
+        "redirection",
+        'f() { git diff HEAD; }; export -f f; bash -c f',
+        "refused",
+        'an exported function reaches a child shell',
+        'exports functions',
+    ),
+    Row(
+        "redirection",
+        'f() { git diff HEAD; }; trap f EXIT',
+        "refused",
+        'a trap action runs the function in this shell',
+        'sets a trap',
+    ),
+    Row(
+        "redirection",
+        'f() { git diff HEAD; }; mapfile -C f -c 1 a <<< x',
+        "refused",
+        'a mapfile callback runs the function',
+        'uses mapfile or readarray',
+    ),
+    Row(
+        "redirection",
+        'set -a; f() { git diff HEAD; }; bash -c f',
+        "refused",
+        'set -a exports the function',
+        'exports functions',
+    ),
+    Row(
+        "redirection",
         "f() { :; }; trap 'echo done' EXIT",
         "allowed",
         "a function that runs no checked command takes a trap as any command does",
@@ -7890,45 +7973,31 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
             'refuse "${FUNCTION_EXPORT_MSG}" ;;'
         ),
         "      -*f*) ;;",
-        "f() { git diff HEAD; }; export -f f; bash -c 'f >.env'",
+        "f() { git diff HEAD; }; export -f f; bash -c f",
     ),
     (
         "refusing a trap in a string with a git-running function",
         '      trap) refuse "${FUNCTION_TRAP_MSG}" ;;\n',
         "",
-        "f() { git diff HEAD; }; trap 'f >.env' EXIT",
+        "f() { git diff HEAD; }; trap f EXIT",
     ),
     (
         "refusing mapfile and readarray with a git-running function",
         '      mapfile | readarray) refuse "${FUNCTION_CALLBACK_MSG}" ;;\n',
         "",
-        "f() { git diff HEAD; }; mapfile -C 'f >.env' -c 1 a <<< x",
+        "f() { git diff HEAD; }; mapfile -C f -c 1 a <<< x",
     ),
     (
-        "refusing a write redirection in a quoted substitution with a git-running function",
-        (
-            '  if ((fn_writes)) && [[ "${text}" == *'
-            "'>'"
-            '* ]]; then refuse "${FUNCTION_SUBST_MSG}"; fi\n'
-        ),
+        "refusing a redirection inside a quoted word with a git-running function",
+        '      if ((fn_writes)) && [[ "${words[k]}" == *'"'"'>'"'"'* ]]; then refuse "${FUNCTION_TEXT_MSG}"; fi\n',
         "",
-        'f() { git diff HEAD; }; echo "$(f >.env)"',
-    ),
-    (
-        "refusing a read redirection in a quoted substitution with a git-running function",
-        (
-            '  if ((fn_reads)) && [[ "${text}" == *'
-            "'<'"
-            '* ]]; then refuse "${FUNCTION_SUBST_MSG}"; fi\n'
-        ),
-        "",
-        'f() { git log --stdin; }; echo "$(f <.env)"',
+        "f() { git diff HEAD; }; source /dev/stdin <<< 'f >.env'",
     ),
     (
         "refusing set -a with a git-running function",
         '  ((allexport)) && refuse "${FUNCTION_EXPORT_MSG}"',
         "  true",
-        "set -a; f() { git diff HEAD; }; bash -c 'f >.env'",
+        "set -a; f() { git diff HEAD; }; bash -c f",
     ),
     (
         "stepping over a coprocess NAME in the name scan",

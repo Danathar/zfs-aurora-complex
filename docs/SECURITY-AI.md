@@ -329,7 +329,10 @@ write a file, or run a program, that a prefix rule cannot see.
   `f() { git log --stdin; }; f <.env`), and a string that also exports
   functions (`export -f`, `declare -fx`, `set -a`) is refused, since a child
   shell runs the function with a redirection written inside its command string
-  (`bash -c 'f >.env'`). An `exec` with an input redirection from
+  (`bash -c 'f >.env'`). In such a string any `>` or `<` inside a quoted word, a
+  here-string or a here-document body is refused too, since the shell or a child
+  runs that text (`source /dev/stdin <<< 'f >.env'`, `PS4='$(f >.env)'`,
+  `bash -c "$(declare -f f); f >.env"`). An `exec` with an input redirection from
   any path but `/dev/null` (`exec <.env`, `exec 3<.env`) opens the file for
   every later command of the shell, so it is refused in a string that also runs
   git, including an exec in the text of an `eval` or the action of a `trap`
