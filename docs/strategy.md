@@ -113,13 +113,17 @@ Read it with three cautions:
 
 ### What is waiting on a person
 
-Two logins merge here, the maintainer and the Hive app
+Three logins merge here, the maintainer, the Hive app and the Renovate app
 ([`multi-agent.md`](./multi-agent.md#who-merges)), so not every open pull
 request is waiting on a person. One opened by Hive's agents can be merged by the
-Hive app once its required checks pass. Renovate does not merge its own, and the
-Hive app has merged only three of them, so treat Renovate's as the maintainer's.
-The OpenZFS line bump is the one that must stay a deliberate decision by the
-maintainer ([`review-rubric.md`](./review-rubric.md) section 3). The command
+Hive app once its required checks pass. Renovate merges its own patch, minor,
+digest and pin updates once `Python Unit Tests` passes (`automerge` in
+[`renovate.json`](../renovate.json)). It labels those `hive-review`, so the
+Hive app may merge them too, and it leaves a cosign patch bump to the Hive app
+alone. A major update, an OpenZFS minor-line bump and a cosign minor or major
+bump wait for the maintainer; those are the Renovate pull requests to treat as
+the maintainer's. The OpenZFS line bump is the one that must stay a deliberate
+decision by the maintainer ([`review-rubric.md`](./review-rubric.md) section 3). The command
 lists every open pull request with its author, so you can tell them apart:
 
 ```bash
