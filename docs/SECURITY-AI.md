@@ -322,7 +322,17 @@ write a file, or run a program, that a prefix rule cannot see.
   the `fi`, `done` or `esac` of an if, a loop or a case is held to the rule of
   the git or allow-listed command inside (`{ git diff HEAD; } >.env`,
   `( git log --stdin ) <.env`, `coproc NAME { git diff HEAD; } >.env`), while
-  `{ git log -1; } 2>&1` still runs. An `exec` with an input redirection from
+  `{ git log -1; } 2>&1` still runs. Bash applies a redirection on a call of
+  a function to its body, so a string that defines a function whose body runs
+  git or an allow-listed command has every redirection that opens a file held
+  to the same rule, wherever it stands (`f() { git diff HEAD; }; f >.env`,
+  `f() { git log --stdin; }; f <.env`), and a string that also exports
+  functions (`export -f`, `declare -fx`, `set -a`) is refused, since a child
+  shell runs the function with a redirection written inside its command string
+  (`bash -c 'f >.env'`). In such a string any `>` or `<` inside a quoted word, a
+  here-string or a here-document body (or a `$'...'` word with a backslash escape) is refused too, since the shell or a child
+  runs that text (`source /dev/stdin <<< 'f >.env'`, `PS4='$(f >.env)'`,
+  `bash -c "$(declare -f f); f >.env"`). An `exec` with an input redirection from
   any path but `/dev/null` (`exec <.env`, `exec 3<.env`) opens the file for
   every later command of the shell, so it is refused in a string that also runs
   git, including an exec in the text of an `eval` or the action of a `trap`

@@ -3170,9 +3170,13 @@ group_starts=() # the entry that opened it
 group_writes=() # 1 once git or a gated prefix runs inside it
 group_reads=()  # 1 once git runs inside it
 case_states=()  # for a case: head before its `in`, pattern where a pattern stands, body in a clause
+group_bodies=() # 1 when it is a function's body
 closed_kind=''  # the group pop_group ended, and what ran inside it
 closed_writes=0
 closed_reads=0
+body_next=0 # a function's name was just read: the next group is its body
+fn_writes=0 # a function body that closed ran git or a gated prefix
+fn_reads=0  # a function body that closed ran git
 
 push_group() {
   group_kinds+=("$1")
@@ -3180,6 +3184,8 @@ push_group() {
   group_writes+=(0)
   group_reads+=(0)
   case_states+=(head)
+  group_bodies+=("${body_next}")
+  body_next=0
 }
 
 # Ends the innermost open group whose kind is one of the space-separated
@@ -3195,8 +3201,12 @@ pop_group() {
     closed_kind="${group_kinds[p]}"
     closed_writes="${group_writes[p]}"
     closed_reads="${group_reads[p]}"
+    if ((group_bodies[p])); then
+      ((closed_writes)) && fn_writes=1
+      ((closed_reads)) && fn_reads=1
+    fi
     while ((${#group_kinds[@]} > p)); do
-      unset 'group_kinds[-1]' 'group_starts[-1]' 'group_writes[-1]' 'group_reads[-1]' 'case_states[-1]'
+      unset 'group_kinds[-1]' 'group_starts[-1]' 'group_writes[-1]' 'group_reads[-1]' 'case_states[-1]' 'group_bodies[-1]'
     done
     return 0
   done
@@ -3266,6 +3276,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
           # `name()`: the function's compound body follows.
           closed_kind=''
           group_command=1
+          body_next=1
         fi
       elif [[ "${top_kind}" == case ]]; then
         case_states[top]=body # the `)` that ends a clause's pattern
@@ -3295,6 +3306,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   elif ((group_function)); then
     group_function=0
     group_command=1
+    body_next=1
   elif ((group_command)); then
     case "${raw}" in
     '{') push_group '{' "${idx}" ;;
@@ -3355,6 +3367,86 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     fi
   done
 done
+
+# A call of a function whose body runs git or an allow-listed command. Bash
+# applies a redirection on the call to the body, so `f() { git diff HEAD; };
+# f >.env` truncates the file before git starts and `f() { git log --stdin;
+# }; f <.env` prints its first line, exactly as a redirection after the
+# body's `}` does. The call stands in a command of its own with no git in it,
+# and it can be spelled many ways (`>.env f`, `g() { f; }; g >.env`, `eval f
+# >.env`, `bash -c f >.env` after `export -f f`). So once a function body
+# holding git or a gated prefix has closed, every redirection in the string
+# is held to that body's rule, wherever it stands: a write for git and every
+# gated prefix, a file on stdin for git (#506). A string that exports such a
+# function (`export -f`, `declare -fx`, `typeset -fx`, or `set -a` before the
+# definition) hands it to a child shell, which can run it with a redirection
+# inside a command string this scan reads as one word (`bash -c 'f >.env'`),
+# so it is refused as well (#512). Neither looks at which function is called
+# or where the redirection stands, so both can only over-refuse. A descriptor
+# form (`2>&1`, `>&-`) and a here-document or here-string open no path.
+#
+# shellcheck disable=SC2016 # the backticks quote command spellings for the reader
+FUNCTION_REDIRECT_MSG='blocked: this string defines a function whose body runs git or an allow-listed command, and it also opens a file with a redirection (>, >>, >|, &>, &>>, N>, >&FILE, <>). Bash applies a redirection on a call of a function to its body, so `f() { git diff HEAD; }; f >cosign.pub` truncates the trust anchor exactly as the refused `git diff HEAD >cosign.pub` does. A call can be spelled many ways (`>out f`, a call from another function, `eval f`, `bash -c f`), so every redirection that opens a file in such a string is refused. These commands print to stdout; read that, or pipe it. Descriptor forms (2>&1, >&2, >&-) are not affected.'
+
+# shellcheck disable=SC2016 # the backticks quote command spellings for the reader
+FUNCTION_STDIN_MSG='blocked: this string defines a function whose body runs git, and it also hands a file to a command on standard input (<FILE). Bash applies a redirection on a call of a function to its body, so `f() { git log --stdin; }; f <.env` prints the first line of the file as a bad revision, past the Read(...) deny rules in .claude/settings.json. Name revisions and paths as arguments instead. </dev/null, a here-document or here-string (<<, <<<) and a descriptor form (<&0) are not affected.'
+
+# shellcheck disable=SC2016 # the backticks quote command spellings for the reader
+FUNCTION_EXPORT_MSG='blocked: this string defines a function whose body runs git or an allow-listed command and exports functions to child shells (export -f, declare -fx, typeset -fx, or set -a before the definition). A child shell runs the exported function with whatever redirection its command string puts on the call: `f() { git diff HEAD; }; export -f f; bash -c '"'"'f >.env'"'"'` truncates .env exactly as the refused `git diff HEAD >.env` does, from a command string this gate reads as one word. Run git directly instead of through an exported function.'
+
+# shellcheck disable=SC2016 # the backticks quote command spellings for the reader
+FUNCTION_TRAP_MSG='blocked: this string defines a function whose body runs git or an allow-listed command and sets a trap. A trap action is a command string this gate reads as one word, and the shell runs it in the current shell, so `f() { git diff HEAD; }; trap '"'"'f >.env'"'"' EXIT` truncates .env exactly as the refused `git diff HEAD >.env` does, with no export needed. Run git directly instead of through a function, or leave the trap out.'
+
+# shellcheck disable=SC2016 # the backticks quote command spellings for the reader
+FUNCTION_CALLBACK_MSG='blocked: this string defines a function whose body runs git or an allow-listed command and uses mapfile or readarray. The -C callback is a command string this gate reads as one word, and the shell runs it in the current shell, so `f() { git diff HEAD; }; mapfile -C '"'"'f >.env'"'"' -c 1 a <<< x` truncates .env exactly as the refused `git diff HEAD >.env` does. Run git directly instead of through a function, or leave mapfile out.'
+
+# shellcheck disable=SC2016 # the backticks quote command spellings for the reader
+FUNCTION_TEXT_MSG='blocked: this string defines a function whose body runs git or an allow-listed command, and a quoted word, here-string or here-document body holds a redirection (> or <). Such text is run as shell code by `source /dev/stdin <<< '"'"'f >.env'"'"'`, a PS4 or `${x@P}` substitution, `complete -C`, arithmetic, or `bash -c "$(declare -f f); f >.env"`, and it calls the function with a redirection that opens a file exactly as the refused `f >.env` does. Every > or < in such text, and any backslash escape in a $'...' word, is refused. Run git directly instead of through a function.'
+
+if ((fn_writes || fn_reads)); then
+  ((allexport)) && refuse "${FUNCTION_EXPORT_MSG}"
+  exporter=0 # an export, declare or typeset word was read in this command
+  for ((k = 0; k < ${#words[@]}; k++)); do
+    # A quoted word, a here-string operand or a here-document body can hold
+    # shell text that runs in this shell or a child (`source /dev/stdin <<<
+    # 'f >.env'`, `PS4='$(f >.env)'`, `bash -c "$(declare -f f); f >.env"`),
+    # so a > or < anywhere in one is refused (#506).
+    if [[ "${kinds[k]}" != sep ]]; then
+      if ((fn_writes)) && [[ "${words[k]}" == *'>'* ]]; then refuse "${FUNCTION_TEXT_MSG}"; fi
+      if ((fn_reads)) && [[ "${words[k]}" == *'<'* ]]; then refuse "${FUNCTION_TEXT_MSG}"; fi
+    fi
+    # A here-document body is tokenized, so a `>` or `<` in it lands in
+    # redirects[k] with only the path in words[k]: refuse that operator too.
+    if ((${body_flags[k]:-0})) && [[ "${kinds[k]}" == target ]]; then
+      if ((fn_writes)) && [[ "${redirects[k]}" == *'>'* ]]; then refuse "${FUNCTION_TEXT_MSG}"; fi
+      if ((fn_reads)) && [[ "${redirects[k]}" == *'<'* ]]; then refuse "${FUNCTION_TEXT_MSG}"; fi
+    fi
+    # An ANSI-C word ($'...') with a backslash can spell a > or < as \x3e,
+    # \076 or \u003e, which bash decodes before it runs the text.
+    if [[ "${kinds[k]}" != sep && "${raw_words[k]}" == *\$\'*\\* ]]; then refuse "${FUNCTION_TEXT_MSG}"; fi
+    ((${body_flags[k]:-0})) && continue
+    case "${kinds[k]}" in
+    sep) exporter=0 ;;
+    target)
+      if ((fn_writes)) && redirection_writes_a_path "${redirects[k]}" "${words[k]}"; then
+        refuse "${FUNCTION_REDIRECT_MSG}"
+      fi
+      if ((fn_reads)) && redirection_reads_a_path "${redirects[k]}" "${words[k]}"; then
+        refuse "${FUNCTION_STDIN_MSG}"
+      fi
+      ;;
+    *)
+      case "${words[k]}" in
+      export | declare | typeset) exporter=1 ;;
+      trap) refuse "${FUNCTION_TRAP_MSG}" ;;
+      mapfile | readarray) refuse "${FUNCTION_CALLBACK_MSG}" ;;
+      -*f*) ((exporter)) && [[ "${words[k]}" != --* ]] && refuse "${FUNCTION_EXPORT_MSG}" ;;
+      *) ;;
+      esac
+      ;;
+    esac
+  done
+fi
 
 # An `exec` that opens a file for the shell itself. `exec <.env` makes the
 # file the shell's standard input and `exec 3<.env` its descriptor 3, so
