@@ -28,8 +28,9 @@ the report would read as clean, so a failing baseline stops the run instead.
 
 The git guard hook, .claude/hooks/gate-git-diff.sh, is bash, which cosmic-ray
 cannot read, so its changed lines get a small fixed set of bash mutants
-instead (see bash_mutants): drop one alternative from a `case` pattern, turn
-a `refuse` call into `:`, swap `-eq`/`-ne` and `==`/`!=`, and flip a `x=1` or
+instead (see bash_mutants): drop one alternative from a `case` pattern,
+delete a one-line `case` arm whose pattern has a single alternative, turn a
+`refuse` call into `:`, swap `-eq`/`-ne` and `==`/`!=`, and flip a `x=1` or
 `x=0` assignment. Each runs against HOOK_TESTS, the test files that run the
 hook. Their survivors go in the same report and the same ledger
 (Danathar/akmods#192 for the ruling, #329 here).
@@ -255,12 +256,32 @@ def case_alternatives(line: str) -> list[tuple[int, int]] | None:
         i = len(line) - len(after)
 
 
-def bash_mutants(source: str, lines: set[int]) -> list[tuple[int, str, str]]:
+ARM_ENDS = (";;", ";&", ";;&")
+
+
+def one_line_arm(line: str, code: list[bool]) -> bool:
+    """Whether `line`, a `case` pattern, carries its arm's body and `;;` too.
+
+    Deleting such a line leaves valid bash. A pattern alone on its line has
+    its body on the lines after it, and deleting only the pattern would not.
+    """
+    ends = [i for i, ch in enumerate(line) if code[i] and not ch.isspace()]
+    if not ends:
+        return False
+    text = line[: ends[-1] + 1]
+    return any(text.endswith(end) for end in ARM_ENDS)
+
+
+def bash_mutants(source: str, lines: set[int]) -> list[tuple[int, str, str | None]]:
     """(line number, operator, mutated line) for each bash mutant on `lines` of `source`.
 
     The operators are the ones #329 names: drop one alternative from a `case`
     pattern of two or more, turn a `refuse` call into the no-op `:`, swap
-    `-eq`/`-ne` and `==`/`!=`, and flip `x=1`/`x=0`. A comment line has none.
+    `-eq`/`-ne` and `==`/`!=`, and flip `x=1`/`x=0`. A pattern of one
+    alternative has none to drop, so an arm that is one line, such as
+    `function) i=$((i + 2)) ;;`, is deleted instead (mutated line None): most
+    new hook rules are that shape, and before this they got no mutant at all.
+    A comment line has none.
     """
     rows = source.splitlines()
     found = []
@@ -276,6 +297,8 @@ def bash_mutants(source: str, lines: set[int]) -> list[tuple[int, str, str]]:
                 mutated = line[: spans[0][0]] + kept + line[spans[-1][1] :]
                 found.append((number, f"bash/DropCaseAlternative_{word}", mutated))
         code = code_columns(line)
+        if spans and len(spans) == 1 and one_line_arm(line, code):
+            found.append((number, "bash/DeleteCaseArm", None))
         for pattern in (REFUSE, TEST_WORD, FLAG):
             for match in pattern.finditer(line):
                 if not (code[match.start()] and code[match.end() - 1]):

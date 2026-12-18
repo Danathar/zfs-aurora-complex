@@ -410,8 +410,36 @@ class BashMutantsTests(unittest.TestCase):
             ],
         )
 
-    def test_a_single_alternative_is_not_dropped(self) -> None:
-        self.assertEqual(self.mutants("  -) x=1 ;;"), [("bash/FlipFlag_1_0", "  -) x=0 ;;")])
+    def test_a_one_line_arm_of_a_single_alternative_is_deleted(self) -> None:
+        # Not dropped: a pattern with no alternative left would not be bash.
+        self.assertEqual(
+            self.mutants("  -) x=1 ;;"),
+            [("bash/DeleteCaseArm", None), ("bash/FlipFlag_1_0", "  -) x=0 ;;")],
+        )
+
+    def test_each_arm_ending_is_deleted_and_a_trailing_comment_is_ignored(self) -> None:
+        for line in ("  a) x ;;", "  (a) x ;&", "  a) x ;;&", "  a) ;; # note", "  'a b') x ;;"):
+            with self.subTest(line=line):
+                self.assertEqual(self.mutants(line), [("bash/DeleteCaseArm", None)])
+
+    def test_a_pattern_whose_body_is_on_later_lines_is_not_deleted(self) -> None:
+        # Deleting only the pattern line would leave its body without an arm.
+        for line in ("  a)", "  a) x", "  a) x # ;;", "  a) echo ';;'"):
+            with self.subTest(line=line):
+                self.assertEqual(self.mutants(line), [])
+
+    def test_the_issue_518_arms_are_hook_mutants(self) -> None:
+        # The two arms #519 added stepped over a `function NAME` header. Each
+        # had no mutant, so the check said nothing about whether a test
+        # would notice them gone.
+        source = (ROOT / HOOK).read_text(encoding="utf-8")
+        rows = source.splitlines()
+        arms = {n for n, row in enumerate(rows, 1) if row == "    function) i=$((i + 2)) ;;"}
+        self.assertEqual(len(arms), 2)
+        self.assertEqual(
+            [(n, op, line) for n, op, line in bash_mutants(source, arms) if line is None],
+            [(n, "bash/DeleteCaseArm", None) for n in sorted(arms)],
+        )
 
     def test_turns_each_refuse_call_into_a_no_op(self) -> None:
         self.assertEqual(
