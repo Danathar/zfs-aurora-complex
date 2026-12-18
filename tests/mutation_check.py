@@ -28,9 +28,9 @@ the report would read as clean, so a failing baseline stops the run instead.
 
 The git guard hook, .claude/hooks/gate-git-diff.sh, is bash, which cosmic-ray
 cannot read, so its changed lines get a small fixed set of bash mutants
-instead (see bash_mutants): drop one alternative from a `case` pattern, turn
-a `refuse` call into `:`, swap `-eq`/`-ne` and `==`/`!=`, and flip a `x=1` or
-`x=0` assignment. Each runs against HOOK_TESTS, the test files that run the
+instead (see bash_mutants): drop one alternative from a `case` pattern, delete
+a `case` arm of one alternative written on one line, turn a `refuse` call into
+`:`, swap `-eq`/`-ne` and `==`/`!=`, and flip a `x=1` or `x=0` assignment. Each runs against HOOK_TESTS, the test files that run the
 hook. Their survivors go in the same report and the same ledger
 (Danathar/akmods#192 for the ruling, #329 here).
 
@@ -145,12 +145,13 @@ deadline: float | None = None
 NOT_COPIED = ("__pycache__", "cosign.key", "cosign.key.*")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
-# The bash mutants other than a dropped case alternative. Each pattern must
-# start and end on code (see code_columns), never in a string or a comment.
+# The bash mutants other than a case arm. Each pattern must start and end on
+# code (see code_columns), never in a string or a comment.
 TEST_SWAPS = {"-eq": "-ne", "-ne": "-eq", "==": "!=", "!=": "=="}
 TEST_WORD = re.compile(r"(?<!\S)(-eq|-ne|==|!=)(?!\S)")
 FLAG = re.compile(r"(?<![^\s;])[A-Za-z_]\w*=([01])(?![^\s;)])")
 REFUSE = re.compile(r"(?<![^\s;&|(])refuse(?![^\s;)])")
+CASE_TERMINATOR = re.compile(r";;&|;;|;&")
 
 # A YAML line whose whole value is one `${{ }}` expression, quoted or not,
 # and a line that opens a mapping: a key with no value on the same line.
@@ -255,12 +256,40 @@ def case_alternatives(line: str) -> list[tuple[int, int]] | None:
         i = len(line) - len(after)
 
 
-def bash_mutants(source: str, lines: set[int]) -> list[tuple[int, str, str]]:
-    """(line number, operator, mutated line) for each bash mutant on `lines` of `source`.
+def is_one_line_case_arm(line: str, spans: list[tuple[int, int]]) -> bool:
+    """Whether `line` is a `case` arm whose body and terminator are on the line too.
 
-    The operators are the ones #329 names: drop one alternative from a `case`
+    `spans` are the alternatives of its pattern (see case_alternatives). The
+    body must not be empty, and the terminator (`;;`, `;&` or `;;&`) must be
+    code and the last thing on the line but a comment. An arm that carries on
+    to later lines has no terminator here, so it is not one.
+    """
+    rest = line[spans[-1][1] :].lstrip(" \t")
+    if not rest.startswith(")"):
+        return False
+    body_start = len(line) - len(rest) + 1
+    code = code_columns(line)
+    for match in CASE_TERMINATOR.finditer(line, body_start):
+        if not code[match.start()]:
+            continue
+        tail = line[match.end() :]
+        after = tail.lstrip(" \t")
+        comment_or_nothing = not after.strip() or (
+            after.startswith("#") and not code[len(line) - len(after)]
+        )
+        return bool(line[body_start : match.start()].strip()) and comment_or_nothing
+    return False
+
+
+def bash_mutants(source: str, lines: set[int]) -> list[tuple[int, str, str | None]]:
+    """(line number, operator, mutated line, None to delete it) per bash mutant.
+
+    The mutants are on `lines` of `source`. The operators are the ones #329 names: drop one alternative from a `case`
     pattern of two or more, turn a `refuse` call into the no-op `:`, swap
-    `-eq`/`-ne` and `==`/`!=`, and flip `x=1`/`x=0`. A comment line has none.
+    `-eq`/`-ne` and `==`/`!=`, and flip `x=1`/`x=0`; and one more, delete a
+    `case` arm of one alternative whose body and terminator are on its line
+    (an arm with its body on later lines has no such mutant). A comment line
+    has none.
     """
     rows = source.splitlines()
     found = []
@@ -275,6 +304,8 @@ def bash_mutants(source: str, lines: set[int]) -> list[tuple[int, str, str]]:
                 kept = " | ".join(words[:index] + words[index + 1 :])
                 mutated = line[: spans[0][0]] + kept + line[spans[-1][1] :]
                 found.append((number, f"bash/DropCaseAlternative_{word}", mutated))
+        elif spans and is_one_line_case_arm(line, spans):
+            found.append((number, "bash/DeleteCaseArm", None))
         code = code_columns(line)
         for pattern in (REFUSE, TEST_WORD, FLAG):
             for match in pattern.finditer(line):

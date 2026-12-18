@@ -411,7 +411,56 @@ class BashMutantsTests(unittest.TestCase):
         )
 
     def test_a_single_alternative_is_not_dropped(self) -> None:
-        self.assertEqual(self.mutants("  -) x=1 ;;"), [("bash/FlipFlag_1_0", "  -) x=0 ;;")])
+        # Dropping the only alternative would leave no pattern; the arm is deleted instead.
+        self.assertEqual(
+            self.mutants("  -) x=1 ;;"),
+            [("bash/DeleteCaseArm", None), ("bash/FlipFlag_1_0", "  -) x=0 ;;")],
+        )
+
+    def test_deletes_a_one_word_case_arm_written_on_one_line(self) -> None:
+        self.assertEqual(
+            self.mutants("    function) i=$((i + 2)) ;;"), [("bash/DeleteCaseArm", None)]
+        )
+
+    def test_a_deleted_arm_is_beside_the_other_mutants_of_its_line(self) -> None:
+        self.assertEqual(
+            self.mutants("  *) refuse x ;;"),
+            [("bash/DeleteCaseArm", None), ("bash/RefuseToNoop", "  *) : x ;;")],
+        )
+
+    def test_deletes_a_parenthesised_arm_and_one_with_a_trailing_comment(self) -> None:
+        for line in ("  (a) x ;;", "  a) x ;; # y=1"):
+            with self.subTest(line=line):
+                self.assertEqual(self.mutants(line), [("bash/DeleteCaseArm", None)])
+
+    def test_deletes_an_arm_whatever_its_terminator(self) -> None:
+        for terminator in (";;", ";&", ";;&"):
+            with self.subTest(terminator=terminator):
+                self.assertEqual(
+                    self.mutants(f"  a) x {terminator}"), [("bash/DeleteCaseArm", None)]
+                )
+
+    def test_an_arm_with_its_body_on_later_lines_is_left_alone(self) -> None:
+        self.assertEqual(self.mutants("    function)\n      i=$((i + 2))\n      ;;"), [])
+
+    def test_an_arm_with_no_body_or_no_terminator_or_a_quoted_terminator_is_left_alone(
+        self,
+    ) -> None:
+        for line in ("  *) ;;", "  a) x", "  a) echo ';;'", "  a) x # ;;", "  a) x ;; y"):
+            with self.subTest(line=line):
+                self.assertEqual(self.mutants(line), [])
+
+    def test_a_pattern_that_carries_on_to_the_next_line_is_not_deleted(self) -> None:
+        self.assertEqual(self.mutants("    -c* | \\"), [])
+
+    def test_an_arm_of_several_alternatives_is_dropped_from_not_deleted(self) -> None:
+        self.assertEqual(
+            self.mutants("    a | b) x ;;"),
+            [
+                ("bash/DropCaseAlternative_a", "    b) x ;;"),
+                ("bash/DropCaseAlternative_b", "    a) x ;;"),
+            ],
+        )
 
     def test_turns_each_refuse_call_into_a_no_op(self) -> None:
         self.assertEqual(
@@ -472,6 +521,19 @@ class BashMutantsTests(unittest.TestCase):
             ("bash/DropCaseAlternative_--attr-source", "    --namespace | --super-prefix)"),
             [(op, line) for _, op, line in bash_mutants(source, {arm})],
         )
+
+
+    def test_the_one_word_function_arms_of_issue_519_are_hook_mutants(self) -> None:
+        # The check printed "no mutant on a changed line" for these two arms (#520).
+        source = (ROOT / HOOK).read_text(encoding="utf-8")
+        arm = "    function) i=$((i + 2)) ;;"
+        numbers = {n for n, row in enumerate(source.splitlines(), 1) if row == arm}
+        self.assertTrue(numbers)
+        for number in numbers:
+            with self.subTest(line=number):
+                self.assertIn(
+                    (number, "bash/DeleteCaseArm", None), bash_mutants(source, {number})
+                )
 
 
 class HookTestsTests(unittest.TestCase):
