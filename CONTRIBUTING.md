@@ -300,8 +300,9 @@ is removed a failing run reports success. Treat a survivor as blocking anyway.
 It also covers the git guard hook, `.claude/hooks/gate-git-diff.sh`, which is
 bash and so not a measured module. When a pull request changes it, the check
 breaks each changed line in a few fixed ways (drops one alternative from a
-`case` pattern, turns a `refuse` call into `:`, swaps `-eq`/`-ne` and
-`==`/`!=`, flips a `x=1` or `x=0` assignment) and runs the three test files
+`case` pattern, deletes a `case` arm of one alternative whose body and `;;`,
+`;&` or `;;&` are on the same line, turns a `refuse` call into `:`, swaps
+`-eq`/`-ne` and `==`/`!=`, flips a `x=1` or `x=0` assignment) and runs the three test files
 that run the hook against each one. These run in parallel, one throwaway copy
 of the checkout per processor, so your own copy of the hook is never written; a
 break that times out beside the others is run again alone (#466). Its
