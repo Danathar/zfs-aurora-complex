@@ -35,6 +35,13 @@ that changes the file has to read its row again and record the new hash; the
 nightly run fails the same way when the sister's copy changes. `port pending`
 and `only here` rows are not compared.
 
+The sister hashes in that file are a baseline taken at sister commit
+`7e85c947702f65a449e4a57ac660d12dd73829fc`. That is separate from the
+`Last sister commit reviewed` marker below, which records the last full
+comparison of the two repositories; the sister's 103 commits between the two
+have not been compared row by row. When you update a sister hash, name the
+sister commit it was taken at here.
+
 **When to update it:** in the same pull request that changes a `ci_tools/`
 module, a `.github/actions/` build step, a test tool, a safety-critical test
 module or an image build file,

@@ -64,7 +64,8 @@ ROW_RE = re.compile(r"^\|\s*`([^`]+)`\s*\|\s*([^|]*?)\s*\|")
 ISSUE_RE = re.compile(r"^#\d+$")
 SISTER_COMMIT_RE = re.compile(r"^Last sister commit reviewed: `([0-9a-f]{40})`$", re.MULTILINE)
 # The prefixes a status may take; every form but `same` must give a reason.
-REASON_PREFIXES = ("differs on purpose: ", "only here: ")
+DIFFERS_PREFIX = "differs on purpose: "
+REASON_PREFIXES = (DIFFERS_PREFIX, "only here: ")
 PORT_PREFIX = "port pending: "
 
 
@@ -208,7 +209,6 @@ def same_rows_that_differ(paths: list[str], here: Path, sister: Path) -> list[st
 
 ISSUE_STATES_ENV = "SIBLING_DELTA_ISSUE_STATES"
 REVIEWED = REPO_ROOT / "docs" / "sibling-delta-reviewed.json"
-DIFFERS_PREFIX = "differs on purpose: "
 
 
 def differs_row_paths() -> list[str]:
