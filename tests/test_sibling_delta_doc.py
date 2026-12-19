@@ -19,11 +19,20 @@ SIBLING_DELTA_ISSUE_STATES holding `[{"number": N, "state": "OPEN"}, ...]`
 (what `gh issue list --state all --limit 5000 --json number,state` prints),
 PortPendingIssuesOpenTests fails on every such row. Without that variable it is
 skipped, so the suite still runs offline; this file never calls GitHub itself.
+
+A `differs on purpose` row is a reason written against one version of each
+copy, and a later change to either copy can make it untrue while the row stays
+green (#523). docs/sibling-delta-reviewed.json records, for every such row, the
+SHA-256 of both copies when the row was last reviewed. ReviewedHashesTests fails
+when this repository's copy no longer matches, so the pull request that changes
+it must review the row again; given a sister checkout,
+ReviewedSisterHashesTests does the same for the sister's copy.
 """
 
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -55,7 +64,8 @@ ROW_RE = re.compile(r"^\|\s*`([^`]+)`\s*\|\s*([^|]*?)\s*\|")
 ISSUE_RE = re.compile(r"^#\d+$")
 SISTER_COMMIT_RE = re.compile(r"^Last sister commit reviewed: `([0-9a-f]{40})`$", re.MULTILINE)
 # The prefixes a status may take; every form but `same` must give a reason.
-REASON_PREFIXES = ("differs on purpose: ", "only here: ")
+DIFFERS_PREFIX = "differs on purpose: "
+REASON_PREFIXES = (DIFFERS_PREFIX, "only here: ")
 PORT_PREFIX = "port pending: "
 
 
@@ -198,6 +208,49 @@ def same_rows_that_differ(paths: list[str], here: Path, sister: Path) -> list[st
 
 
 ISSUE_STATES_ENV = "SIBLING_DELTA_ISSUE_STATES"
+REVIEWED = REPO_ROOT / "docs" / "sibling-delta-reviewed.json"
+
+
+def differs_row_paths() -> list[str]:
+    """Repository-relative paths of every row whose status is `differs on purpose`."""
+
+    return sorted(
+        template.format(name)
+        for heading, template in SECTION_PATHS.items()
+        for name, status in section_rows(heading).items()
+        if status.startswith(DIFFERS_PREFIX)
+    )
+
+
+def file_sha256(path: Path) -> str | None:
+    """The SHA-256 of `path`'s bytes, or None when there is no such file."""
+
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+
+def reviewed_hash_problems(
+    paths: list[str], reviewed: dict[str, dict[str, str]], root: Path, side: str
+) -> list[str]:
+    """`path: ...` for each of `paths` whose `side` copy under `root` is not the reviewed one.
+
+    `reviewed` is docs/sibling-delta-reviewed.json; `side` is "here" or
+    "sister". An entry for a path that is not in `paths` is reported too, so
+    the record cannot keep a row that no longer differs on purpose.
+    """
+
+    problems = [
+        f"{path}: has an entry but no `differs on purpose` row"
+        for path in sorted(set(reviewed) - set(paths))
+    ]
+    for path in paths:
+        entry = reviewed.get(path)
+        if entry is None:
+            problems.append(f"{path}: has no entry")
+            continue
+        actual = file_sha256(root / path)
+        if actual != entry.get(side):
+            problems.append(f"{path}: {side} is now {actual}, reviewed {entry.get(side)}")
+    return problems
 
 
 def port_pending_issues() -> dict[str, list[int]]:
@@ -378,6 +431,62 @@ class PortPendingIssuesOpenTests(unittest.TestCase):
             port_rows_not_open(port_pending_issues(), states),
             [],
             "docs/sibling-delta.md says `port pending` but the issue it names is not open",
+        )
+
+
+class ReviewedHashesTests(unittest.TestCase):
+    def test_every_differs_row_was_reviewed_against_this_copy(self) -> None:
+        reviewed = json.loads(REVIEWED.read_text(encoding="utf-8"))
+        self.assertEqual(
+            reviewed_hash_problems(differs_row_paths(), reviewed, REPO_ROOT, "here"),
+            [],
+            "a `differs on purpose` file changed since its row was reviewed: read the row "
+            "in docs/sibling-delta.md again, then record the new hash in "
+            "docs/sibling-delta-reviewed.json",
+        )
+
+    def test_a_changed_missing_or_unlisted_copy_is_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "kept.py").write_bytes(b"a")
+            (root / "changed.py").write_bytes(b"b")
+            same = hashlib.sha256(b"a").hexdigest()
+            reviewed = {
+                "kept.py": {"here": same, "sister": "x"},
+                "changed.py": {"here": same, "sister": "x"},
+                "gone.py": {"here": same, "sister": "x"},
+                "stale.py": {"here": same, "sister": "x"},
+            }
+            self.assertEqual(
+                reviewed_hash_problems(
+                    ["changed.py", "gone.py", "kept.py", "new.py"], reviewed, root, "here"
+                ),
+                [
+                    "stale.py: has an entry but no `differs on purpose` row",
+                    f"changed.py: here is now {hashlib.sha256(b'b').hexdigest()}, reviewed {same}",
+                    f"gone.py: here is now None, reviewed {same}",
+                    "new.py: has no entry",
+                ],
+            )
+
+    def test_reads_only_differs_rows(self) -> None:
+        paths = differs_row_paths()
+        self.assertIn("ci_tools/common.py", paths)
+        self.assertNotIn("ci_tools/__init__.py", paths)
+
+
+@unittest.skipUnless(os.environ.get(SISTER_ENV), f"{SISTER_ENV} names no sister checkout")
+class ReviewedSisterHashesTests(unittest.TestCase):
+    def test_every_differs_row_was_reviewed_against_the_sisters_copy(self) -> None:
+        sister = Path(os.environ[SISTER_ENV])
+        self.assertTrue((sister / "ci_tools").is_dir(), f"{sister} is not a sister checkout")
+        reviewed = json.loads(REVIEWED.read_text(encoding="utf-8"))
+        self.assertEqual(
+            reviewed_hash_problems(differs_row_paths(), reviewed, sister, "sister"),
+            [],
+            "the sister's copy of a `differs on purpose` file changed since its row was "
+            "reviewed: compare the two again, update the row (or mark it `port pending`), "
+            "then record the new hash in docs/sibling-delta-reviewed.json",
         )
 
 
