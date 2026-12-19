@@ -1,0 +1,110 @@
+{
+  ".github/actions/build-native-image/action.yml": {
+    "here": "7e0dfd07c8b2667ac2a02007790c76443100412f6a795ff82e99a7e60c8ece53",
+    "sister": "b8a027467b1afed3c71749977db7046b0a113ff1323ff8295eaf263fa9b05dc3"
+  },
+  ".github/actions/prepare-main-akmods/action.yml": {
+    "here": "eaa8296885bb73a28ce4112a23d500676aeb26bc50db1813c20bac5c4fa70eee",
+    "sister": "90966880e9daf4bdeb2bb1bcfbac1499547ed04a89903d0d10f1510bde036175"
+  },
+  ".github/actions/publish-native-image/action.yml": {
+    "here": "9d5129c999c060953215fcd4521b9224591d1f41d0292b02a376379d36699cf1",
+    "sister": "6854c3e72edda97cab864629758059f151ca863c013d4ad68b0972310c08d8dd"
+  },
+  ".github/actions/rechunk-native-image/action.yml": {
+    "here": "8345705f7f9d92ae8aa7fed8dc17f151d9d9cb829061e54b7dd5e8d910fb3522",
+    "sister": "18754a5e8ee18ab23c734a73c6648909021340a9ccc3ed8e33a90de3ba321ecd"
+  },
+  "Containerfile": {
+    "here": "ffefafd3ad8c2c9105bc1b3fa3e9abf21c3558bd33af7f94f825505a6c3e3616",
+    "sister": "339c2f0e8422f6f5327819a8474c15be4739b55b4c16d59b33bbeaf72b5c1b06"
+  },
+  "build_files/build-image.sh": {
+    "here": "f4bc7769be2eb4b2dec79b768560ccd1b0529f0514f68104d68677d95105dea5",
+    "sister": "d6b0635eb5e5cec4f9709af9436b3ef83d8688d09d0ff299d39db901e819445d"
+  },
+  "ci_tools/akmods_build_and_publish.py": {
+    "here": "7d0b6199724089653da4ef1e820ce67e1a893e82b00e83d5a031319f78d26af4",
+    "sister": "ed425d8b49cbbb4811859d48157e5d9a086ea20b3154095828f06491e4de0c4e"
+  },
+  "ci_tools/akmods_clone_pinned.py": {
+    "here": "7b6f739771a848de36427496bf5c644ca43921f3ddce0705895d459954a493af",
+    "sister": "9a0778efbb74b67def7f7243c94d192921c6995bb7efe6c2f4c4be14f3c26e25"
+  },
+  "ci_tools/boot_test.py": {
+    "here": "3801a15dbcf9d3c3533057d77ad46343d4110fef0056d212059b4402541fffba",
+    "sister": "d0faf5eb0dc7af3965698b0caae06df823bdf1fbebc656b05575e303c73d30bb"
+  },
+  "ci_tools/check_akmods_cache.py": {
+    "here": "72d8b8fd20f01106ed73e1863871982c76e30ad33dc4a7ad400e2b4b314f4e4d",
+    "sister": "45aa691ecd0f7bd15c33e580143e6a0f112e6e69a8b1c39459370e9a0dd3fe12"
+  },
+  "ci_tools/check_stable_signal.py": {
+    "here": "d71a87d69ddea8abac9ae86857fc421c96e8449250749fd60efb7a6285dec4fb",
+    "sister": "827b05ff8814bf0a44ed9185f8a26d226a5f2b27dac29fb67f5466b27dfb032a"
+  },
+  "ci_tools/classify_akmods_failure.py": {
+    "here": "edd3651774fd01b5b01ab4972b5b8e65b819641604303010d3f15c6b3cd3a0f8",
+    "sister": "e9da2d666ee9ee130f3a8760dbd58658ac6e6d0a3749f6083a7d56ff7ebcb207"
+  },
+  "ci_tools/cli.py": {
+    "here": "852272c5696424a5315d6625a794933fc3ab54476b9ab1eb8723020192daef5a",
+    "sister": "200ae9fd16918e75f63b3ef3a4ad54e0de6ff64cd1907e038ccf571667a85316"
+  },
+  "ci_tools/common.py": {
+    "here": "058aae37909ac5ca3e7f634cf353da05ddc87d4ff8fe8976e67ade4cf65300f4",
+    "sister": "2e3e257eef794d350e48bbd6f96d52e4013e9fac78860ba1ba3fd0df33f9e876"
+  },
+  "ci_tools/prepare_validation_build.py": {
+    "here": "4480c0a23fd24cf43cc03a35881e6676070ba5eef21b57947c17512c54f900f1",
+    "sister": "06abf405018758707848a0b30c4a3ed6f6c41781e02e1d88021073f24da19d2f"
+  },
+  "ci_tools/promote_stable.py": {
+    "here": "48773779ebe67e80fc420d217ce9369a8bacc4e9ca646433ece558e1299e167e",
+    "sister": "dd886e447eea422fda3af698044620413ca073401afd71f0ac72f8c587ec2676"
+  },
+  "ci_tools/resolve_build_inputs.py": {
+    "here": "502b72e4cda461716cf7516a36ceb613610f91b4bb127e64785e80d5fd98f8cb",
+    "sister": "38f5784cdb1bdab35338e96bc1771e1c83b97194522e8377d2029312db27a075"
+  },
+  "ci_tools/write_akmods_badge.py": {
+    "here": "94ebad1ca9823c842dfe86e3b6666c456fe41151cfadfb6273ddf4201ebcfd25",
+    "sister": "2cee40ddcef86e42cd243685964627089a81afe1eac470a43f638267586e9192"
+  },
+  "ci_tools/write_build_inputs_manifest.py": {
+    "here": "381c57a1e114256d03744d68308b344837a0f07a03108efe53a346e240108ef8",
+    "sister": "199754b67452043f89d5228f1c6a9f11c5a1d25d325795938b5fcb27960be911"
+  },
+  "ci_tools/zfs_release.py": {
+    "here": "44ba52b3069093f75b81d5684c9951867db0bf864f7d4a8e1e59fb3332d69a7a",
+    "sister": "508a0811ff060c88ee9f9a89ef5f23c5ae6633521e72ad994ec726471ad1706d"
+  },
+  "containerfiles/zfs-akmods/install_zfs_from_akmods_cache.py": {
+    "here": "a3964507ebe0ebce64c69e3421ef550f77ddbb4a8bf6503d80452bcce5eccf93",
+    "sister": "b1c185512beec7845c8c320c38319eb1c28a749e3b3d31d1c9f2df855536ee52"
+  },
+  "shared/command_args.py": {
+    "here": "ea9000083972304ede8c32d0544000163ab949fa2bea45879ff66757a17dea2e",
+    "sister": "5a572e7f314e3ea80dcbb1932f29656cce2ff073f8ea82b898ab797a31fe3b26"
+  },
+  "tests/bash_launcher.py": {
+    "here": "696f0a4d561b0b1df30138877517ddc565e0b0f6146fccbd390e93ba2fe76c16",
+    "sister": "8dcd3e57c900c4554a39fc66f923f7ee0605e52148f1fa83629c49bca288c0c4"
+  },
+  "tests/check_coverage.py": {
+    "here": "5fa953f3fbdb91780f0da2d2d8a614779baa89fd5a63fa0f71a027757b45801f",
+    "sister": "52caae64d54f1291764281cf825cb44cac587ba20ac4d65af210b71f46eb7d9c"
+  },
+  "tests/conftest.py": {
+    "here": "882d9f3e960eb798b88e47cab737d5e8c7b73af6fc3d8c05db9edfd30fe8a1ba",
+    "sister": "ecb8b1a643c04b49221c04817135b1249ea7f75cc94357428c8fdba4e80e1e4b"
+  },
+  "tests/run_tests.py": {
+    "here": "eb4a4744965fd53fa991d34b3aa27cca960a948ef4a46e4f08729ca6732de076",
+    "sister": "869860863d38119f84b17b9bf89e839ccf1ec8e6fd0ffb7190038044501918d4"
+  },
+  "tests/test_security_ai_doc.py": {
+    "here": "a1b3b6500aac51137f93b1155228e3c96d56505bba7fb8d84fdd9369e6be5af2",
+    "sister": "28126480f76325bea058f04c8661f824ef4fc0b82601e73db6a571be8bb118c4"
+  }
+}
