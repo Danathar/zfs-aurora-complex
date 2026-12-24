@@ -72,6 +72,11 @@ case "$1 $2" in
       echo "gh: HTTP 502" >&2
       exit "$GH_API_RC"
     fi
+    if [ -f "$GH_LOG/artifacts.json" ]; then
+      while [ "$1" != --jq ]; do shift; done
+      jq -r "$2" "$GH_LOG/artifacts.json"
+      exit
+    fi
     cat "$GH_LOG/artifacts.txt"
     ;;
   "issue create"|"issue comment")
@@ -152,6 +157,7 @@ class TrackStepTests(unittest.TestCase):
         workflow: str = "Nightly compliance",
         artifacts: str = "",
         api_rc: int = 0,
+        run_started_at: str = "2026-11-14T06:00:00Z",
     ) -> subprocess.CompletedProcess[str]:
         (self.log / "open-issues.json").write_text(json.dumps(open_issues or []), encoding="utf-8")
         (self.log / "artifacts.txt").write_text(artifacts, encoding="utf-8")
@@ -167,6 +173,7 @@ class TrackStepTests(unittest.TestCase):
                 "GH_LIST_RC": str(list_rc),
                 "GH_API_RC": str(api_rc),
                 "RUN_ID": "42",
+                "RUN_STARTED_AT": run_started_at,
                 "GH_TOKEN": "stub",
                 "REPO": REPO,
                 "DEFAULT_BRANCH": "main",
@@ -375,6 +382,51 @@ class TrackStepTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self._writes(), [])
+
+    def _list_artifacts(self, **created_at: str) -> None:
+        """Answer the artifact listing with real entries, read through the step's own `--jq`."""
+        entries = [
+            {"name": f"{name.replace('_', '-')}-42", "created_at": when}
+            for name, when in created_at.items()
+        ]
+        (self.log / "artifacts.json").write_text(json.dumps({"artifacts": entries}), encoding="utf-8")
+
+    def test_a_rerun_that_fails_elsewhere_is_reported_despite_an_older_akmods_payload(self) -> None:
+        # Attempt 1 failed in akmods. Attempt 2 got past it and failed later. The run keeps
+        # its id, so the listing still holds attempt 1's payload.
+        self._list_artifacts(
+            akmods_failure="2026-11-14T06:20:00Z", build_inputs="2026-11-14T09:05:00Z"
+        )
+        result = self._run(
+            conclusion="failure", workflow=BUILD, run_started_at="2026-11-14T09:00:00Z"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        writes = self._writes()
+        self.assertEqual([call[:2] for call in writes], [["issue", "create"]])
+        self.assertIn(BUILD_TITLE, writes[0])
+
+    def test_a_rerun_that_fails_in_akmods_again_is_left_to_the_triage_workflow(self) -> None:
+        self._list_artifacts(
+            build_inputs="2026-11-14T09:05:00Z", akmods_failure="2026-11-14T09:20:00Z"
+        )
+        result = self._run(
+            conclusion="failure", workflow=BUILD, run_started_at="2026-11-14T09:00:00Z"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._writes(), [])
+
+    def test_a_rerun_of_only_the_failed_jobs_still_counts_the_first_attempts_build(self) -> None:
+        # "Re-run failed jobs" does not build again, so `build-inputs-*` is attempt 1's.
+        self._list_artifacts(build_inputs="2026-11-14T06:05:00Z")
+        issues = [{"number": 9, "title": BUILD_TITLE, "author": BOT}]
+        result = self._run(
+            conclusion="success",
+            workflow=BUILD,
+            open_issues=issues,
+            run_started_at="2026-11-14T09:00:00Z",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([call[:3] for call in self._writes()], [["issue", "close", "9"]])
 
     def test_a_green_build_that_built_closes_the_issue(self) -> None:
         issues = [{"number": 9, "title": BUILD_TITLE, "author": BOT}]
