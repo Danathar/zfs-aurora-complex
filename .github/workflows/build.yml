@@ -374,7 +374,10 @@ jobs:
           akmods_image: ${{ needs.build-zfs-akmods.outputs.akmods_image_pinned }}
           akmods_upstream_ref: ${{ needs.build-zfs-akmods.outputs.akmods_upstream_ref }}
           stable_signal_image: ${{ needs.preflight.outputs.stable_signal_ref }}
-          stable_signal_digest: ${{ needs.preflight.outputs.stable_signal_digest }}
+          # The gate skips a scheduled run when this digest equals the live upstream
+          # one, so it must name the base this image was built from. A lock-file
+          # replay builds from an older base than the live signal.
+          stable_signal_digest: ${{ needs.build-zfs-akmods.outputs.use_input_lock == 'true' && needs.build-zfs-akmods.outputs.base_image_digest || needs.preflight.outputs.stable_signal_digest }}
           zfs_version: ${{ needs.build-zfs-akmods.outputs.zfs_version }}
           image_repo: ghcr.io/${{ steps.registry.outputs.image_org }}/${{ steps.defaults.outputs.image_name }}
           signing_key_filename: ${{ steps.defaults.outputs.image_name }}.pub
