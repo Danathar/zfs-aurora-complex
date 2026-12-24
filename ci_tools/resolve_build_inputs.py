@@ -474,6 +474,13 @@ def resolve_build_inputs() -> BuildInputResolution:
     kernel_release = detected_kernel_releases[-1]
     fedora_version = extract_fedora_version(kernel_release)
     source_tag = extract_source_tag(base_image_ref)
+    if not source_tag:
+        # A digest-pinned ref, which is what a lock-file replay carries, names no
+        # stream, and the version label of an Aurora `stable` build does not
+        # either. Take the stream from the configured base image. The digest
+        # comparison still decides: a base from another stream matches no tag
+        # and the run stops.
+        source_tag = extract_source_tag(require_env_or_default("DEFAULT_BASE_IMAGE"))
 
     # Helper function:
     # input tag -> lookup digest in registry.

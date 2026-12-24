@@ -605,8 +605,10 @@ It:
 2. re-verifies that digest's cosign signature against the committed `cosign.pub`
 3. refuses to go on if a newer run has already promoted, that is if any
    `stable-<run>-<sha>` tag carries a higher run number than this run's
-4. copies that digest to `stable-<run>-<sha>` (the immutable audit tag)
-5. copies that digest to `latest`
+4. refuses to go on if this run's own `stable-<run>-<sha>` tag already holds
+   another digest
+5. copies that digest to `stable-<run>-<sha>` (the immutable audit tag)
+6. copies that digest to `latest`
 
 Step 2 is deliberately redundant with the signing that already happened in
 `sign-candidate-image`. Promotion runs as a separate job on a fresh runner, and
@@ -623,6 +625,11 @@ progress. Without it, a re-run of an older build would move `latest` back to an
 older image, which may not be able to import pools whose features a newer image
 enabled. A re-run of the same run is allowed; a deliberate rollback is a new
 run, which gets a higher number. If this check refuses, neither tag moves.
+
+Step 4 covers that allowed re-run. "Re-run failed jobs" promotes the digest the
+run already signed, so it can finish a promotion that stopped between the two
+copies. "Re-run all jobs" builds a new image under the same run number, and
+promoting it would take the audit tag off the image already published.
 
 Audit-before-`latest` is deliberate: `build.yml` cancels an in-progress
 promotion when a newer push starts a fresh run (see the workflow's

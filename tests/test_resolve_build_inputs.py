@@ -922,6 +922,69 @@ class ResolveBuildInputsRegistryGuardTests(unittest.TestCase):
         self.assertEqual(resolution.inputs.zfs_minor_version, "2.4")
         latest_zfs.assert_not_called()
 
+    def _replay_by_digest(self, published: dict[str, str]):
+        """Resolve a lock whose base image is a digest, against a registry holding `published` tags."""
+
+        def digest_lookup(ref: str) -> str:
+            tag = ref.rsplit(":", 1)[1]
+            if tag not in published:
+                raise CiToolError(f"manifest unknown: {tag}")
+            return published[tag]
+
+        lock_payload = {
+            "version": 1,
+            "base_image": f"ghcr.io/example/aurora@{self.BASE_DIGEST}",
+            "build_container": self.BUILD_REF,
+            "zfs_minor_version": "2.4",
+            "zfs_version": "2.4.0",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            lock_path = Path(temp_dir) / "inputs.lock.json"
+            lock_path.write_text(json.dumps(lock_payload), encoding="utf-8")
+            resolution, _latest_zfs = self._resolve(
+                base_inspect=self._base_inspect(),
+                build_inspect=self._build_inspect(),
+                digest_lookup=digest_lookup,
+                env={
+                    "USE_INPUT_LOCK": "true",
+                    "LOCK_FILE": str(lock_path),
+                    "DEFAULT_BASE_IMAGE": "ghcr.io/example/aurora:stable",
+                },
+            )
+        return resolution
+
+    def test_a_lock_replay_of_a_digest_pinned_stable_base_finds_its_tag(self) -> None:
+        # The tags Aurora publishes for one `stable` build. None equals the
+        # version label `43.20260901.1`: the bare form has no build number.
+        resolution = self._replay_by_digest(
+            {
+                "stable": "sha256:newer",
+                "stable-43.20260901": self.BASE_DIGEST,
+                "stable-20260901": self.BASE_DIGEST,
+                "stable-43.20260901.1": self.BASE_DIGEST,
+                "stable-20260901.1": self.BASE_DIGEST,
+                "43.20260901": self.BASE_DIGEST,
+                # The separate `latest` build of the same day.
+                "latest-20260901.1": "sha256:latest-stream",
+                "43-20260901.1": "sha256:latest-stream",
+            }
+        )
+
+        self.assertEqual(
+            resolution.inputs.base_image_pinned, f"ghcr.io/example/aurora@{self.BASE_DIGEST}"
+        )
+        self.assertEqual(resolution.inputs.base_image_tag, "stable-20260901.1")
+
+    def test_a_digest_pinned_replay_no_tag_resolves_to_still_fails(self) -> None:
+        with self.assertRaisesRegex(CiToolError, "Failed to map digest sha256:deadbeef"):
+            self._replay_by_digest(
+                {
+                    "stable-20260901.1": "sha256:rebuilt",
+                    "latest-20260901.1": "sha256:latest-stream",
+                    "43-20260901.1": "sha256:latest-stream",
+                }
+            )
+
     def test_a_lock_replay_derives_the_line_from_the_locked_zfs_version(self) -> None:
         # A lock whose two fields disagree must not mislabel the build: the line
         # is the one the locked version belongs to.

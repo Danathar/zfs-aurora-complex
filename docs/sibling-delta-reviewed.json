@@ -60,11 +60,11 @@
     "sister": "06abf405018758707848a0b30c4a3ed6f6c41781e02e1d88021073f24da19d2f"
   },
   "ci_tools/promote_stable.py": {
-    "here": "48773779ebe67e80fc420d217ce9369a8bacc4e9ca646433ece558e1299e167e",
+    "here": "b5e6dd0acac7a382d60ca0e73c6d31fa1a41d7e8a60f57909820210f18ad5832",
     "sister": "dd886e447eea422fda3af698044620413ca073401afd71f0ac72f8c587ec2676"
   },
   "ci_tools/resolve_build_inputs.py": {
-    "here": "502b72e4cda461716cf7516a36ceb613610f91b4bb127e64785e80d5fd98f8cb",
+    "here": "ea1e7659414cf18b782f811cfa2b5ecb58e42347d5a1ebbec0fdc853f9b21c25",
     "sister": "38f5784cdb1bdab35338e96bc1771e1c83b97194522e8377d2029312db27a075"
   },
   "ci_tools/write_akmods_badge.py": {
