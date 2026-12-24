@@ -428,6 +428,19 @@ class TrackStepTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([call[:3] for call in self._writes()], [["issue", "close", "9"]])
 
+    def test_the_step_is_given_the_finished_attempts_start_time(self) -> None:
+        # The tests above set RUN_STARTED_AT themselves. Without this mapping the filter
+        # compares against nothing and keeps every earlier attempt's akmods payload.
+        step = next(
+            step
+            for job in _load(WORKFLOW_PATH)["jobs"].values()
+            for step in job["steps"]
+            if step.get("name") == STEP
+        )
+        self.assertEqual(
+            step["env"].get("RUN_STARTED_AT"), "${{ github.event.workflow_run.run_started_at }}"
+        )
+
     def test_a_green_build_that_built_closes_the_issue(self) -> None:
         issues = [{"number": 9, "title": BUILD_TITLE, "author": BOT}]
         result = self._run(
