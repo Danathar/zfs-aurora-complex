@@ -33,7 +33,7 @@
   },
   "ci_tools/boot_test.py": {
     "here": "3801a15dbcf9d3c3533057d77ad46343d4110fef0056d212059b4402541fffba",
-    "sister": "d0faf5eb0dc7af3965698b0caae06df823bdf1fbebc656b05575e303c73d30bb"
+    "sister": "c6d3f9a5c35f8366fe39b1db733ada5854d7256855cad01669657d4b1f53d4ed"
   },
   "ci_tools/check_akmods_cache.py": {
     "here": "72d8b8fd20f01106ed73e1863871982c76e30ad33dc4a7ad400e2b4b314f4e4d",
