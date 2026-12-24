@@ -1103,13 +1103,13 @@ class DiagnoseGuardTableTests(unittest.TestCase):
         )
         text = (COMMANDS_DIR / "diagnose-build.md").read_text(encoding="utf-8")
         match = re.search(
-            r"\b(one|two|three|four|five|six|seven|eight)\b\s+of\s+the\s+entries",
+            r"\b(one|two|three|four|five|six|seven|eight|nine)\b\s+of\s+the\s+entries",
             text,
             re.IGNORECASE,
         )
         self.assertIsNotNone(match, "diagnose-build.md no longer counts the guard rows")
         words = dict(
-            zip(("one", "two", "three", "four", "five", "six", "seven", "eight"), range(1, 9))
+            zip(("one", "two", "three", "four", "five", "six", "seven", "eight", "nine"), range(1, 10))
         )
         self.assertEqual(words[match.group(1).lower()], unfixable)
 
