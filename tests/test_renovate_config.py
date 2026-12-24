@@ -6,7 +6,7 @@ Why: Renovate reads this file; nothing in this repository did. A regex that stop
 Goal: Make a renamed key, a reindented value, a moved file, a deleted manager, a dropped group or a second uncoordinated copy of a pin fail here instead of quietly freezing an update.
 
 `renovate.json` is configuration for a third-party service, so its failure mode
-is not an exception anywhere: it is silence. Every one of the five custom
+is not an exception anywhere: it is silence. Every one of the custom
 managers below is a hand-written regex aimed at a hand-written literal in
 another file. If `ci/defaults.json` gains two spaces of indentation, or
 `DEFAULT_BUILD_CONTAINER_IMAGE` is renamed, or the Chunkah default moves out of
@@ -91,6 +91,8 @@ EXPECTED_MANAGERS = {
         ".github/actions/install-signing-tools/action.yml",
         "docs/architecture-overview.md",
     },
+    "bootc-dev/bcvk": {".github/workflows/boot-test.yml"},
+    "casey/just": {".github/actions/prepare-main-akmods/action.yml"},
 }
 
 
@@ -337,7 +339,7 @@ def sole_capture(manager: dict, name: str) -> dict[str, str | None]:
 
 
 class CustomManagerTests(unittest.TestCase):
-    """The five regex managers must select real files and match them exactly once."""
+    """The regex managers must select real files and match them exactly once."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -491,6 +493,90 @@ class PinJoinTests(unittest.TestCase):
         self.assertEqual({groups["currentValue"]}, installed)
 
 
+# A release download in a workflow or composite action. `repo` and `tag` are
+# optional so that a URL built from variables, or one following `latest`, is
+# still found and then refused rather than skipped.
+RELEASE_DOWNLOAD_RE = re.compile(
+    r"(?:github\.com/(?P<repo>[\w.-]+/[\w.-]+)/)?releases/(?:latest/)?"
+    r"download(?:/(?P<tag>[^/\s\"']+))?|gh release download"
+)
+
+
+def unread_downloads(managers: dict[str, dict], name: str, text: str) -> list[str]:
+    """The release downloads in `text` whose version and checksum no manager reads.
+
+    A download is read when the manager named for its repository selects the
+    file, matches once per download of that repository, and captures a checksum
+    and the version the URL asks for, written out or through a variable.
+    """
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    downloads = list(RELEASE_DOWNLOAD_RE.finditer(code))
+    repos = [download.group("repo") for download in downloads]
+    unread = []
+    for download in downloads:
+        repo, tag = download.group("repo"), download.group("tag")
+        manager = managers.get(repo)
+        pins = []
+        if (
+            manager
+            and manager["datasourceTemplate"] == "github-release-attachments"
+            and selected_files(manager, [name])
+        ):
+            pins = [
+                match.groupdict()
+                for match_string in manager["matchStrings"]
+                for match in js_regex(match_string).finditer(code)
+            ]
+        spellings = set()
+        for pin in pins:
+            version = pin.get("currentValue")
+            if not (version and pin.get("currentDigest")):
+                continue
+            spellings.add(version)
+            for variable in re.findall(rf'(\w+): "{re.escape(version)}"', code):
+                spellings.add(f"${{{variable}}}")
+        if len(pins) != repos.count(repo) or tag not in spellings:
+            unread.append(f"{name}: {download.group(0)}")
+    return unread
+
+
+class ReleaseDownloadTests(unittest.TestCase):
+    """A downloaded release that no manager reads stays at its version until someone remembers."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.managers = managers_by_dep(load_config())
+
+    def test_every_release_download_has_a_manager_for_its_version_and_checksum(self) -> None:
+        unread = []
+        for name in tracked_files():
+            if name.startswith((".github/workflows/", ".github/actions/")):
+                unread.extend(unread_downloads(self.managers, name, read(name)))
+        self.assertEqual(unread, [], "no renovate.json manager reads these downloads")
+
+    def test_a_download_no_manager_reads_is_reported(self) -> None:
+        name = ".github/workflows/boot-test.yml"
+        url = "https://github.com/bootc-dev/bcvk/releases/download"
+        digest = "a" * 64
+        pinned = f'{url}/v1.2.3/bcvk-x86_64-unknown-linux-gnu.tar.gz\n echo "{digest}  f"\n'
+        self.assertEqual(unread_downloads(self.managers, name, pinned), [])
+        cases = {
+            "another repository": "https://github.com/o/r/releases/download/v1.2.3/r.tar.gz\n",
+            "no checksum": f"{url}/v1.2.3/bcvk-x86_64-unknown-linux-gnu.tar.gz\n",
+            "second, unpinned copy": pinned + f"{url}/v1.2.3/other.tar.gz\n",
+            "latest": "https://github.com/o/r/releases/latest/download/r.tar.gz\n",
+            "variable repository": "https://github.com/${REPO}/releases/download/v1/r\n",
+            "gh": "gh release download v1.2.3 --repo o/r\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.assertNotEqual(unread_downloads(self.managers, name, text), [])
+        with self.subTest("a file the manager does not select"):
+            self.assertNotEqual(
+                unread_downloads(self.managers, ".github/workflows/test.yml", pinned), []
+            )
+
+
 class PackageRuleTests(unittest.TestCase):
     """The rules that decide what may merge itself, what moves together, and what is untracked."""
 
@@ -620,7 +706,12 @@ class PackageRuleTests(unittest.TestCase):
             and rule.get("groupName") != WEEKLY_GROUP
             and "minimumReleaseAge" not in rule
         ]
-        expected = {"openzfs/zfs", "sigstore/cosign", "ghcr.io/ublue-os/devcontainer"}
+        expected = {
+            "openzfs/zfs",
+            "sigstore/cosign",
+            "ghcr.io/ublue-os/devcontainer",
+            "bootc-dev/bcvk",
+        }
         seen = {tuple(rule["matchPackageNames"]) for rule in matching}
         self.assertEqual(seen, {(name,) for name in expected})
         for rule in matching:
