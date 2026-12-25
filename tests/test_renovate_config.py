@@ -653,7 +653,7 @@ class PackageRuleTests(unittest.TestCase):
                 with self.subTest(dependency=name, update_type=update_type):
                     dependency = {
                         "manager": "custom.regex",
-                        "fileName": sorted(EXPECTED_MANAGERS[name])[0],
+                        "fileName": min(EXPECTED_MANAGERS[name]),
                         "packageName": name,
                         "depName": name,
                         "datasource": manager["datasourceTemplate"],
