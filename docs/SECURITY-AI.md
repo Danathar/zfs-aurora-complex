@@ -448,7 +448,10 @@ write a file, or run a program, that a prefix rule cannot see.
   (`GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD`), written before the command or
   exported earlier in the same string, runs that program once per changed path.
   The list form is refused the same way (`GIT_EXTERNAL_DIFF=(prog) git diff`,
-  `GH_HOST=(host) gh pr list`).
+  `GH_HOST=(host) gh pr list`). So is a plain assignment while bash's
+  `allexport` option is on, since bash then exports it: after `set -a`,
+  `set -o allexport` or `shopt -so allexport`, or in the string of a shell
+  started with the option (`bash -a -c '...'`, `bash -o allexport -c '...'`).
 - **`gh --jq` environment.** `gh pr view 1 --json number --jq env` and the
   `$ENV` spelling hand the filter the whole process environment, `GH_TOKEN`
   included.
@@ -532,6 +535,12 @@ write a file, or run a program, that a prefix rule cannot see.
   `git branch` is not allow-listed, so a person sees each of them first and the
   hook has nothing to add. They are listed so a future allow rule for either
   command meets a corpus row that already refuses it.
+- **Test runner file option.** The corpus also holds `bats` commands that write
+  outside the checkout (`-o`, `--output`, `--gather-test-outputs-in`) or run a
+  file from outside it (`--setup-suite-file`, a test file named by path). The
+  allow list here does not reach `bats`, so a person sees each of them first and
+  the hook has nothing to add. They are listed so a future allow rule for `bats`
+  meets a corpus row that already refuses it.
 
 A class is described here by name and by its commonest spellings, not by every
 row. The corpus is the complete list, and the hook is
