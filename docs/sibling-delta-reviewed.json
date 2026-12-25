@@ -61,7 +61,7 @@
   },
   "ci_tools/promote_stable.py": {
     "here": "b5e6dd0acac7a382d60ca0e73c6d31fa1a41d7e8a60f57909820210f18ad5832",
-    "sister": "dd886e447eea422fda3af698044620413ca073401afd71f0ac72f8c587ec2676"
+    "sister": "4b409a80b84984122a81f8317fce9a10c6cf396bbe5ba28b1fea5b84cf9c2c29"
   },
   "ci_tools/resolve_build_inputs.py": {
     "here": "ea1e7659414cf18b782f811cfa2b5ecb58e42347d5a1ebbec0fdc853f9b21c25",
