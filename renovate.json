@@ -81,6 +81,32 @@
       "depNameTemplate": "sigstore/cosign",
       "datasourceTemplate": "github-releases",
       "versioningTemplate": "semver-coerced"
+    },
+    {
+      "customType": "regex",
+      "description": "Track the bcvk release boot-test.yml downloads, with the tarball's SHA-256. github-release-attachments so Renovate can compute the new release's hash and move it together with the version.",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/boot-test\\.yml$/"
+      ],
+      "matchStrings": [
+        "bootc-dev/bcvk/releases/download/(?<currentValue>v\\d+\\.\\d+\\.\\d+)/bcvk-x86_64-unknown-linux-gnu\\.tar\\.gz\\s+echo \"(?<currentDigest>[0-9a-f]{64})"
+      ],
+      "depNameTemplate": "bootc-dev/bcvk",
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver-coerced"
+    },
+    {
+      "customType": "regex",
+      "description": "Track the just release prepare-main-akmods installs, with the tarball's SHA-256. github-release-attachments so Renovate can compute the new release's hash and move it together with the version.",
+      "managerFilePatterns": [
+        "/^\\.github/actions/prepare-main-akmods/action\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "JUST_VERSION: \"(?<currentValue>\\d+\\.\\d+\\.\\d+)\"\\s+JUST_SHA256: \"(?<currentDigest>[0-9a-f]{64})\""
+      ],
+      "depNameTemplate": "casey/just",
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver"
     }
   ],
 
@@ -100,6 +126,11 @@
       "description": "Aurora is production, so it takes a new cosign or cosign-installer release 7 days after it ships, while zfs-kinoite-complex (the test box) takes it sooner. A bad release shows up on Kinoite first (owner decision, 2026-11-30).",
       "matchPackageNames": ["sigstore/cosign", "sigstore/cosign-installer"],
       "minimumReleaseAge": "7 days"
+    },
+    {
+      "description": "Wait three days before taking a new just or bcvk release, as for GitHub Actions above (that rule matches only the github-actions manager). just runs in build.yml's privileged akmods job and bcvk in the boot test, and no pull request run executes either, so green CI says nothing about a new binary. The checksum comes from the same release, so it cannot catch a compromised one.",
+      "matchPackageNames": ["casey/just", "bootc-dev/bcvk"],
+      "minimumReleaseAge": "3 days"
     },
     {
       "description": "Containerfile base-image ARGs are resolved at build time by this repo's own CI input resolution (ci_tools/resolve_build_inputs.py), not hand-pinned versions Renovate should track.",
@@ -140,6 +171,11 @@
       "description": "docs/architecture-overview.md names the Chunkah version in prose so the Chunkah manager can keep it in step with the action. Prose has no digest, but config:best-practices digest-pins every docker dependency, so without this rule Renovate queues a pinDigest update for the sentence that can never be applied (#173). Version updates for the doc are unaffected and still share the action's branch. The cosign manager also reads this file, but its github-releases datasource has no digests, so this rule does not change it.",
       "matchFileNames": ["docs/architecture-overview.md"],
       "pinDigests": false
+    },
+    {
+      "description": "Offer only final bootc-dev/bcvk releases. semver-coerced reads a tag like `v0.22.0-rc1` as a final `v0.22.0`, so the boot test's VM tool could move to a test release.",
+      "matchPackageNames": ["bootc-dev/bcvk"],
+      "allowedVersions": "/^v\\d+\\.\\d+\\.\\d+$/"
     },
     {
       "description": "Put every minor, patch and digest update in one weekly PR. Nearly every dependency here is pinned in a workflow or in ci/defaults.json, which .github/CODEOWNERS held for the owner's approval until 2026-11-23, so each separate Renovate PR waited on the owner by itself (three of them in the week of 2026-10-26). The grouped PR now merges itself once CI is green (the automerge rule above), but only when every update in it may automerge, so the updates that must wait for the owner stay out. Three dependencies stay out. An OpenZFS minor-line bump stays its own deliberate decision (see the OpenZFS rule above), a cosign bump needs its doc claims re-checked (see the cosign rule above), and Chunkah is pinned only in files that never waited for the owner, so its updates keep merging without waiting for the week's bundle. Major updates stay separate too. This rule is last so its groupName replaces the akmods build container group, which keeps both devcontainer copies together in the one weekly PR.",
