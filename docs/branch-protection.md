@@ -212,6 +212,8 @@ claims about it). A cosign patch bump goes to the hive instead: it carries
 `tests/test_renovate_config.py` checks that. A new GitHub Actions release also waits three days
 (`minimumReleaseAge`) before Renovate takes it, so a compromised action release
 has time to be found and pulled before it can merge into a signing workflow. A
+new `just` or `bcvk` release, both downloaded and run by the workflows, waits the
+same three days. A
 new `sigstore/cosign` or `sigstore/cosign-installer` release waits seven days,
 because this repository is production and `zfs-kinoite-complex`, the test box,
 takes it sooner (owner decision, 2026-11-30). Renovate pull requests that

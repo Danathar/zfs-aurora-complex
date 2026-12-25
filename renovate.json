@@ -128,6 +128,11 @@
       "minimumReleaseAge": "7 days"
     },
     {
+      "description": "Wait three days before taking a new just or bcvk release, as for GitHub Actions above (that rule matches only the github-actions manager). just runs in build.yml's privileged akmods job and bcvk in the boot test, and no pull request run executes either, so green CI says nothing about a new binary. The checksum comes from the same release, so it cannot catch a compromised one.",
+      "matchPackageNames": ["casey/just", "bootc-dev/bcvk"],
+      "minimumReleaseAge": "3 days"
+    },
+    {
       "description": "Containerfile base-image ARGs are resolved at build time by this repo's own CI input resolution (ci_tools/resolve_build_inputs.py), not hand-pinned versions Renovate should track.",
       "enabled": false,
       "matchManagers": ["dockerfile"]

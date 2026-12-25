@@ -645,6 +645,23 @@ class PackageRuleTests(unittest.TestCase):
         self.assertEqual(ages[0]["minimumReleaseAge"], "3 days")
         self.assertNotIn("minimumReleaseAge", self.config)
 
+    def test_downloaded_tool_releases_wait_three_days(self) -> None:
+        """No pull request run executes these binaries, so green CI says nothing about them."""
+        for name in ("casey/just", "bootc-dev/bcvk"):
+            manager = managers_by_dep(self.config)[name]
+            for update_type in ("major", "minor", "patch", "digest"):
+                with self.subTest(dependency=name, update_type=update_type):
+                    dependency = {
+                        "manager": "custom.regex",
+                        "fileName": sorted(EXPECTED_MANAGERS[name])[0],
+                        "packageName": name,
+                        "depName": name,
+                        "datasource": manager["datasourceTemplate"],
+                        "updateType": update_type,
+                    }
+                    settings = resolve_package_rules(self.rules, dependency)
+                    self.assertEqual(settings.get("minimumReleaseAge"), "3 days")
+
     def test_cosign_and_its_installer_wait_seven_days(self) -> None:
         """Aurora is production and takes a new cosign release a week after it ships.
 
