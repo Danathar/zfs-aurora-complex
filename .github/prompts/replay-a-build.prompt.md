@@ -151,7 +151,8 @@ gh workflow run build.yml \
 
 **`promote_to_stable=false` is not optional for a diagnostic replay.** The
 default is `true`. A replay that promotes moves `:latest` to an image built for
-diagnosis, which `bootc upgrade` then pulls onto whatever is tracking it.
+diagnosis, which `bootc upgrade` then pulls onto whatever is tracking it. The next
+scheduled run sees the older base and builds the current one again.
 
 **It does not make the replay read-only, though.** `promote_to_stable=false`
 suppresses the promotion job and nothing else. `build.yml` calls
