@@ -2336,6 +2336,11 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
       [[ "${words[idx]}" == -*a* || "${words[idx]}" == "allexport" ]]; then
       allexport=1
     fi
+    # `shopt -o` names the options of `set`, so `shopt -so allexport` turns on
+    # the same mode, however its flags are clustered or ordered. Which flags
+    # stand there is not read: `shopt -uo allexport` counts as well, as
+    # `set +o allexport` does above, which can only refuse more.
+    [[ "${cmd_prefix}" == "shopt "* && "${words[idx]}" == allexport ]] && allexport=1
     cmd_prefix="${cmd_prefix:+${cmd_prefix} }${words[idx]}"
     command_is_gated "${cmd_prefix}" && cmd_gated=1
   fi
@@ -4261,13 +4266,23 @@ read_eval() {
 
 # The words of this command before the program that are assignments, which
 # the program hands to whatever it runs, and the command's redirections, with
-# their operators: a string run by `sh -c` inherits both.
+# their operators: a string run by `sh -c` inherits both. A shell started with
+# allexport on (`bash -a -c`, `sh -ac`, `bash -o allexport -c`) exports every
+# assignment its string makes, so that string is read behind a `set -a`.
 string_context() {
-  local k
+  local k shell_seen=0
   string_prefix=''
   string_suffix=''
   for ((k = cmd_first; k < program_idx; k++)); do
     ((${name_assignments[k]:-0})) && string_prefix+="${raw_words[k]} "
+  done
+  for ((k = program_idx; k < idx; k++)); do
+    if [[ "${words[k]##*/}" =~ ^(r?ba|da|z|m?k|a|ya|po)?sh$ ]]; then
+      shell_seen=1
+    elif ((shell_seen)) && [[ "${words[k]}" =~ ^-[^-]*a || "${words[k]}" == allexport ]]; then
+      string_prefix="set -a; ${string_prefix}"
+      break
+    fi
   done
   for ((k = cmd_first; k < ${#words[@]}; k++)); do
     [[ "${kinds[k]}" == sep ]] && break
