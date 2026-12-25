@@ -212,8 +212,8 @@ Every file in `.github/workflows/` has an entry here.
   step. A skipped run, or a run dispatched by hand, neither opens nor closes the
   issue. An issue with the same title that someone else opened is ignored, and a
   new one is filed.
-- **For `build.yml`:** it reports a failed build only when the run left no
-  `akmods-failure-*` artifact, because the sticky issue above already covers that
+- **For `build.yml`:** it reports a failed build only when the finished attempt
+  left no `akmods-failure-*` artifact, because the sticky issue above already covers that
   case. A cancelled scheduled build is reported either way, because no sticky
   issue is opened for it. It closes an issue only when the run left a
   `build-inputs-*` artifact, so a gate-skipped green run cannot close an issue
@@ -280,18 +280,15 @@ Every file in `.github/workflows/` has an entry here.
   closed. The next run tries again; read the log if it fails the same way.
   `Unclassified` means no known pattern matched. That is not evidence it is upstream. Read the log.
 - **Re-running a failed run:** the failure artifact is named `akmods-failure-<run_id>`,
-  per run and not per attempt, and the triage workflow lists the artifacts of the run
-  without filtering by attempt and takes the first one named `akmods-failure-*`. So
-  after a re-run, if attempt 1 uploaded a payload and attempt 2 fails for another
-  reason, triage may read attempt 1's payload (for example a `zfs-metadata` issue for
-  a run whose last attempt failed elsewhere). Attempt 2's upload under the same name
-  may also be refused as a duplicate of attempt 1's; this is [unverified], not
-  observed here, and it applied to the akmods payload before the `zfs-metadata` kind
-  existed. If the issue's kind does not match the failing step of the latest attempt,
-  trust the attempt's log. Prefer starting a new run (`workflow_dispatch`) over
-  re-running one that already uploaded a payload. The artifact is not named per
-  attempt because the triage workflow and `auto-issues.yml` both match the
-  `akmods-failure-` prefix and a rename changes what they read.
+  per run and not per attempt, and a run's artifact list keeps what earlier attempts
+  uploaded. Both the triage workflow and `auto-issues.yml` therefore ignore an
+  `akmods-failure-*` artifact created before the finished attempt started
+  (`run_started_at`). If attempt 1 failed in akmods and attempt 2 fails for another
+  reason, `auto-issues.yml` reports attempt 2, and the sticky issue from attempt 1 is
+  left as it is. `build-inputs-*` is not filtered, because "Re-run failed jobs" does
+  not build again. Attempt 2's upload under the same name may be refused as a
+  duplicate of attempt 1's; this is [unverified], not observed here. If it is, a
+  second akmods failure is reported by `auto-issues.yml` and not by triage.
 - **First:** open the failing run linked in the issue body and read the matched
   patterns and the failing step. Then follow
   [`upstream-change-response.md`](./upstream-change-response.md). The correct

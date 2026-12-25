@@ -24,8 +24,8 @@ name: Auto issues
 #     the right report for that failure and a second one would only duplicate
 #     it. So for the build, this file applies the same two tests the triage
 #     workflow does, read from the same place -- the run's artifacts:
-#       * a failed build is reported only when it left no `akmods-failure-*`
-#         artifact. That is every other way the build goes red -- a
+#       * a failed build is reported only when the finished attempt left no
+#         `akmods-failure-*` artifact. That is every other way the build goes red -- a
 #         missing signing secret, a base-image pull that dies, the push -- which
 #         left `:latest` not moving with nothing filed;
 #       * a green build closes the issue only when it left a `build-inputs-*`
@@ -127,6 +127,7 @@ jobs:
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
           RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_STARTED_AT: ${{ github.event.workflow_run.run_started_at }}
         run: |
           set -euo pipefail
 
@@ -182,9 +183,14 @@ jobs:
           # The daily build has a sticky-issue owner already; see the header.
           # The artifact list is assigned before it is read, so a failed
           # listing fails the step rather than reading as "no artifacts".
+          # A re-run keeps its run id, so the list still holds what earlier
+          # attempts uploaded. An akmods payload older than this attempt is left
+          # out, as the triage workflow leaves it out: nobody else reports then.
           if [ "$WORKFLOW" = "Build And Promote Main Image" ]; then
             artifacts="$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/artifacts" \
-              --jq '.artifacts[].name')"
+              --jq '.artifacts[]
+                | select((.name | startswith("akmods-failure-") | not) or .created_at >= env.RUN_STARTED_AT)
+                | .name')"
             # The triage workflow opens its issue only for a `failure`, so a
             # cancelled run is reported here whatever artifacts it left.
             if [ "$failed" = true ] && [ "$CONCLUSION" != cancelled ] && grep -q '^akmods-failure-' <<<"$artifacts"; then
