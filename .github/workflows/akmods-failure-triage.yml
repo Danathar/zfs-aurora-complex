@@ -108,8 +108,15 @@ jobs:
               }
             }
 
+            // A re-run keeps its run id, and the list still holds what the earlier
+            // attempts uploaded. Only a payload uploaded since this attempt started
+            // describes this attempt's failure. build-inputs above is not filtered:
+            // "Re-run failed jobs" does not build again, so attempt 1's still counts.
             const prefix = 'akmods-failure-';
-            const artifact = artifacts.find(a => a.name.startsWith(prefix));
+            const attemptStart = Date.parse(context.payload.workflow_run.run_started_at);
+            const artifact = artifacts.find(
+              a => a.name.startsWith(prefix) && Date.parse(a.created_at) >= attemptStart,
+            );
             if (!artifact) {
               core.setOutput('has_payload', 'false');
               return;
