@@ -478,6 +478,51 @@ class SigningJobWiringTests(unittest.TestCase):
         self.assertIn("sign-candidate-image", PackageWriteRefTests._needs(self.jobs["promote-stable"]))
 
 
+class StableSignalLabelWiringTests(unittest.TestCase):
+    """
+    The stable-signal digest an image records is the digest of the base it was built from.
+
+    The scheduled gate skips when that label equals the live upstream digest. A lock-file replay
+    builds from an older base, so recording the live digest there would tell the gate that
+    `latest` is up to date when it is not.
+    """
+
+    # The two shapes this input may take: one value, or a value for a replay and one otherwise.
+    EXPRESSION = re.compile(r"(?:(\S+) == 'true' && (\S+) \|\| )?(\S+)")
+
+    def _recorded_digest(self, values: dict[str, str]) -> str:
+        """Work out the `stable_signal_digest` that build-candidate-image passes on."""
+        jobs = PackageWriteRefTests._jobs((WORKFLOW_DIR / "build.yml").read_text(encoding="utf-8"))
+        lines = re.findall(
+            r"^          stable_signal_digest: \$\{\{ (.+) \}\}$",
+            jobs["build-candidate-image"],
+            re.MULTILINE,
+        )
+        self.assertEqual(len(lines), 1, lines)
+        match = self.EXPRESSION.fullmatch(lines[0])
+        self.assertIsNotNone(match, f"unexpected expression: {lines[0]}")
+        assert match is not None
+        condition, when_true, otherwise = match.groups()
+        if condition is not None and values[condition] == "true" and values[when_true]:
+            return values[when_true]
+        return values[otherwise]
+
+    def _values(self, *, use_input_lock: str, base: str) -> dict[str, str]:
+        return {
+            "needs.preflight.outputs.stable_signal_digest": "sha256:live",
+            "needs.build-zfs-akmods.outputs.use_input_lock": use_input_lock,
+            "needs.build-zfs-akmods.outputs.base_image_digest": base,
+        }
+
+    def test_a_replay_records_the_base_it_was_built_from(self) -> None:
+        values = self._values(use_input_lock="true", base="sha256:older")
+        self.assertEqual(self._recorded_digest(values), "sha256:older")
+
+    def test_an_ordinary_build_records_the_live_signal(self) -> None:
+        values = self._values(use_input_lock="false", base="sha256:live")
+        self.assertEqual(self._recorded_digest(values), "sha256:live")
+
+
 class ProductionSigningTests(unittest.TestCase):
     """
     The production path signs everything it publishes.

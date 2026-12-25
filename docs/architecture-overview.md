@@ -104,7 +104,7 @@ build writes three OCI labels onto the candidate (and promotion carries them
 onto `:latest`):
 
 - `org.zfs-aurora-complex.stable-signal-image`: which upstream image was used as the signal
-- `org.zfs-aurora-complex.stable-signal-digest`: that image's digest at build time
+- `org.zfs-aurora-complex.stable-signal-digest`: that image's digest at build time, or for a lock-file replay the digest of the older base it was built from, so the gate sees that `:latest` is behind
 - `org.zfs-aurora-complex.zfs-version`: the exact OpenZFS patch version this build resolved and installed
 
 The gate compares the current upstream digest against the base-image signal
