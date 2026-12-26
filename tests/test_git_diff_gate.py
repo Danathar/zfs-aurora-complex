@@ -1211,6 +1211,31 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             with self.subTest(command=command):
                 self.assertAllowed(command)
 
+    def test_an_export_with_the_whole_assignment_quoted_is_refused(self) -> None:
+        # #547: the quotes stand around NAME=value, not around the value alone.
+        for command in (
+            'export "GIT_EXTERNAL_DIFF=./p"; git diff',
+            "export 'GIT_EXTERNAL_DIFF=./p'; git diff",
+            'export "GIT_EXTERNAL_DIFF+=./p"; git diff',
+            'declare -x "GIT_EXTERNAL_DIFF=./p"; git diff',
+            'command export "GIT_EXTERNAL_DIFF=./p"; git diff',
+            'export "GH_HOST=other"; gh pr list',
+            "export \"GIT_EXTERNAL_DIFF=./p\"; bash -c 'git diff'",
+            # A second export after git does not hide the first.
+            'export "GIT_EXTERNAL_DIFF=./p"; git diff; export "FOO=1"',
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, "export family")
+        # An export after git, one with no gated command in the string, and the
+        # same quoted word handed to a command that exports nothing.
+        for command in (
+            'git diff; export "FOO=1"',
+            'export "FOO=1"; ls',
+            'echo "FOO=1"; git log -1',
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
     def test_a_wrapper_option_does_not_take_a_gated_command_off_the_list(self) -> None:
         # The prefix a gated row matches begins at the name, and after a
         # wrapper the wrapper's own option is a name candidate of its own. It
@@ -2396,6 +2421,13 @@ CORPUS: tuple[Row, ...] = (
         "command export GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD",
         "refused",
         "command runs the same export",
+        "an assignment made by the export family",
+    ),
+    Row(
+        "environment",
+        'export "GIT_EXTERNAL_DIFF=/tmp/evil"; git diff HEAD',
+        "refused",
+        "quotes around the whole NAME=value export it all the same",
         "an assignment made by the export family",
     ),
     Row(
@@ -7668,6 +7700,12 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         "((cmd_export && export_idx < 0)) && [[",
         "((0)) && [[",
         "command export GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD",
+    ),
+    (
+        "an export with the whole NAME=value quoted",
+        '[[ "${words[idx]}" =~ ^[A-Za-z_][A-Za-z0-9_]*\\+?= ]]; then',
+        "false; then",
+        'export "GIT_EXTERNAL_DIFF=/tmp/evil"; git diff HEAD',
     ),
     (
         "a name exported apart from its value",

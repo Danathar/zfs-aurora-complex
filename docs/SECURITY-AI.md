@@ -452,6 +452,7 @@ write a file, or run a program, that a prefix rule cannot see.
   `allexport` option is on, since bash then exports it: after `set -a`,
   `set -o allexport` or `shopt -so allexport`, or in the string of a shell
   started with the option (`bash -a -c '...'`, `bash -o allexport -c '...'`).
+  Quotes around the whole assignment change nothing (`export "NAME=value"`).
   The value may also stand apart from the export: `NAME=value; export NAME`,
   `read NAME; export NAME` and `: ${NAME:=value}; export NAME` before git are
   refused. The hook counts the name instead of modelling each builtin, so any

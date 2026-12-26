@@ -2384,6 +2384,12 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     [[ "${raw_words[idx]}" =~ ^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?= ]]; then
     export_idx=${idx}
   fi
+  # The same with the quotes removed: `export "FOO=1"` exports FOO too. A quoted
+  # array element is left to `subscript_reaches`; none reaches a program.
+  if ((cmd_export)) && ((export_idx < 0)) &&
+    [[ "${words[idx]}" =~ ^[A-Za-z_][A-Za-z0-9_]*\+?= ]]; then
+    export_idx=${idx}
+  fi
   # A name exported without a value here, whose value the string sets somewhere
   # else. `export` does that to any bare name, the rest of the family with -x.
   # With -f the names are functions, which have a refusal of their own below.
