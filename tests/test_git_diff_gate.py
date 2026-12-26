@@ -1181,6 +1181,8 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             "GIT_EXTERNAL_DIFF=./p; eval 'export GIT_EXTERNAL_DIFF'; git diff",
             "f() { local -x GIT_EXTERNAL_DIFF; GIT_EXTERNAL_DIFF=./p; git diff; }; f",
             "command export GIT_EXTERNAL_DIFF=./p; git diff",
+            # -f stops bare names counting, not a NAME=value written after it.
+            "export -f g GIT_EXTERNAL_DIFF=./p; git diff",
             "builtin set -a; GIT_EXTERNAL_DIFF=./p; git diff",
             "command shopt -so allexport; GIT_EXTERNAL_DIFF=./p; git diff",
             "set -a; read GIT_EXTERNAL_DIFF <<< ./p; git diff",
