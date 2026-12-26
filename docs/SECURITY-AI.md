@@ -452,6 +452,13 @@ write a file, or run a program, that a prefix rule cannot see.
   `allexport` option is on, since bash then exports it: after `set -a`,
   `set -o allexport` or `shopt -so allexport`, or in the string of a shell
   started with the option (`bash -a -c '...'`, `bash -o allexport -c '...'`).
+  The value may also stand apart from the export: `NAME=value; export NAME`,
+  `read NAME; export NAME` and `: ${NAME:=value}; export NAME` before git are
+  refused. The hook counts the name instead of modelling each builtin, so any
+  second mention but a plain `$NAME` refuses (`export FOO; git log --grep FOO`).
+  An export also counts behind `command` or `builtin`, before git run by another
+  program (`flock`, `bash -c`) or in a quoted `$(...)`, and anywhere in a string
+  that defines a function whose body runs git or an allow-listed command.
 - **`gh --jq` environment.** `gh pr view 1 --json number --jq env` and the
   `$ENV` spelling hand the filter the whole process environment, `GH_TOKEN`
   included.

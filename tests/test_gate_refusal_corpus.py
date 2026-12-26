@@ -53,7 +53,7 @@ OPTIONAL_FIELDS = {"wraps", "cwd"}
 
 # SHA-256 of the canonical tests/fixtures/gate-refusal-corpus.json in
 # Danathar/atomic-image-builder. Copy the file from there; never edit it here.
-CANONICAL_SHA256 = "de0847c4a260efff2cc52cf837beebb68477ef96699ef2c4383cd32b90618051"
+CANONICAL_SHA256 = "2567db9c8f3231750bde2ba9d372cad557960b2432754b7c7a718a4efb820dcb"
 
 # Allow rows this gate refuses on purpose, each with the rule that refuses it.
 # They are still run: each one is asserted to be refused, so a gate that
@@ -75,6 +75,11 @@ OVER_REFUSED: dict[str, str] = {
         "declare with an assignment is the export family (EXPORT_ENV_MSG), refused "
         "before git or an allow-listed command whatever its options, so `declare -i n=1` "
         "is refused like `declare -x n=1`"
+    ),
+    "allow-shell-stdin-printf": (
+        "a shell that reads its program from standard input is refused in any string "
+        "that names git or an allow-listed command (STDIN_SHELL_MSG), whatever text it "
+        "is handed, so `printf 'git log -1\\n' | sh` is refused with the harmful ones"
     ),
 }
 
