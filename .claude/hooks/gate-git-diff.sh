@@ -1840,6 +1840,22 @@ SKOPEO_CONF_MSG='blocked: skopeo --registries-conf FILE (and the = form) hands s
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal text
 EXPORT_ENV_MSG='blocked: an assignment made by the export family (`export NAME=value`, `declare -x`, `typeset -x`, `readonly`, and `local`, which assigns for every command the function runs after it) reaches a later command of the same string exactly as a leading `NAME=value` does, and this string arms one and then runs git or an allow-listed command: `export GIT_EXTERNAL_DIFF=prog; git diff HEAD~1 HEAD` runs prog once per changed path while no word of the git invocation carries an assignment at all. The builtin is refused rather than its options read, because the flag that exports has several spellings (-x, -gx, an earlier `declare -x NAME` with a plain `NAME=value` after it) and a half-modelled option list is a gate that disagrees with bash in some other direction. Only a string that also runs one of those commands is refused; an export on its own is not this gate'"'"'s business, and does not need to be -- a PreToolUse hook reads one command string, and Claude Code'"'"'s own permission matcher already holds every later command of that same string to its own allow rule, on every recognized separator (`;`, `&&`, `||`, `|`, `|&`, `&`, a newline): the export half of `git status; export FOO=1` prompts on its own account whether or not this gate says anything about it.'
 
+# Whether the string names variable $1 at two places or more. `export NAME`
+# carries no value, and the value can come from `NAME=value`, `read`, `printf
+# -v`, a `for` loop or `${NAME:=value}`, before the export or after it. Each of
+# them writes the name, so the name is counted and no builtin is modelled. A
+# plain `$NAME` only reads it and is not counted; any other second mention is,
+# which can only over-refuse.
+names_variable_twice() {
+  local before='[^A-Za-z0-9_$]' after='[^A-Za-z0-9_]'
+  local twice_re="${before}$1(${before}|${after}.*${before})$1${after}"
+  [[ " ${command_string} " =~ ${twice_re} ]]
+}
+
+# `set -a` or `shopt -so allexport` behind `command` or `builtin`, matched
+# against the words of the command so far.
+STEPPED_ALLEXPORT_RE='(^| )(command|builtin)( (command|builtin|-p|--))* (set (.* )?(-[^ ]*a[^ ]*|allexport)|shopt (.* )?allexport)$'
+
 # shellcheck disable=SC2016 # the message quotes shell spellings as literal text
 TYPED_MSG='blocked: this string gives a variable the integer attribute (`declare -i`, `typeset -i`, `local -i`) or makes it a name reference (`-n`), and assigns a value that names HOME, XDG_CONFIG_HOME, PATH or GIT_CONFIG_*. Bash evaluates every value stored in an integer variable as arithmetic, and arithmetic assigns the names written in it, so `declare -i n; n=HOME=5` sets HOME; a name reference assigns the variable it names. Either way the value re-points git'"'"'s global configuration, the PATH git is found on, or the settings environment that keeps safe.bareRepository=explicit, for the git or allow-listed command the string runs. Which variables carry the attribute is not tracked: once the string declares one, every value it assigns is read this way. Drop the attribute, or keep those names out of the values.'
 
@@ -2256,7 +2272,11 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   # direction `readonly`/bare `declare` already take.
   if ((${name_assignments[idx]:-0})); then
     cmd_assign=1
+    # Behind a wrapper (`command export NAME=value`) every later word may still
+    # be the name, so the export's own assignment is read here too. An array
+    # element (`a[0]=x`) is never handed to a program.
     ((allexport)) && ((export_idx < 0)) && export_idx=${idx}
+    ((cmd_export && export_idx < 0)) && [[ "${words[idx]%%=*}" != *'['* ]] && export_idx=${idx}
     continue
   fi
   # An xargs the command-name scan stepped over as a wrapper of this command.
@@ -2341,6 +2361,9 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     # stand there is not read: `shopt -uo allexport` counts as well, as
     # `set +o allexport` does above, which can only refuse more.
     [[ "${cmd_prefix}" == "shopt "* && "${words[idx]}" == allexport ]] && allexport=1
+    # Behind `command` or `builtin` the prefix starts over at every word, so the
+    # words of the whole command are read instead.
+    [[ "${cmd_joined}" =~ ${STEPPED_ALLEXPORT_RE} ]] && allexport=1
     cmd_prefix="${cmd_prefix:+${cmd_prefix} }${words[idx]}"
     command_is_gated "${cmd_prefix}" && cmd_gated=1
   fi
@@ -2359,6 +2382,20 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
   # spelling the leading-assignment scan is not looking at.
   if ((cmd_export)) && ((export_idx < 0)) &&
     [[ "${raw_words[idx]}" =~ ^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?= ]]; then
+    export_idx=${idx}
+  fi
+  # A name exported without a value here, whose value the string sets somewhere
+  # else. `export` does that to any bare name, the rest of the family with -x.
+  # With -f the names are functions, which have a refusal of their own below.
+  [[ "${words[idx]}" == export || "${words[idx]}" == -*x* ]] && ((cmd_export)) && cmd_export=2
+  [[ "${words[idx]}" == -*f* ]] && ((cmd_export)) && cmd_export=1
+  if ((cmd_export == 2 && export_idx < 0)) && [[ "${words[idx]}" != export ]] &&
+    [[ "${words[idx]}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && names_variable_twice "${words[idx]}"; then
+    export_idx=${idx}
+  fi
+  # allexport exports what these write as well, with no `NAME=value` word.
+  if ((allexport && export_idx < 0)) &&
+    [[ "${words[idx]}" =~ ^(read|printf|for)$ || "${raw_words[idx]}" =~ \$\{[A-Za-z_][A-Za-z0-9_]*:?= ]]; then
     export_idx=${idx}
   fi
   # gh's --jq filter runs in gojq, whose `env` builtin and `$ENV` are the
@@ -3459,6 +3496,10 @@ if ((fn_writes || fn_reads)); then
       ;;
     esac
   done
+  # The body stands before an export it can be called after: `f() { git diff
+  # HEAD; }; export GIT_EXTERNAL_DIFF=prog; f`. Which call comes where is not
+  # read, so an export anywhere in such a string counts.
+  ((export_idx >= 0)) && refuse "${EXPORT_ENV_MSG}"
 fi
 
 # An `exec` that opens a file for the shell itself. `exec <.env` makes the
@@ -4154,6 +4195,9 @@ gate_reading() {
 # decide.
 readings=0
 read_on_its_own() {
+  # An export earlier in the string reaches this command too, and the reading
+  # below starts without it: `export GH_HOST=other; flock l gh pr list`.
+  ((export_idx >= 0 && idx > export_idx)) && refuse "${EXPORT_ENV_MSG}"
   local program="$1" text="$2" reason status shown
   ((moves_dir)) && refuse "${DIR_WRAPPER_MSG}"
   readings=$((readings + 1))
@@ -4570,6 +4614,10 @@ for ((body_idx = 0; body_idx < ${#quoted_bodies[@]}; body_idx++)); do
   ((readings > MAX_READINGS || reading_depth >= MAX_READING_DEPTH)) && refuse "${READINGS_MSG}"
   reason="$(gate_reading "${text}" "${body_ran}")" ||
     refuse "blocked: a command substitution inside double quotes runs a command that is refused when it stands alone. ${reason#blocked: }"
+  # As in `read_on_its_own`: `export GH_HOST=other; echo "$(gh pr list)"`. A
+  # body inside the exported value itself (`export V="$(git log -1)"`) runs first.
+  ((export_idx >= 0 && quoted_starts[body_idx] > offsets[export_idx] + ${#raw_words[export_idx]})) &&
+    refuse "${EXPORT_ENV_MSG}"
 done
 
 # A loop runs its body again, so git or an allow-listed command written before

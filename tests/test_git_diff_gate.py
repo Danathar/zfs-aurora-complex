@@ -1168,6 +1168,49 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             with self.subTest(command=command):
                 self.assertAllowed(command)
 
+    def test_an_export_written_apart_from_its_value_is_refused(self) -> None:
+        # #545: the value and the export stand in different commands, or the
+        # export or the git command is behind another program.
+        for command in (
+            "GIT_EXTERNAL_DIFF=./p; export GIT_EXTERNAL_DIFF; git diff",
+            "export GIT_EXTERNAL_DIFF; GIT_EXTERNAL_DIFF=./p; git diff",
+            "declare -x GIT_EXTERNAL_DIFF; GIT_EXTERNAL_DIFF=./p; git diff",
+            "read GIT_EXTERNAL_DIFF <<< ./p; export GIT_EXTERNAL_DIFF; git diff",
+            "printf -v GIT_EXTERNAL_DIFF ./p; export GIT_EXTERNAL_DIFF; git diff",
+            "GH_HOST=other; export GH_HOST; gh pr list",
+            "GIT_EXTERNAL_DIFF=./p; eval 'export GIT_EXTERNAL_DIFF'; git diff",
+            "f() { local -x GIT_EXTERNAL_DIFF; GIT_EXTERNAL_DIFF=./p; git diff; }; f",
+            "command export GIT_EXTERNAL_DIFF=./p; git diff",
+            # -f stops bare names counting, not a NAME=value written after it.
+            "export -f g GIT_EXTERNAL_DIFF=./p; git diff",
+            "builtin set -a; GIT_EXTERNAL_DIFF=./p; git diff",
+            "command shopt -so allexport; GIT_EXTERNAL_DIFF=./p; git diff",
+            "set -a; read GIT_EXTERNAL_DIFF <<< ./p; git diff",
+            "set -a; : ${GIT_EXTERNAL_DIFF:=./p}; git diff",
+            "export GIT_EXTERNAL_DIFF=./p; flock /tmp/l git diff",
+            "export GIT_EXTERNAL_DIFF=./p; bash -c 'git diff'",
+            'export GIT_EXTERNAL_DIFF=./p; echo "$(git diff)"',
+            "f() { git diff HEAD; }; export GIT_EXTERNAL_DIFF=./p; f",
+        ):
+            with self.subTest(command=command):
+                self.assertRefused(command, "export family")
+        # An export of a name the string does not set, a name set and never
+        # exported, an export after git, and options that do not export.
+        for command in (
+            "export GIT_PAGER; git log -1",
+            'export FOO; echo "$FOO"; git log -1',
+            "GIT_EXTERNAL_DIFF=./p; git diff; export GIT_EXTERNAL_DIFF",
+            "FOO=1; flock /tmp/l git status",
+            "flock /tmp/l git diff; export FOO=1",
+            'export V="$(git rev-parse HEAD)"',
+            "g() { ls; }; export -f g; git log -1",
+            "f() { git diff HEAD; }; x=1; f",
+            "builtin set -e; x=1; git log -1",
+            "set -a; git log -1",
+        ):
+            with self.subTest(command=command):
+                self.assertAllowed(command)
+
     def test_a_wrapper_option_does_not_take_a_gated_command_off_the_list(self) -> None:
         # The prefix a gated row matches begins at the name, and after a
         # wrapper the wrapper's own option is a name candidate of its own. It
@@ -2339,6 +2382,55 @@ CORPUS: tuple[Row, ...] = (
         "set -o allexport; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD",
         "refused",
         "the long spelling of set -a",
+        "an assignment made by the export family",
+    ),
+    Row(
+        "environment",
+        "builtin set -a; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD",
+        "refused",
+        "builtin runs the same set -a",
+        "an assignment made by the export family",
+    ),
+    Row(
+        "environment",
+        "command export GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD",
+        "refused",
+        "command runs the same export",
+        "an assignment made by the export family",
+    ),
+    Row(
+        "environment",
+        "GIT_EXTERNAL_DIFF=/tmp/evil; export GIT_EXTERNAL_DIFF; git diff HEAD",
+        "refused",
+        "the value and the export stand in two commands",
+        "an assignment made by the export family",
+    ),
+    Row(
+        "environment",
+        "set -a; read GIT_EXTERNAL_DIFF <<< /tmp/evil; git diff HEAD",
+        "refused",
+        "allexport exports what read stores, with no NAME=value word",
+        "an assignment made by the export family",
+    ),
+    Row(
+        "environment",
+        "export GIT_EXTERNAL_DIFF=/tmp/evil; flock /tmp/l git diff HEAD",
+        "refused",
+        "flock hands its environment to the git it runs",
+        "an assignment made by the export family",
+    ),
+    Row(
+        "environment",
+        'export GIT_EXTERNAL_DIFF=/tmp/evil; echo "$(git diff HEAD)"',
+        "refused",
+        "a substitution inherits an earlier export",
+        "an assignment made by the export family",
+    ),
+    Row(
+        "environment",
+        "f() { git diff HEAD; }; export GIT_EXTERNAL_DIFF=/tmp/evil; f",
+        "refused",
+        "the function runs git after the export, though its body stands before it",
         "an assignment made by the export family",
     ),
     Row(
@@ -7564,6 +7656,48 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         '"${words[idx]}" == allexport ]] && allexport=1',
         '"${words[idx]}" == allexport ]] && true',
         "shopt -so allexport; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD",
+    ),
+    (
+        "set -a behind command or builtin",
+        "=~ ${STEPPED_ALLEXPORT_RE} ]] && allexport=1",
+        "=~ ${STEPPED_ALLEXPORT_RE} ]] && true",
+        "builtin set -a; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD",
+    ),
+    (
+        "an export behind command or builtin",
+        "((cmd_export && export_idx < 0)) && [[",
+        "((0)) && [[",
+        "command export GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD",
+    ),
+    (
+        "a name exported apart from its value",
+        '&& names_variable_twice "${words[idx]}"; then',
+        "&& false; then",
+        "GIT_EXTERNAL_DIFF=/tmp/evil; export GIT_EXTERNAL_DIFF; git diff HEAD",
+    ),
+    (
+        "allexport with a value that no NAME=value word sets",
+        "if ((allexport && export_idx < 0)) &&",
+        "if false &&",
+        "set -a; read GIT_EXTERNAL_DIFF <<< /tmp/evil; git diff HEAD",
+    ),
+    (
+        "an export before git behind another program",
+        '((export_idx >= 0 && idx > export_idx)) && refuse "${EXPORT_ENV_MSG}"',
+        ":",
+        "export GIT_EXTERNAL_DIFF=/tmp/evil; flock /tmp/l git diff HEAD",
+    ),
+    (
+        "an export before a quoted substitution",
+        "((export_idx >= 0 && quoted_starts[body_idx] >",
+        "((0 && quoted_starts[body_idx] >",
+        'export GIT_EXTERNAL_DIFF=/tmp/evil; echo "$(git diff HEAD)"',
+    ),
+    (
+        "an export after a function that runs git",
+        '  ((export_idx >= 0)) && refuse "${EXPORT_ENV_MSG}"',
+        "  :",
+        "f() { git diff HEAD; }; export GIT_EXTERNAL_DIFF=/tmp/evil; f",
     ),
     (
         "a shell started with allexport on",
