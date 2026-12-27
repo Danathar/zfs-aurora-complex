@@ -27,7 +27,7 @@ A few words used below:
 
 ## This repository is in production
 
-A merge to `main` that touches any file other than Markdown starts `build.yml`,
+A merge to `main` that changes any path outside `build.yml`'s `paths-ignore` list starts `build.yml`,
 which builds, signs and can move `:latest` on a machine that someone works on
 ([`AGENTS.md`](../AGENTS.md) section 0). Everything below is shaped by that. More
 agents does not mean more automation here, and the repository has chosen to keep
@@ -230,8 +230,8 @@ The cost is the gap strict mode closed. If pull request A and pull request B
 each pass, and both change the same function from different directions, B can
 now merge straight after A without being tested on top of it. `test.yml` runs
 `Python Unit Tests` again on the push to `main`, so a broken pair shows up
-there, but after the merge, and a push to `main` that changes more than
-documentation also starts `build.yml`, the workflow that signs and promotes an
+there, but after the merge, and a push to `main` that changes any path
+outside its `paths-ignore` list also starts `build.yml`, the workflow that signs and promotes an
 image. GitHub's merge queue is unavailable on a repository owned by a personal
 account. When two open pull requests change the same code, update the second
 from `main` and let its check run again before merging it. See
