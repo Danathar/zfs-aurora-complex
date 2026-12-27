@@ -93,6 +93,7 @@ EXPECTED_MANAGERS = {
     },
     "bootc-dev/bcvk": {".github/workflows/boot-test.yml"},
     "casey/just": {".github/actions/prepare-main-akmods/action.yml"},
+    "cosmic-ray": {".github/workflows/test.yml", "CONTRIBUTING.md"},
 }
 
 
@@ -492,6 +493,14 @@ class PinJoinTests(unittest.TestCase):
         installed = set(re.findall(r"ruff==(\d+\.\d+\.\d+)", read(".github/workflows/test.yml")))
         self.assertEqual({groups["currentValue"]}, installed)
 
+    def test_every_cosmic_ray_copy_names_one_version(self) -> None:
+        """Renovate updates these copies together, and they must name one version."""
+        versions = {
+            name: sole_capture(self.managers["cosmic-ray"], name)["currentValue"]
+            for name in sorted(EXPECTED_MANAGERS["cosmic-ray"])
+        }
+        self.assertEqual(len(set(versions.values())), 1, versions)
+
 
 # A release download in a workflow or composite action. `repo` and `tag` are
 # optional so that a URL built from variables, or one following `latest`, is
@@ -728,6 +737,7 @@ class PackageRuleTests(unittest.TestCase):
             "sigstore/cosign",
             "ghcr.io/ublue-os/devcontainer",
             "bootc-dev/bcvk",
+            "cosmic-ray",
         }
         seen = {tuple(rule["matchPackageNames"]) for rule in matching}
         self.assertEqual(seen, {(name,) for name in expected})
@@ -772,14 +782,16 @@ class PackageRuleTests(unittest.TestCase):
         off = [rule for rule in self.rules if rule.get("automerge") is False]
         self.assertEqual(
             {tuple(rule["matchPackageNames"]) for rule in off},
-            {("openzfs/zfs",), ("sigstore/cosign",)},
+            {("openzfs/zfs",), ("sigstore/cosign",), ("cosmic-ray",)},
         )
-        # The one exception is a cosign patch bump, which the owner sent to the hive on
-        # 2026-11-30: `hive-review` lets the hive merge it once CI is green.
+        # The exceptions are a cosign patch bump (owner decision, 2026-11-30) and a
+        # cosmic-ray bump: `hive-review` lets the hive merge it once CI is green.
         for rule in off:
             with self.subTest(rule=rule["description"][:60]):
-                if rule.get("matchUpdateTypes") == ["patch"]:
-                    self.assertEqual(rule["matchPackageNames"], ["sigstore/cosign"])
+                if rule.get("labels") == ["hive-review"]:
+                    self.assertIn(
+                        rule["matchPackageNames"], (["sigstore/cosign"], ["cosmic-ray"])
+                    )
                     self.assertEqual(rule.get("labels"), ["hive-review"])
                     self.assertIn("hive", rule["description"])
                 else:
@@ -818,6 +830,27 @@ class PackageRuleTests(unittest.TestCase):
             self.assertNotIn("hold", settings.get("labels", []))
             self.assertNotEqual(settings.get("groupName"), WEEKLY_GROUP)
 
+    def test_a_cosmic_ray_update_goes_to_the_hive_in_its_own_pr(self) -> None:
+        """CI on the update's own PR does not run the new release, so Renovate must not merge it."""
+        for name in sorted(EXPECTED_MANAGERS["cosmic-ray"]):
+            dependency = {
+                "manager": "custom.regex",
+                "fileName": name,
+                "packageName": "cosmic-ray",
+                "depName": "cosmic-ray",
+                "datasource": "pypi",
+                "depType": None,
+                "currentValue": "8.7.0",
+            }
+            for update_type in ("minor", "patch"):
+                with self.subTest(file=name, update_type=update_type):
+                    settings = resolve_package_rules(
+                        self.rules, {**dependency, "updateType": update_type}
+                    )
+                    self.assertIs(settings.get("automerge"), False)
+                    self.assertEqual(settings.get("labels"), ["hive-review"])
+                    self.assertNotEqual(settings.get("groupName"), WEEKLY_GROUP)
+
     def test_routine_updates_carry_hive_review(self) -> None:
         """The hive's opt-in label, so it merges a green routine update right away."""
         every = (
@@ -846,14 +879,14 @@ class PackageRuleTests(unittest.TestCase):
                 labels = resolve_package_rules(self.rules, major).get("labels") or []
                 self.assertNotIn("hive-review", labels)
 
-    def test_labels_are_set_only_by_the_routine_rule_and_the_openzfs_and_cosign_rules(self) -> None:
+    def test_labels_are_set_only_by_the_routine_openzfs_cosign_and_cosmic_ray_rules(self) -> None:
         """`labels` replaces, so the routine rule must come first for `hold` to win."""
         labelled = [(index, rule) for index, rule in enumerate(self.rules) if "labels" in rule]
         self.assertNotIn("labels", self.config)
         self.assertNotIn("addLabels", self.config)
         self.assertEqual(
             [rule["labels"] for _, rule in labelled],
-            [["hive-review"], ["hold"], ["hold"], ["hive-review"]],
+            [["hive-review"], ["hold"], ["hold"], ["hive-review"], ["hive-review"]],
         )
         routine = labelled[0][1]
         self.assertEqual(
@@ -864,7 +897,7 @@ class PackageRuleTests(unittest.TestCase):
         )
         self.assertEqual(
             [rule.get("matchPackageNames") for _, rule in labelled[1:]],
-            [["openzfs/zfs"], ["sigstore/cosign"], ["sigstore/cosign"]],
+            [["openzfs/zfs"], ["sigstore/cosign"], ["sigstore/cosign"], ["cosmic-ray"]],
         )
         for rule in self.rules:
             self.assertNotIn("addLabels", rule, "addLabels would stack a label onto hold")
@@ -922,7 +955,7 @@ class PackageRuleTests(unittest.TestCase):
         self.assertTrue(all(name.startswith("!") for name in names), names)
         self.assertEqual(
             {name[1:] for name in names},
-            {"openzfs/zfs", "quay.io/coreos/chunkah", "sigstore/cosign"},
+            {"openzfs/zfs", "quay.io/coreos/chunkah", "sigstore/cosign", "cosmic-ray"},
         )
         for name in names:
             with self.subTest(name=name):
