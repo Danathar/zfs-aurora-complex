@@ -257,7 +257,7 @@ passes: `renovate.json` turns `automerge` on for those, and keeps it `false`
 for major updates, OpenZFS minor-line bumps and cosign bumps
 (Renovate does not merge a cosign patch bump either: it carries `hive-review` and
 the hive merges it once CI is green; cosign minor and major bumps wait for the
-owner)
+owner; a `cosmic-ray` minor or patch bump goes to the hive the same way)
 ([`branch-protection.md`](./branch-protection.md#renovate-merges-its-own-non-major-updates)).
 Check:
 

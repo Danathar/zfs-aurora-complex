@@ -330,7 +330,8 @@ Every file in `.github/workflows/` has an entry here.
   `automerge` to `false` for major updates, OpenZFS minor-line bumps and cosign
   bumps, so those wait for a person, except that a cosign patch bump goes to
   the hive (it carries `hive-review`, and the hive merges it once CI is green);
-  cosign minor and major bumps still wait for the owner
+  cosign minor and major bumps still wait for the owner. A `cosmic-ray` minor or
+  patch bump goes to the hive the same way
   ([`branch-protection.md`](./branch-protection.md#renovate-merges-its-own-non-major-updates)).
 - **First:** read which check failed. A red `Python Unit Tests` is often a guard
   that two pinned values must move together. Two Renovate pull requests bumped the
