@@ -155,7 +155,7 @@ class MergeClaimTests(unittest.TestCase):
             if rule.get("automerge") is False
             for name in rule.get("matchPackageNames", [])
         }
-        self.assertEqual(held, {"openzfs/zfs", "sigstore/cosign"})
+        self.assertEqual(held, {"openzfs/zfs", "sigstore/cosign", "cosmic-ray"})
         self.assertEqual(config["automergeType"], "pr")
         text = " ".join(doc_text().split())
         self.assertIn("merges its own patch, minor, digest and pin updates", text)

@@ -107,6 +107,19 @@
       "depNameTemplate": "casey/just",
       "datasourceTemplate": "github-release-attachments",
       "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "Track the cosmic-ray version the mutation check installs. test.yml and CONTRIBUTING.md state it and move together.",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/test\\.yml$/",
+        "/^CONTRIBUTING\\.md$/"
+      ],
+      "matchStrings": [
+        "cosmic-ray==(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "cosmic-ray",
+      "datasourceTemplate": "pypi"
     }
   ],
 
@@ -163,6 +176,13 @@
       "matchUpdateTypes": ["patch"]
     },
     {
+      "description": "A cosmic-ray update goes to the hive in its own PR: automerge stays false so Renovate does not merge it, and the hive-review label lets the hive merge it once CI is green. The mutation check only mutates changed Python lines, so the update's own PR does not exercise the new release.",
+      "matchPackageNames": ["cosmic-ray"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": false,
+      "labels": ["hive-review"]
+    },
+    {
       "description": "The privileged akmods build container is pinned by digest in two places: the `container: image:` literal in build.yml (tracked by Renovate's github-actions manager) and DEFAULT_BUILD_CONTAINER_IMAGE in ci/defaults.json (tracked by the custom regex manager above). tests/test_workflow_build_container.py::test_container_literals_match_the_checked_in_default requires both to be identical. The two managers report different currentValue values, so without grouping Renovate opens two PRs for one digest bump and each fails that test on its own, so neither can merge. A shared groupName puts both updates on one branch and in one PR.",
       "groupName": "akmods build container",
       "matchPackageNames": ["ghcr.io/ublue-os/devcontainer"]
@@ -178,9 +198,9 @@
       "allowedVersions": "/^v\\d+\\.\\d+\\.\\d+$/"
     },
     {
-      "description": "Put every minor, patch and digest update in one weekly PR. Nearly every dependency here is pinned in a workflow or in ci/defaults.json, which .github/CODEOWNERS held for the owner's approval until 2026-11-23, so each separate Renovate PR waited on the owner by itself (three of them in the week of 2026-10-26). The grouped PR now merges itself once CI is green (the automerge rule above), but only when every update in it may automerge, so the updates that must wait for the owner stay out. Three dependencies stay out. An OpenZFS minor-line bump stays its own deliberate decision (see the OpenZFS rule above), a cosign bump needs its doc claims re-checked (see the cosign rule above), and Chunkah is pinned only in files that never waited for the owner, so its updates keep merging without waiting for the week's bundle. Major updates stay separate too. This rule is last so its groupName replaces the akmods build container group, which keeps both devcontainer copies together in the one weekly PR.",
+      "description": "Put every minor, patch and digest update in one weekly PR. Nearly every dependency here is pinned in a workflow or in ci/defaults.json, which .github/CODEOWNERS held for the owner's approval until 2026-11-23, so each separate Renovate PR waited on the owner by itself (three of them in the week of 2026-10-26). The grouped PR now merges itself once CI is green (the automerge rule above), but only when every update in it may automerge, so the updates that must wait for the owner stay out. Four dependencies stay out. A cosmic-ray bump needs a look, because CI on its own PR does not exercise it (see the cosmic-ray rule above), an OpenZFS minor-line bump stays its own deliberate decision (see the OpenZFS rule above), a cosign bump needs its doc claims re-checked (see the cosign rule above), and Chunkah is pinned only in files that never waited for the owner, so its updates keep merging without waiting for the week's bundle. Major updates stay separate too. This rule is last so its groupName replaces the akmods build container group, which keeps both devcontainer copies together in the one weekly PR.",
       "groupName": "weekly dependency updates",
-      "matchPackageNames": ["!openzfs/zfs", "!quay.io/coreos/chunkah", "!sigstore/cosign"],
+      "matchPackageNames": ["!openzfs/zfs", "!quay.io/coreos/chunkah", "!sigstore/cosign", "!cosmic-ray"],
       "matchUpdateTypes": ["minor", "patch", "digest"]
     }
   ]

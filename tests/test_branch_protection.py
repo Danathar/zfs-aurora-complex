@@ -378,7 +378,7 @@ class TheBumpSectionsMatchTheFiles(unittest.TestCase):
             if rule.get("automerge") is False
             for name in rule.get("matchPackageNames", [])
         }
-        self.assertEqual(held, {"openzfs/zfs", "sigstore/cosign"})
+        self.assertEqual(held, {"openzfs/zfs", "sigstore/cosign", "cosmic-ray"})
 
     def test_the_bypass_and_the_separate_check_ruleset_are_as_the_page_says(self) -> None:
         self.assertIn("`protect main` lists the Renovate app as a bypass actor in `pull_request` mode", self.renovate)

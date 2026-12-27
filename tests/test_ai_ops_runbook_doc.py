@@ -194,7 +194,7 @@ class RenovateEntryTests(unittest.TestCase):
             if rule.get("automerge") is False
             for name in rule.get("matchPackageNames", [])
         }
-        self.assertEqual(held, {"openzfs/zfs", "sigstore/cosign"})
+        self.assertEqual(held, {"openzfs/zfs", "sigstore/cosign", "cosmic-ray"})
         (on,) = [rule for rule in config["packageRules"] if rule.get("automerge") is True]
         self.assertEqual(set(on["matchUpdateTypes"]), {"minor", "patch", "digest", "pin", "pinDigest"})
         text = " ".join(doc_text().split())

@@ -208,7 +208,9 @@ may merge one only when `:latest` already runs exactly that line, per
 cosign minor or major bump (`docs/architecture-overview.md` makes version-specific
 claims about it). A cosign patch bump goes to the hive instead: it carries
 `hive-review` and the hive merges it once CI is green (owner decision,
-2026-11-30). `renovate.json` keeps `automerge` off for each of those, and
+2026-11-30). A `cosmic-ray` minor or patch bump goes the same way, because the
+mutation check does not exercise a new release on the update's own pull
+request. `renovate.json` keeps `automerge` off for each of those, and
 `tests/test_renovate_config.py` checks that. A new GitHub Actions release also waits three days
 (`minimumReleaseAge`) before Renovate takes it, so a compromised action release
 has time to be found and pulled before it can merge into a signing workflow. A
