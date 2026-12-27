@@ -166,10 +166,12 @@ Nothing here reaches CI or the image: `README.md` badges, `LICENSE`,
 
 Worth knowing because `build.yml` and `build-pr.yml` both set
 `paths-ignore` for `**/*.md` and `docs/**`, so a documentation-only change
-**starts no build at all**. Any other file, including a JSON policy or a
-workflow that is not the build, starts a production `build.yml` run on merge:
-it rebuilds from current inputs, as the daily cron does, and promotes the result
-if every gate passes.
+**starts no build at all**. `build.yml` also ignores tests, agent settings and
+the other paths its `paths-ignore` lists, so merging a change to only those
+publishes nothing, though its pull request still builds an image. Any other
+file, including a JSON policy or a workflow that is not the build, starts a
+production `build.yml` run on merge: it rebuilds from current inputs, as the
+daily cron does, and promotes the result if every gate passes.
 
 ## Assigning a tier when the labels disagree
 

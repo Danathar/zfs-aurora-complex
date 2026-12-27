@@ -68,9 +68,12 @@ cancelled push runs of `build.yml` in the repository's history; the command
 shows them.
 
 Two ways to avoid inflicting it on yourself: space the merges out, or merge the
-documentation-only pull requests last, since `build.yml`'s `paths-ignore`
-(`README.md`, `**/README.md`, `docs/**`, `**/*.md`) means those start no run at
-all.
+pull requests that cannot change the image last, since `build.yml`'s
+`paths-ignore` (`README.md`, `**/README.md`, `docs/**`, `**/*.md`, `tests/**`,
+`.claude/**`, `.cursor/**`, `.github/ISSUE_TEMPLATE/**`, `.github/prompts/**`,
+`.github/labeler.yml`, `.coverage-thresholds.json`, `.mutation-survivors.json`,
+`renovate.json`, `.editorconfig`, `.gitignore`, `LICENSE`) means those start no
+run at all.
 
 Note the asymmetry with this repo's own badges. `write_akmods_badge.py`
 deliberately refuses to let a cancelled or skipped run change the OpenZFS/kernel

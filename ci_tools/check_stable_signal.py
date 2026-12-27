@@ -61,6 +61,18 @@ PUSH_PATHS_IGNORE = (
     "**/README.md",
     "docs/**",
     "**/*.md",
+    "tests/**",
+    ".claude/**",
+    ".cursor/**",
+    ".github/ISSUE_TEMPLATE/**",
+    ".github/prompts/**",
+    ".github/labeler.yml",
+    ".coverage-thresholds.json",
+    ".mutation-survivors.json",
+    "renovate.json",
+    ".editorconfig",
+    ".gitignore",
+    "LICENSE",
 )
 
 GITHUB_API_URL = "https://api.github.com"

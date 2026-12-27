@@ -7,9 +7,9 @@ runs the tests. The questions below are the ones a machine cannot answer, and
 they are ordered so the disqualifying ones come first: there is no point
 weighing a design trade-off on a change that weakens a guard.
 
-This repository is in production. A merge to `main` that touches any
-non-Markdown file starts `build.yml`, which builds, signs and can move `:latest`
-on a machine someone works on, with no staging tier in between
+This repository is in production. A merge to `main` that changes any path
+outside `build.yml`'s `paths-ignore` list starts `build.yml`, which builds, signs
+and can move `:latest` on a machine someone works on, with no staging tier in between
 ([`AGENTS.md`](../AGENTS.md) section 0). Review is therefore the main place a
 bad change is caught, and "CI is green" is the weakest evidence in it.
 
@@ -71,7 +71,8 @@ section for it, and the `area/safety-critical` label (from the path labeler, see
 
 The statement has to answer *what could reach a booted machine if this change is
 wrong*, not "this is low risk" and not "tests pass". It should also say that the
-merge starts a production `build.yml` run if any non-Markdown file is in the diff.
+merge starts a production `build.yml` run if any path in the diff is outside that
+workflow's `paths-ignore` list.
 
 "Not applicable, and here is why" is a valid answer. An absent section is not.
 
