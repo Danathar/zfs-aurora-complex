@@ -1187,6 +1187,15 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
             "command shopt -so allexport; GIT_EXTERNAL_DIFF=./p; git diff",
             "set -a; read GIT_EXTERNAL_DIFF <<< ./p; git diff",
             "set -a; : ${GIT_EXTERNAL_DIFF:=./p}; git diff",
+            # Each other spelling the hook's allexport patterns name.
+            "command -p set -a; GIT_EXTERNAL_DIFF=./p; git diff",
+            "command -- set -a; GIT_EXTERNAL_DIFF=./p; git diff",
+            "builtin set -o allexport; GIT_EXTERNAL_DIFF=./p; git diff",
+            "set -a; printf -v GIT_EXTERNAL_DIFF ./p; git diff",
+            "set -a; for GIT_EXTERNAL_DIFF in ./p; do git diff; done",
+            "set -a; : ${GIT_EXTERNAL_DIFF=./p}; git diff",
+            # One character stands between the two mentions of the name.
+            "export GIT_EXTERNAL_DIFF\nGIT_EXTERNAL_DIFF=./p\ngit diff",
             "export GIT_EXTERNAL_DIFF=./p; flock /tmp/l git diff",
             "export GIT_EXTERNAL_DIFF=./p; bash -c 'git diff'",
             'export GIT_EXTERNAL_DIFF=./p; echo "$(git diff)"',
@@ -1199,6 +1208,11 @@ class GateBehaviourTests(GateRunner, unittest.TestCase):
         for command in (
             "export GIT_PAGER; git log -1",
             'export FOO; echo "$FOO"; git log -1',
+            # Two exports of different names, and a longer name that starts or
+            # ends with the exported one.
+            "export FOO; export BAR; git log -1",
+            "export FOO; FOOBAR=1; git log -1",
+            "export FOO; BAR_FOO=1; git log -1",
             "GIT_EXTERNAL_DIFF=./p; git diff; export GIT_EXTERNAL_DIFF",
             "FOO=1; flock /tmp/l git status",
             "flock /tmp/l git diff; export FOO=1",
