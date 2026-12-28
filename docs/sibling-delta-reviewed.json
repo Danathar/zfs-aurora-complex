@@ -5,7 +5,7 @@
   },
   ".github/actions/prepare-main-akmods/action.yml": {
     "here": "eaa8296885bb73a28ce4112a23d500676aeb26bc50db1813c20bac5c4fa70eee",
-    "sister": "90966880e9daf4bdeb2bb1bcfbac1499547ed04a89903d0d10f1510bde036175"
+    "sister": "8c7517abd9c4011e00cb33317bb687769adfb67a034ed701ef6bf3ff7fc71e36"
   },
   ".github/actions/publish-native-image/action.yml": {
     "here": "9d5129c999c060953215fcd4521b9224591d1f41d0292b02a376379d36699cf1",
@@ -33,7 +33,7 @@
   },
   "ci_tools/boot_test.py": {
     "here": "3801a15dbcf9d3c3533057d77ad46343d4110fef0056d212059b4402541fffba",
-    "sister": "c6d3f9a5c35f8366fe39b1db733ada5854d7256855cad01669657d4b1f53d4ed"
+    "sister": "23a66e0dc5851283483f0dd39dc6b32a6692f9784ba538ee8d91a24b189dcfd0"
   },
   "ci_tools/check_akmods_cache.py": {
     "here": "72d8b8fd20f01106ed73e1863871982c76e30ad33dc4a7ad400e2b4b314f4e4d",
