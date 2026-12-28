@@ -460,6 +460,14 @@ write a file, or run a program, that a prefix rule cannot see.
   An export also counts behind `command` or `builtin`, before git run by another
   program (`flock`, `bash -c`) or in a quoted `$(...)`, and anywhere in a string
   that defines a function whose body runs git or an allow-listed command.
+- **Code that runs later.** A function body runs when it is called, a `trap` text when the
+  trap fires, and a loop body again after itself, so each sees what the string changes
+  below it: `trap 'git diff -- a .env' EXIT; cd /tmp` prints the `.env` in that folder.
+  When one of them names git or an allow-listed command, a directory change, an export
+  or a `HOME`, `XDG_CONFIG_HOME` or `PATH` assignment anywhere in the string is refused.
+  So is an assignment before a call of any function the string defines
+  (`GIT_EXTERNAL_DIFF=prog f`), since bash exports it to the body. What a `trap` text
+  itself changes (`trap 'cd /tmp' DEBUG`) is not read.
 - **`gh --jq` environment.** `gh pr view 1 --json number --jq env` and the
   `$ENV` spelling hand the filter the whole process environment, `GH_TOKEN`
   included.

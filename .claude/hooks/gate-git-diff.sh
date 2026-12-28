@@ -2025,6 +2025,10 @@ check_gated_command() {
   cmd_names_gated=0
   joined_names_gated "${cmd_joined}" && cmd_names_gated=1
   ((cmd_gated || cmd_git || cmd_names_gated)) && ran_gated=1
+  ((cmd_gated || cmd_git || cmd_names_gated)) && ran_words[idx]=1
+  # `NAME=value f`: which names are functions is known only after the whole
+  # string is read (`fn_names`), so the words are kept until then.
+  ((cmd_assign && cmd_named)) && assigned_commands+=("${cmd_joined} ")
   # The session itself is outside the checkout: every git subcommand and every
   # allow-listed command runs there, not only the ones that print a file, so
   # `git status` runs a foreign repository's core.fsmonitor program with no
@@ -2183,6 +2187,8 @@ cd_raws=()     # the same operands as typed
 left_dir=''    # the first directory change that may leave the checkout, as typed
 left_dir_at=-1 # the offset in the string where that directory change ended
 ran_gated=0    # git or an allow-listed command runs somewhere in the string
+ran_words=()   # 1 at the entry that ends a command naming git or a gated prefix
+assigned_commands=() # the words of each command with an assignment before its name
 saw_loop=0     # the string holds a while, until, for or select loop
 ran_other=0    # a command other than a cd or a plain git read has ended (see cd_may_leave)
 ran_other_at=-1 # the offset in the string where the first of them ended
@@ -3227,12 +3233,17 @@ group_writes=() # 1 once git or a gated prefix runs inside it
 group_reads=()  # 1 once git runs inside it
 case_states=()  # for a case: head before its `in`, pattern where a pattern stands, body in a clause
 group_bodies=() # 1 when it is a function's body
+group_runs=()   # 1 once a command naming git or a gated prefix ends inside it
 closed_kind=''  # the group pop_group ended, and what ran inside it
 closed_writes=0
 closed_reads=0
 body_next=0 # a function's name was just read: the next group is its body
 fn_writes=0 # a function body that closed ran git or a gated prefix
 fn_reads=0  # a function body that closed ran git
+fn_names=() # the name of every function the string defines
+fn_runs=0   # a function body that closed names git or a gated prefix anywhere
+loop_runs=0 # so does a loop that closed
+trap_runs=0 # so does the text of a trap (see `read_on_its_own`)
 
 push_group() {
   group_kinds+=("$1")
@@ -3241,6 +3252,7 @@ push_group() {
   group_reads+=(0)
   case_states+=(head)
   group_bodies+=("${body_next}")
+  group_runs+=(0)
   body_next=0
 }
 
@@ -3260,9 +3272,13 @@ pop_group() {
     if ((group_bodies[p])); then
       ((closed_writes)) && fn_writes=1
       ((closed_reads)) && fn_reads=1
+      ((group_runs[p])) && fn_runs=1
+    fi
+    if ((group_runs[p])) && [[ "${closed_kind}" =~ ^(for|select|while|until)$ ]]; then
+      loop_runs=1
     fi
     while ((${#group_kinds[@]} > p)); do
-      unset 'group_kinds[-1]' 'group_starts[-1]' 'group_writes[-1]' 'group_reads[-1]' 'case_states[-1]' 'group_bodies[-1]'
+      unset 'group_kinds[-1]' 'group_starts[-1]' 'group_writes[-1]' 'group_reads[-1]' 'case_states[-1]' 'group_bodies[-1]' 'group_runs[-1]'
     done
     return 0
   done
@@ -3279,6 +3295,14 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     for ((g = 0; g < ${#group_kinds[@]}; g++)); do
       group_writes[g]=1
       ((${git_words[idx]:-0})) && group_reads[g]=1
+    done
+  fi
+  # A quoted substitution in an assignment or a redirection (`x="$(git diff)"`)
+  # is no word of a command, so it is read here.
+  if ((${ran_words[idx]:-0})) ||
+    { [[ "${kinds[idx]}" != sep && "${words[idx]}" == *[\$\`]* ]] && joined_names_gated "${words[idx]}"; }; then
+    for ((g = 0; g < ${#group_kinds[@]}; g++)); do
+      group_runs[g]=1
     done
   fi
   # A body line is text to bash: a `}` or `fi` in one closes nothing, and a
@@ -3333,6 +3357,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
           closed_kind=''
           group_command=1
           body_next=1
+          ((top_start > 0)) && fn_names+=("${words[top_start - 1]}")
         fi
       elif [[ "${top_kind}" == case ]]; then
         case_states[top]=body # the `)` that ends a clause's pattern
@@ -3363,6 +3388,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     group_function=0
     group_command=1
     body_next=1
+    fn_names+=("${words[idx]}")
   elif ((group_command)); then
     case "${raw}" in
     '{') push_group '{' "${idx}" ;;
@@ -4205,6 +4231,7 @@ read_on_its_own() {
   # below starts without it: `export GH_HOST=other; flock l gh pr list`.
   ((export_idx >= 0 && idx > export_idx)) && refuse "${EXPORT_ENV_MSG}"
   local program="$1" text="$2" reason status shown
+  [[ "${program}" == trap ]] && trap_runs=1
   ((moves_dir)) && refuse "${DIR_WRAPPER_MSG}"
   readings=$((readings + 1))
   ((readings > MAX_READINGS || reading_depth >= MAX_READING_DEPTH)) && refuse "${READINGS_MSG}"
@@ -4634,6 +4661,31 @@ done
 # after a finished loop, or git before it, counts too.
 if ((saw_loop && ran_gated)) && [[ -n "${left_dir}" ]]; then
   refuse "blocked: \`${left_dir}\` may move the shell out of this checkout, and this string holds a loop, which runs git or an allow-listed command again after it. ${CHDIR_MSG#blocked: }"
+fi
+
+# A function's body runs where it is called, a trap's text when the trap fires
+# and a loop's body once more after itself, so each sees what the string changes
+# below it: `trap 'git diff -- a .env' EXIT; cd /tmp` reads /tmp/.env. Where a
+# function is called and when a trap fires are not read, so a change anywhere in
+# such a string counts. The loop's directory change is refused above.
+if ((fn_runs || trap_runs)) && [[ -n "${left_dir}" ]]; then
+  refuse "blocked: \`${left_dir}\` may move the shell out of this checkout, and git or an allow-listed command in a function body or a trap can run after it. ${CHDIR_MSG#blocked: }"
+fi
+if ((fn_runs || trap_runs || loop_runs)); then
+  later='blocked: git or an allow-listed command in a function body, a trap or a loop can run after a change written below it. '
+  ((export_idx >= 0)) && refuse "${later}${EXPORT_ENV_MSG#blocked: }"
+  ((reach_idx >= 0)) && refuse "${later}${REACH_ENV_MSG#blocked: }"
+fi
+# An assignment before a function call is exported to every command of the body,
+# and `eval f` calls f too, so the name counts anywhere among the words. The body
+# can call another function, so which one runs git is not read.
+if ((fn_runs)); then
+  for text in "${assigned_commands[@]+"${assigned_commands[@]}"}"; do
+    for name in "${fn_names[@]+"${fn_names[@]}"}"; do
+      [[ "${text}" == *" ${name} "* ]] &&
+        refuse "blocked: an assignment before a call of the function ${name} reaches every command its body runs, and this string defines a function that runs git or an allow-listed command. ${GATED_ENV_MSG#blocked: }"
+    done
+  done
 fi
 
 exit 0
