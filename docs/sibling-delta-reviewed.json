@@ -40,7 +40,7 @@
     "sister": "45aa691ecd0f7bd15c33e580143e6a0f112e6e69a8b1c39459370e9a0dd3fe12"
   },
   "ci_tools/check_stable_signal.py": {
-    "here": "d71a87d69ddea8abac9ae86857fc421c96e8449250749fd60efb7a6285dec4fb",
+    "here": "731b5a3de24cdc5c0f745e32dd3aaf29847e969a72e7e6de76d0f3ece6bfdb25",
     "sister": "827b05ff8814bf0a44ed9185f8a26d226a5f2b27dac29fb67f5466b27dfb032a"
   },
   "ci_tools/classify_akmods_failure.py": {

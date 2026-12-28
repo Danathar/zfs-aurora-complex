@@ -1298,6 +1298,47 @@ class PushPathsIgnoreTests(unittest.TestCase):
     def test_gate_copy_equals_the_workflow_list(self) -> None:
         self.assertEqual(list(PUSH_PATHS_IGNORE), self.workflow_paths_ignore())
 
+    def test_no_file_the_build_uses_is_ignored(self) -> None:
+        # An ignored file that ships, or that a build step reads, would merge
+        # without a build, and the nightly gate would not count it as unshipped.
+        containerfile = (REPO_ROOT / "Containerfile").read_text(encoding="utf-8")
+        copied = re.findall(r"^COPY (?!--from)(\S+) \S+$", containerfile, re.MULTILINE)
+        self.assertIn("build_files", copied)
+        self.assertIn("cosign.pub", copied)
+        roots = [
+            *copied,
+            "Containerfile",
+            "ci",
+            "ci_tools",
+            ".github/actions",
+            ".github/workflows/build.yml",
+        ]
+        for root in roots:
+            path = REPO_ROOT / root
+            files = [path] if path.is_file() else [p for p in path.rglob("*") if p.is_file()]
+            self.assertTrue(files, f"{root} names no file")
+            for file in files:
+                if "__pycache__" in file.parts:
+                    continue
+                name = file.relative_to(REPO_ROOT).as_posix()
+                with self.subTest(path=name):
+                    self.assertFalse(is_push_ignored_path(name))
+
+    def test_a_change_to_tests_and_agent_settings_alone_ships_nothing(self) -> None:
+        for path in (
+            "tests/test_cli.py",
+            "tests/fixtures/gate-refusal-corpus.json",
+            ".claude/hooks/gate-git-diff.sh",
+            "renovate.json",
+            ".coverage-thresholds.json",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(is_push_ignored_path(path))
+        # Not every dotfile or JSON file: these decide what is built or signed.
+        for path in ("ci/defaults.json", "cosign.pub", "files/tests/x", ".github/actions/a/action.yml"):
+            with self.subTest(path=path):
+                self.assertFalse(is_push_ignored_path(path))
+
     def test_github_glob_semantics(self) -> None:
         ignored = (
             "README.md",

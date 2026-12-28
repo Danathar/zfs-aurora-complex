@@ -11,9 +11,9 @@ and its app merges its own pull requests ([`multi-agent.md`](./multi-agent.md)).
 [`docs/SECURITY-AI.md`](./SECURITY-AI.md) says what an agent may do. This page
 says what you do when one of them, or one of the workflows, tells you something.
 
-This repository is in production: a merge to `main` that touches any
-non-Markdown file starts `build.yml`, which can move `:latest` on a machine
-someone works on. That is why the first instruction on every row below is to look
+This repository is in production: a merge to `main` that changes any path
+outside `build.yml`'s `paths-ignore` list starts `build.yml`, which can move
+`:latest` on a machine someone works on. That is why the first instruction on every row below is to look
 before acting.
 
 If a term is unfamiliar, check [`docs/glossary.md`](./glossary.md). Two words the
@@ -65,8 +65,9 @@ Every file in `.github/workflows/` has an entry here.
 ### `build.yml` — "Build And Promote Main Image"
 
 - **Means:** the production path. The only workflow that signs and moves `:latest`.
-  Runs on a push to `main` that changes more than documentation, daily at 06:00
-  UTC, and on manual dispatch.
+  Runs on a push to `main` that changes a path outside its `paths-ignore` list
+  (documentation, tests, agent settings), daily at 06:00 UTC, and on manual
+  dispatch.
 - **First:** run
   `gh run list --workflow build.yml --limit 10 --json createdAt,conclusion,event`
   and check it is `failure`, not `cancelled`. Then find the failing step. Then

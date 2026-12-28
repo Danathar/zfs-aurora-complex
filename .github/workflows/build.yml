@@ -14,11 +14,32 @@ on:
   push:
     branches:
       - main
+    # Paths that cannot change the image. A push that builds signs a new image
+    # and moves `:latest`, so every machine tracking it downloads an update; a
+    # push touching only these paths would ship one with nothing new in it.
+    #
+    # The rule for adding a path: nothing in it is copied into the image, and
+    # no step of this workflow reads it. tests/test_check_stable_signal.py fails
+    # when a pattern here covers a file the build does use. `cosign.pub` stays
+    # out because build-image.sh installs it into the image.
+    # ci_tools/check_stable_signal.py keeps a copy of this list.
     paths-ignore:
       - README.md
       - "**/README.md"
       - docs/**
       - "**/*.md"
+      - tests/**
+      - .claude/**
+      - .cursor/**
+      - .github/ISSUE_TEMPLATE/**
+      - .github/prompts/**
+      - .github/labeler.yml
+      - .coverage-thresholds.json
+      - .mutation-survivors.json
+      - renovate.json
+      - .editorconfig
+      - .gitignore
+      - LICENSE
 
   workflow_dispatch:
     # `workflow_dispatch` is GitHub's name for a manual run started from the

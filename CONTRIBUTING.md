@@ -4,8 +4,8 @@ Read [`AGENTS.md`](./AGENTS.md) section 0 before your first change, and
 [`docs/safety-model.md`](./docs/safety-model.md) for what this repository
 actually guarantees today. This repository is in production: the maintainer
 daily-drives the image it publishes on real hardware with real ZFS pools, and
-a merge to `main` that touches any non-Markdown file starts a
-[`build.yml`](./.github/workflows/build.yml) run that can move `:latest`.
+a merge to `main` that changes any path outside the `paths-ignore` list in
+[`build.yml`](./.github/workflows/build.yml) starts a run that can move `:latest`.
 AGENTS.md's caution rules apply to every change, and they override the
 general guidance that follows them and they override this page too.
 

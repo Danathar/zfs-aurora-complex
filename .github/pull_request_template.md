@@ -22,8 +22,8 @@ files/scripts/configure_signing_policy.py.
 
 Say what could reach a booted machine if this change is wrong. This image is
 daily-driven in production, so that statement is the review, not a formality.
-Note that merging any non-Markdown file to main starts a build.yml run. Write
-"Not applicable" if no Tier 3 path is touched.
+Note that merging a change to any path outside build.yml's paths-ignore list
+starts a build.yml run. Write "Not applicable" if no Tier 3 path is touched.
 -->
 
 ## Rollback impact
