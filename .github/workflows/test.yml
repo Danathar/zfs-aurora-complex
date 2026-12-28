@@ -99,7 +99,7 @@ jobs:
       # cannot kill a mutant, so it would be reported as a survivor.
       - name: Install test runner and cosmic-ray
         shell: bash
-        run: pip install --quiet pytest pyyaml "cosmic-ray==8.7.0"
+        run: pip install --quiet pytest pyyaml "cosmic-ray==8.10.0"
 
       - name: Mutation-test the changed lines
         shell: bash
