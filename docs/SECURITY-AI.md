@@ -466,7 +466,9 @@ write a file, or run a program, that a prefix rule cannot see.
   When one of them names git or an allow-listed command, a directory change, an export
   or a `HOME`, `XDG_CONFIG_HOME` or `PATH` assignment anywhere in the string is refused.
   So is an assignment before a call of any function the string defines
-  (`GIT_EXTERNAL_DIFF=prog f`), since bash exports it to the body. What a `trap` text
+  (`GIT_EXTERNAL_DIFF=prog f`, or before an `eval` whose text names one), since bash
+  exports it to the body. A quoted `$(...)` that names such a function is read as
+  running git, so `"$(cd /tmp; f)"` is refused. What a `trap` text
   itself changes (`trap 'cd /tmp' DEBUG`) is not read.
 - **`gh --jq` environment.** `gh pr view 1 --json number --jq env` and the
   `$ENV` spelling hand the filter the whole process environment, `GH_TOKEN`

@@ -7654,6 +7654,73 @@ CORPUS: tuple[Row, ...] = (
         "allowed",
         "a loop that changes nothing between its passes",
     ),
+    Row(
+        "directory change",
+        'f() { git diff -- a .env; }; echo "$(cd /tmp; f)"',
+        "refused",
+        "a quoted substitution that calls the function runs its body",
+        "a command substitution inside double quotes runs a command that is refused",
+    ),
+    Row(
+        "environment",
+        'f() { git diff HEAD; }; echo "$(GIT_EXTERNAL_DIFF=./m f)"',
+        "refused",
+        "the assignment before the quoted call reaches the body",
+        "a command substitution inside double quotes runs a command that is refused",
+    ),
+    Row(
+        "environment",
+        'f() { git diff HEAD; }; echo "$(export GIT_EXTERNAL_DIFF=./m; f)"',
+        "refused",
+        "the export inside the substitution reaches the body",
+        "a command substitution inside double quotes runs a command that is refused",
+    ),
+    Row(
+        "environment",
+        'f() { git log -p; }; echo "$(HOME=planted; f)"',
+        "refused",
+        "git in the called body reads the new HOME",
+        "a command substitution inside double quotes runs a command that is refused",
+    ),
+    Row(
+        "environment",
+        'f() { git diff HEAD; }; x="$(GIT_EXTERNAL_DIFF=./m \\f)"',
+        "refused",
+        "a backslash in the name calls the same function",
+        "a command substitution inside double quotes runs a command that is refused",
+    ),
+    Row(
+        "environment",
+        "f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=./m eval 'true;f'",
+        "refused",
+        "the function eval calls after a semicolon gets the assignment",
+        "an assignment before a call of the function",
+    ),
+    Row(
+        "environment",
+        "f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=./m command eval 'true&&f'",
+        "refused",
+        "command runs the same eval",
+        "an assignment before a call of the function",
+    ),
+    Row(
+        "directory change",
+        'f() { git log -1; }; echo "$(f)"',
+        "allowed",
+        "a quoted call with nothing changed",
+    ),
+    Row(
+        "environment",
+        'say() { echo hi; }; echo "$(cd /tmp; say)"',
+        "allowed",
+        "a quoted call of a function that runs no git",
+    ),
+    Row(
+        "environment",
+        "f() { git log -1; }; LC_ALL=C grep 'a;f' x",
+        "allowed",
+        "a name inside another program's operand is no call",
+    ),
 )
 
 
@@ -9125,6 +9192,18 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         '    fn_names+=("${words[idx]}")\n',
         '',
         'function f { git diff HEAD; }; GIT_EXTERNAL_DIFF=./m f',
+    ),
+    (
+        'reading a quoted substitution that calls a function',
+        '  ((fn_runs)) && stub_called_functions "${text}"\n',
+        '',
+        'f() { git diff -- a .env; }; echo "$(cd /tmp; f)"',
+    ),
+    (
+        'splitting the text of an eval after an assignment',
+        '    [[ "${text}" == *" eval "* ]] && text=',
+        '    false && text=',
+        "f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=./m eval 'true;f'",
     ),
 )
 

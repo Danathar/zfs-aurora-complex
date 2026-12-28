@@ -4623,6 +4623,21 @@ for text in "${quoted_unended[@]+"${quoted_unended[@]}"}"; do
   fi
 done
 
+# Leaves in `called_stubs` a definition that runs git for each function of this
+# string that the text $1 names, quotes, backslashes and shell operators
+# removed. Which function a word calls is not resolved further.
+word_breaks=$'[;&|()<>{},$`\n\t]'
+called_stubs=''
+stub_called_functions() {
+  local plain="${1//$'\\\n'/}" name
+  plain="${plain//[\'\"\\]/}"
+  plain=" ${plain//${word_breaks}/ } "
+  called_stubs=''
+  for name in "${fn_names[@]+"${fn_names[@]}"}"; do
+    [[ "${plain}" == *" ${name} "* ]] && called_stubs+="${name}() { git log -1; }; "
+  done
+}
+
 # The substitutions found inside double quotes (see `quoted_substitution`).
 # As behind a program, a body is read when it names git or a GATED_PREFIXES
 # command, braces expanded either way and backslash-newlines joined.
@@ -4633,7 +4648,12 @@ for ((body_idx = 0; body_idx < ${#quoted_bodies[@]}; body_idx++)); do
   body_ran=0
   ((ran_other_at >= 0 && quoted_starts[body_idx] > ran_other_at)) && body_ran=1
   ((quoted_other_at >= 0 && quoted_starts[body_idx] > quoted_other_at)) && body_ran=1
-  text_names_a_checked_command "${text}" ||
+  # A body that calls a function of this string runs that function's body, so
+  # it is read behind a definition that runs git: `"$(cd /tmp; f)"`.
+  called_stubs=''
+  ((fn_runs)) && stub_called_functions "${text}"
+  [[ -n "${called_stubs}" ]] ||
+    text_names_a_checked_command "${text}" ||
     text_names_a_checked_command "${text//[\{\},]/}" ||
     text_names_a_checked_command "${text//[\{\},]/ }" || continue
   ran_gated=1
@@ -4645,7 +4665,7 @@ for ((body_idx = 0; body_idx < ${#quoted_bodies[@]}; body_idx++)); do
   fi
   readings=$((readings + 1))
   ((readings > MAX_READINGS || reading_depth >= MAX_READING_DEPTH)) && refuse "${READINGS_MSG}"
-  reason="$(gate_reading "${text}" "${body_ran}")" ||
+  reason="$(gate_reading "${called_stubs}${text}" "${body_ran}")" ||
     refuse "blocked: a command substitution inside double quotes runs a command that is refused when it stands alone. ${reason#blocked: }"
   # As in `read_on_its_own`: `export GH_HOST=other; echo "$(gh pr list)"`. A
   # body inside the exported value itself (`export V="$(git log -1)"`) runs first.
@@ -4677,10 +4697,12 @@ if ((fn_runs || trap_runs || loop_runs)); then
   ((reach_idx >= 0)) && refuse "${later}${REACH_ENV_MSG#blocked: }"
 fi
 # An assignment before a function call is exported to every command of the body,
-# and `eval f` calls f too, so the name counts anywhere among the words. The body
-# can call another function, so which one runs git is not read.
+# and `eval f` calls f too, so the name counts anywhere among the words. The text
+# of an eval is one word (`eval 'true;f'`), so it is split at the operators. The
+# body can call another function, so which one runs git is not read.
 if ((fn_runs)); then
   for text in "${assigned_commands[@]+"${assigned_commands[@]}"}"; do
+    [[ "${text}" == *" eval "* ]] && text=" ${text//${word_breaks}/ } "
     for name in "${fn_names[@]+"${fn_names[@]}"}"; do
       [[ "${text}" == *" ${name} "* ]] &&
         refuse "blocked: an assignment before a call of the function ${name} reaches every command its body runs, and this string defines a function that runs git or an allow-listed command. ${GATED_ENV_MSG#blocked: }"
