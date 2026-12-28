@@ -4623,20 +4623,15 @@ for text in "${quoted_unended[@]+"${quoted_unended[@]}"}"; do
   fi
 done
 
-# Leaves in `called_stubs` a definition that runs git for each function of this
-# string that the text $1 names, quotes, backslashes and shell operators
-# removed. Which function a word calls is not resolved further.
-word_breaks=$'[;&|()<>{},$`\n\t]'
+# A definition that runs git for each function of this string, when one of them
+# runs git. A quoted substitution can call any of them by a name that is not
+# written out (`$g`, `f{f,}`), so which one a body calls is not read.
 called_stubs=''
-stub_called_functions() {
-  local plain="${1//$'\\\n'/}" name
-  plain="${plain//[\'\"\\]/}"
-  plain=" ${plain//${word_breaks}/ } "
-  called_stubs=''
+if ((fn_runs)); then
   for name in "${fn_names[@]+"${fn_names[@]}"}"; do
-    [[ "${plain}" == *" ${name} "* ]] && called_stubs+="${name}() { git log -1; }; "
+    called_stubs+="${name}() { git log -1; }; "
   done
-}
+fi
 
 # The substitutions found inside double quotes (see `quoted_substitution`).
 # As behind a program, a body is read when it names git or a GATED_PREFIXES
@@ -4648,10 +4643,8 @@ for ((body_idx = 0; body_idx < ${#quoted_bodies[@]}; body_idx++)); do
   body_ran=0
   ((ran_other_at >= 0 && quoted_starts[body_idx] > ran_other_at)) && body_ran=1
   ((quoted_other_at >= 0 && quoted_starts[body_idx] > quoted_other_at)) && body_ran=1
-  # A body that calls a function of this string runs that function's body, so
-  # it is read behind a definition that runs git: `"$(cd /tmp; f)"`.
-  called_stubs=''
-  ((fn_runs)) && stub_called_functions "${text}"
+  # A body can run any function of this string, so when one of them runs git it
+  # is read behind definitions that run git: `"$(cd /tmp; f)"`.
   [[ -n "${called_stubs}" ]] ||
     text_names_a_checked_command "${text}" ||
     text_names_a_checked_command "${text//[\{\},]/}" ||
@@ -4699,10 +4692,13 @@ fi
 # An assignment before a function call is exported to every command of the body,
 # and `eval f` calls f too, so the name counts anywhere among the words. The text
 # of an eval is one word (`eval 'true;f'`), so it is split at the operators. The
-# body can call another function, so which one runs git is not read.
+# body can call another function, so which one runs git is not read. A function
+# name can hold a comma (`a,b`), so the text is split with and without it.
+word_breaks=$'[;&|()<>{},$`\n\t]'
+comma_name_breaks=$'[;&|()<>{}$`\n\t]'
 if ((fn_runs)); then
   for text in "${assigned_commands[@]+"${assigned_commands[@]}"}"; do
-    [[ "${text}" == *" eval "* ]] && text=" ${text//${word_breaks}/ } "
+    [[ "${text}" == *" eval "* ]] && text=" ${text//${word_breaks}/ } ${text//${comma_name_breaks}/ } "
     for name in "${fn_names[@]+"${fn_names[@]}"}"; do
       [[ "${text}" == *" ${name} "* ]] &&
         refuse "blocked: an assignment before a call of the function ${name} reaches every command its body runs, and this string defines a function that runs git or an allow-listed command. ${GATED_ENV_MSG#blocked: }"

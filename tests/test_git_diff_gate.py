@@ -7721,6 +7721,47 @@ CORPUS: tuple[Row, ...] = (
         "allowed",
         "a name inside another program's operand is no call",
     ),
+    Row(
+        "environment",
+        'f() { git diff HEAD; }; g=f; echo "$(GIT_EXTERNAL_DIFF=./m $g)"',
+        "refused",
+        "a name held in a variable calls the function",
+        "a command substitution inside double quotes runs a command that is refused",
+    ),
+    Row(
+        "environment",
+        'ff() { git diff HEAD; }; echo "$(GIT_EXTERNAL_DIFF=./m f{f,})"',
+        "refused",
+        "braces build the function name",
+        "a command substitution inside double quotes runs a command that is refused",
+    ),
+    Row(
+        "environment",
+        'a,b() { git diff HEAD; }; echo "$(GIT_EXTERNAL_DIFF=./m a,b)"',
+        "refused",
+        "a function name can hold a comma",
+        "a command substitution inside double quotes runs a command that is refused",
+    ),
+    Row(
+        "directory change",
+        'f() { git diff -- a .env; }; F=f; echo "$(cd /tmp; ${F-f})"',
+        "refused",
+        "an expansion can name the function",
+        "a command substitution inside double quotes runs a command that is refused",
+    ),
+    Row(
+        "environment",
+        "a,b() { git diff HEAD; }; GIT_EXTERNAL_DIFF=./m eval 'true;a,b'",
+        "refused",
+        "eval calls a function with a comma in its name",
+        "an assignment before a call of the function",
+    ),
+    Row(
+        "directory change",
+        'f() { git log -1; }; echo "$(date)"',
+        "allowed",
+        "a quoted substitution beside the function with nothing changed",
+    ),
 )
 
 
@@ -9195,8 +9236,8 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
     ),
     (
         'reading a quoted substitution that calls a function',
-        '  ((fn_runs)) && stub_called_functions "${text}"\n',
-        '',
+        '    called_stubs+="${name}() { git log -1; }; "\n',
+        '    :\n',
         'f() { git diff -- a .env; }; echo "$(cd /tmp; f)"',
     ),
     (
@@ -9204,6 +9245,12 @@ MUTATIONS: tuple[tuple[str, str | tuple[str, ...], str | tuple[str, ...], str], 
         '    [[ "${text}" == *" eval "* ]] && text=',
         '    false && text=',
         "f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=./m eval 'true;f'",
+    ),
+    (
+        'keeping the comma in a function name after eval',
+        ' ${text//${comma_name_breaks}/ } "',
+        ' "',
+        "a,b() { git diff HEAD; }; GIT_EXTERNAL_DIFF=./m eval 'true;a,b'",
     ),
 )
 
