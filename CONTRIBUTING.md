@@ -332,7 +332,7 @@ cannot matter: no input can tell it apart from the original, or it only makes a
 check stricter. To run it locally, in a checkout you are not editing:
 
 ```bash
-pip install pytest pyyaml "cosmic-ray==8.7.0"
+pip install pytest pyyaml "cosmic-ray==8.10.0"
 python3 tests/mutation_check.py --base origin/main
 ```
 
