@@ -7881,6 +7881,19 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "environment",
+        "bash -o posix -c 'GIT_EXTERNAL_DIFF=./m :; git diff HEAD'",
+        "refused",
+        "the -o option starts posix mode",
+        'an assignment made by the export family',
+    ),
+    Row(
+        "environment",
+        "bash -c 'GIT_EXTERNAL_DIFF=./m :; git diff HEAD'",
+        "allowed",
+        "a shell outside posix mode drops the setting after the builtin",
+    ),
+    Row(
+        "environment",
         'set -o posix; X=1; git diff HEAD',
         "allowed",
         "a plain assignment is not exported in posix mode",
