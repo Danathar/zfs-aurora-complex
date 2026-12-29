@@ -2025,6 +2025,10 @@ check_gated_command() {
   cmd_names_gated=0
   joined_names_gated "${cmd_joined}" && cmd_names_gated=1
   ((cmd_gated || cmd_git || cmd_names_gated)) && ran_gated=1
+  ((cmd_gated || cmd_git || cmd_names_gated)) && ran_words[idx]=1
+  # `NAME=value f`: which names are functions is known only after the whole
+  # string is read (`fn_names`), so the words are kept until then.
+  ((cmd_assign && cmd_named)) && assigned_commands+=("${cmd_joined} ")
   # The session itself is outside the checkout: every git subcommand and every
   # allow-listed command runs there, not only the ones that print a file, so
   # `git status` runs a foreign repository's core.fsmonitor program with no
@@ -2183,6 +2187,8 @@ cd_raws=()     # the same operands as typed
 left_dir=''    # the first directory change that may leave the checkout, as typed
 left_dir_at=-1 # the offset in the string where that directory change ended
 ran_gated=0    # git or an allow-listed command runs somewhere in the string
+ran_words=()   # 1 at the entry that ends a command naming git or a gated prefix
+assigned_commands=() # the words of each command with an assignment before its name
 saw_loop=0     # the string holds a while, until, for or select loop
 ran_other=0    # a command other than a cd or a plain git read has ended (see cd_may_leave)
 ran_other_at=-1 # the offset in the string where the first of them ended
@@ -2193,6 +2199,13 @@ joined_stack=() # the outer command's words, while a `$(...)` is being read
 saw_env_chdir=0 # some git or allow-listed command of this string runs behind env -C
 export_idx=-1 # the first word that an export-family command assigns
 allexport=0   # `set -a`/`set -o allexport` ran: every later bare assignment exports
+# In posix mode an assignment before a special builtin (`:`) stays set and
+# exported, so one before any command name is read as an export.
+posix_mode=0
+# A reading of the text a posix shell runs is told so by `gate_reading`: a
+# `set -o posix` written in front of it would count as a command run before it.
+[[ "${GATE_POSIX_MODE-}" == 1 ]] && posix_mode=1
+[[ "${command_string//[$'\n'\'\"\\]/}" == *POSIXLY_CORRECT* ]] && posix_mode=1
 gate_idx=-1   # the last word at which a gated command or git is running
 gated_words=() # 1 at each word of git or a gated prefix, from its name on
 git_words=()   # 1 at each word of a git command, from its name on
@@ -2276,6 +2289,13 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     # be the name, so the export's own assignment is read here too. An array
     # element (`a[0]=x`) is never handed to a program.
     ((allexport)) && ((export_idx < 0)) && export_idx=${idx}
+    # A later word of the same command that is not an assignment is its name.
+    if ((posix_mode && export_idx < 0)); then
+      for ((k = idx + 1; k < ${#words[@]}; k++)); do
+        [[ "${kinds[k]}" == sep ]] && break
+        [[ "${kinds[k]}" == word ]] && ! ((${name_assignments[k]:-0})) && export_idx=${idx}
+      done
+    fi
     ((cmd_export && export_idx < 0)) && [[ "${words[idx]%%=*}" != *'['* ]] && export_idx=${idx}
     continue
   fi
@@ -2364,6 +2384,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     # Behind `command` or `builtin` the prefix starts over at every word, so the
     # words of the whole command are read instead.
     [[ "${cmd_joined}" =~ ${STEPPED_ALLEXPORT_RE} ]] && allexport=1
+    [[ "${cmd_joined} " =~ \ (set|shopt)\ (.*\ )?posix\  ]] && posix_mode=1
     cmd_prefix="${cmd_prefix:+${cmd_prefix} }${words[idx]}"
     command_is_gated "${cmd_prefix}" && cmd_gated=1
   fi
@@ -3227,12 +3248,17 @@ group_writes=() # 1 once git or a gated prefix runs inside it
 group_reads=()  # 1 once git runs inside it
 case_states=()  # for a case: head before its `in`, pattern where a pattern stands, body in a clause
 group_bodies=() # 1 when it is a function's body
+group_runs=()   # 1 once a command naming git or a gated prefix ends inside it
 closed_kind=''  # the group pop_group ended, and what ran inside it
 closed_writes=0
 closed_reads=0
 body_next=0 # a function's name was just read: the next group is its body
 fn_writes=0 # a function body that closed ran git or a gated prefix
 fn_reads=0  # a function body that closed ran git
+fn_names=() # the name of every function the string defines
+fn_runs=0   # a function body that closed names git or a gated prefix anywhere
+loop_runs=0 # so does a loop that closed
+trap_runs=0 # so does the text of a trap (see `read_on_its_own`)
 
 push_group() {
   group_kinds+=("$1")
@@ -3241,6 +3267,7 @@ push_group() {
   group_reads+=(0)
   case_states+=(head)
   group_bodies+=("${body_next}")
+  group_runs+=(0)
   body_next=0
 }
 
@@ -3260,9 +3287,13 @@ pop_group() {
     if ((group_bodies[p])); then
       ((closed_writes)) && fn_writes=1
       ((closed_reads)) && fn_reads=1
+      ((group_runs[p])) && fn_runs=1
+    fi
+    if ((group_runs[p])) && [[ "${closed_kind}" =~ ^(for|select|while|until)$ ]]; then
+      loop_runs=1
     fi
     while ((${#group_kinds[@]} > p)); do
-      unset 'group_kinds[-1]' 'group_starts[-1]' 'group_writes[-1]' 'group_reads[-1]' 'case_states[-1]' 'group_bodies[-1]'
+      unset 'group_kinds[-1]' 'group_starts[-1]' 'group_writes[-1]' 'group_reads[-1]' 'case_states[-1]' 'group_bodies[-1]' 'group_runs[-1]'
     done
     return 0
   done
@@ -3279,6 +3310,14 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     for ((g = 0; g < ${#group_kinds[@]}; g++)); do
       group_writes[g]=1
       ((${git_words[idx]:-0})) && group_reads[g]=1
+    done
+  fi
+  # A quoted substitution in an assignment or a redirection (`x="$(git diff)"`)
+  # is no word of a command, so it is read here.
+  if ((${ran_words[idx]:-0})) ||
+    { [[ "${kinds[idx]}" != sep && "${words[idx]}" == *[\$\`]* ]] && joined_names_gated "${words[idx]}"; }; then
+    for ((g = 0; g < ${#group_kinds[@]}; g++)); do
+      group_runs[g]=1
     done
   fi
   # A body line is text to bash: a `}` or `fi` in one closes nothing, and a
@@ -3333,6 +3372,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
           closed_kind=''
           group_command=1
           body_next=1
+          ((top_start > 0)) && fn_names+=("${words[top_start - 1]}")
         fi
       elif [[ "${top_kind}" == case ]]; then
         case_states[top]=body # the `)` that ends a clause's pattern
@@ -3363,6 +3403,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     group_function=0
     group_command=1
     body_next=1
+    fn_names+=("${words[idx]}")
   elif ((group_command)); then
     case "${raw}" in
     '{') push_group '{' "${idx}" ;;
@@ -3502,10 +3543,6 @@ if ((fn_writes || fn_reads)); then
       ;;
     esac
   done
-  # The body stands before an export it can be called after: `f() { git diff
-  # HEAD; }; export GIT_EXTERNAL_DIFF=prog; f`. Which call comes where is not
-  # read, so an export anywhere in such a string counts.
-  ((export_idx >= 0)) && refuse "${EXPORT_ENV_MSG}"
 fi
 
 # An `exec` that opens a file for the shell itself. `exec <.env` makes the
@@ -3887,7 +3924,7 @@ MAX_READING_DEPTH=3
 DIR_WRAPPER_MSG='blocked: a program here starts the command it runs in another directory -- env -C DIR (or --chdir), unshare -w DIR (--wd) or -R DIR (--root), find -execdir and -okdir, which run in the directory of each match, systemd-run, which starts a unit in the home folder or the directory it is given, with an environment of its own, or bwrap, nsenter and flatpak-spawn, which pick the folder, file system view or environment of what they run -- and behind it stands git or an allow-listed command, directly or in a command string it hands to a shell. Every operand check here resolves paths against the checkout, so `env -C /tmp sh -c '"'"'git diff -- x .env'"'"'`, `unshare -w /tmp git diff -- x .env` and `find /tmp -maxdepth 0 -execdir git diff -- x .env \;` passed as in-tree operands, then git ran outside any repository, fell back to --no-index on its own and printed the file. It is the wrapper'"'"'s spelling of `cd DIR &&` and of `git -C DIR`, and it is refused wherever DIR points. Run the command from the checkout and name the paths.'
 
 # shellcheck disable=SC2016 # the backticks quote command spellings for the reader
-READINGS_MSG="blocked: this command puts more than ${MAX_READINGS} commands that this gate checks behind programs it neither checks nor steps over, or nests the command strings that carry them more than ${MAX_READING_DEPTH} deep (\`sh -c \"sh -c '...'\"\`), and each one has to be read on its own before the whole can run. Split the command into shorter ones, or run the checked commands on their own."
+READINGS_MSG="blocked: this command puts more than ${MAX_READINGS} commands that this gate checks behind programs it neither checks nor steps over, or nests the command strings that carry them more than ${MAX_READING_DEPTH} deep (\`sh -c \"sh -c '...'\"\`), and each one has to be read on its own before the whole can run. In a string that defines a function running git or an allow-listed command, every quoted \`\$(...)\` counts, whatever it runs. Split the command into shorter ones, or run the checked commands on their own."
 
 checked_names=(git)
 for prefix in "${GATED_PREFIXES[@]}"; do
@@ -4193,7 +4230,7 @@ gate_reading() {
   [[ -n "${CDPATH-}" || "${command_string}" == *CDPATH* ]] || ((outer_cdpath)) && cdpath=1
   jq -cn --arg command "$1" --arg cwd "${session_dir}" \
     '{tool_name: "Bash", tool_input: {command: $command}, cwd: $cwd}' |
-    "${BASH:-bash}" "${GATE_SELF}" --within-budget "$((reading_depth + 1))" "${cdpath}" "${ran}" 2>&1 >/dev/null
+    GATE_POSIX_MODE="$((${posix_mode:-0} || ${string_posix:-0}))" "${BASH:-bash}" "${GATE_SELF}" --within-budget "$((reading_depth + 1))" "${cdpath}" "${ran}" 2>&1 >/dev/null
 }
 
 # Run this hook on one command and refuse with its reason when it refuses.
@@ -4205,6 +4242,7 @@ read_on_its_own() {
   # below starts without it: `export GH_HOST=other; flock l gh pr list`.
   ((export_idx >= 0 && idx > export_idx)) && refuse "${EXPORT_ENV_MSG}"
   local program="$1" text="$2" reason status shown
+  [[ "${program}" == trap ]] && trap_runs=1
   ((moves_dir)) && refuse "${DIR_WRAPPER_MSG}"
   readings=$((readings + 1))
   ((readings > MAX_READINGS || reading_depth >= MAX_READING_DEPTH)) && refuse "${READINGS_MSG}"
@@ -4331,6 +4369,14 @@ string_context() {
       shell_seen=1
     elif ((shell_seen)) && [[ "${words[k]}" =~ ^-[^-]*a || "${words[k]}" == allexport ]]; then
       string_prefix="set -a; ${string_prefix}"
+      break
+    fi
+  done
+  # `sh`, `--posix` and `-o posix` start the shell in posix mode.
+  string_posix=0
+  for ((k = program_idx; k < idx; k++)); do
+    if [[ "${words[k]##*/}" == sh || "${words[k]}" == --posix || "${words[k]}" == posix ]]; then
+      string_posix=1
       break
     fi
   done
@@ -4529,6 +4575,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     [[ -n "${text}" ]] && text_names_a_checked_command "${text}" &&
       read_on_its_own "${program}" "${string_prefix}${text}${string_suffix}"
   done
+  string_posix=0
   # A word the shell expands into a checked name: read from there with the
   # name the shell makes of it in its place.
   is_checked_name "${words[idx]##*/}" && continue
@@ -4596,9 +4643,23 @@ for text in "${quoted_unended[@]+"${quoted_unended[@]}"}"; do
   fi
 done
 
+# A definition that runs git for each function of this string, when one of them
+# runs git. A quoted substitution can call any of them by a name that is not
+# written out (`$g`, `f{f,}`), so which one a body calls is not read.
+called_stubs=''
+if ((fn_runs)); then
+  for name in "${fn_names[@]+"${fn_names[@]}"}"; do
+    called_stubs+="${name}() { git log -1; }; "
+  done
+fi
+# `set -E` and `set -T` pass the ERR and DEBUG traps into a substitution, so a
+# trap that runs git does the same for a body that calls no function.
+((trap_runs)) && called_stubs+="trap 'git log -1' ERR; "
+
 # The substitutions found inside double quotes (see `quoted_substitution`).
 # As behind a program, a body is read when it names git or a GATED_PREFIXES
-# command, braces expanded either way and backslash-newlines joined.
+# command, braces expanded either way and backslash-newlines joined, or when a
+# function of this string runs git.
 for ((body_idx = 0; body_idx < ${#quoted_bodies[@]}; body_idx++)); do
   text="${quoted_bodies[body_idx]//$'\\\n'/}"
   # Whether a command other than a cd or a plain git read ended before this
@@ -4606,7 +4667,10 @@ for ((body_idx = 0; body_idx < ${#quoted_bodies[@]}; body_idx++)); do
   body_ran=0
   ((ran_other_at >= 0 && quoted_starts[body_idx] > ran_other_at)) && body_ran=1
   ((quoted_other_at >= 0 && quoted_starts[body_idx] > quoted_other_at)) && body_ran=1
-  text_names_a_checked_command "${text}" ||
+  # A body can run any function of this string, so when one of them runs git it
+  # is read behind definitions that run git: `"$(cd /tmp; f)"`.
+  [[ -n "${called_stubs}" ]] ||
+    text_names_a_checked_command "${text}" ||
     text_names_a_checked_command "${text//[\{\},]/}" ||
     text_names_a_checked_command "${text//[\{\},]/ }" || continue
   ran_gated=1
@@ -4618,7 +4682,7 @@ for ((body_idx = 0; body_idx < ${#quoted_bodies[@]}; body_idx++)); do
   fi
   readings=$((readings + 1))
   ((readings > MAX_READINGS || reading_depth >= MAX_READING_DEPTH)) && refuse "${READINGS_MSG}"
-  reason="$(gate_reading "${text}" "${body_ran}")" ||
+  reason="$(gate_reading "${called_stubs}${text}" "${body_ran}")" ||
     refuse "blocked: a command substitution inside double quotes runs a command that is refused when it stands alone. ${reason#blocked: }"
   # As in `read_on_its_own`: `export GH_HOST=other; echo "$(gh pr list)"`. A
   # body inside the exported value itself (`export V="$(git log -1)"`) runs first.
@@ -4634,6 +4698,45 @@ done
 # after a finished loop, or git before it, counts too.
 if ((saw_loop && ran_gated)) && [[ -n "${left_dir}" ]]; then
   refuse "blocked: \`${left_dir}\` may move the shell out of this checkout, and this string holds a loop, which runs git or an allow-listed command again after it. ${CHDIR_MSG#blocked: }"
+fi
+
+# A function's body runs where it is called, a trap's text when the trap fires
+# and a loop's body once more after itself, so each sees what the string changes
+# below it: `trap 'git diff -- a .env' EXIT; cd /tmp` reads /tmp/.env. Where a
+# function is called and when a trap fires are not read, so a change anywhere in
+# such a string counts. The loop's directory change is refused above.
+if ((fn_runs || trap_runs)) && [[ -n "${left_dir}" ]]; then
+  refuse "blocked: \`${left_dir}\` may move the shell out of this checkout, and git or an allow-listed command in a function body or a trap can run after it. ${CHDIR_MSG#blocked: }"
+fi
+if ((fn_runs || trap_runs || loop_runs)); then
+  later='blocked: git or an allow-listed command in a function body, a trap or a loop can run after a change written below it. '
+  ((export_idx >= 0)) && refuse "${later}${EXPORT_ENV_MSG#blocked: }"
+  ((reach_idx >= 0)) && refuse "${later}${REACH_ENV_MSG#blocked: }"
+fi
+# An assignment before a function call is exported to every command of the body,
+# and `eval f` calls f too, so the name counts anywhere among the words. The text
+# of an eval is one word (`eval 'true;f'`), so it is split at the operators. The
+# body can call another function, so which one runs git is not read. A function
+# name can hold a comma or a brace (`a,b`, `a}b`), so the text is split with and
+# without them. A trap's text runs in this shell when it fires, and a call, an
+# eval, a source or an exit can fire it with the assignment still in place
+# (`trap 'git diff HEAD' EXIT; g() { exit; }; NAME=value g`).
+word_breaks=$'[;&|()<>{},$`\n\t]'
+comma_name_breaks=$'[;&|()<>$`\n\t]'
+if ((fn_runs || trap_runs)); then
+  for text in "${assigned_commands[@]+"${assigned_commands[@]}"}"; do
+    [[ "${text}" == *" eval "* ]] && text=" ${text//${word_breaks}/ } ${text//${comma_name_breaks}/ } "
+    for name in "${fn_names[@]+"${fn_names[@]}"}"; do
+      [[ "${text}" == *" ${name} "* ]] &&
+        refuse "blocked: an assignment before a call of the function ${name} reaches every command its body runs, and this string defines a function or a trap that runs git or an allow-listed command. ${GATED_ENV_MSG#blocked: }"
+    done
+    ((trap_runs)) || continue
+    # The `-C` callback of mapfile and readarray runs in this shell too.
+    for name in eval exit source . mapfile readarray; do
+      [[ "${text}" == *" ${name} "* ]] &&
+        refuse "blocked: an assignment before ${name} can still be in place when a trap fires, and the text of a trap in this string runs git or an allow-listed command. ${GATED_ENV_MSG#blocked: }"
+    done
+  done
 fi
 
 exit 0
