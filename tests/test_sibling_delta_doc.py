@@ -27,6 +27,11 @@ SHA-256 of both copies when the row was last reviewed. ReviewedHashesTests fails
 when this repository's copy no longer matches, so the pull request that changes
 it must review the row again; given a sister checkout,
 ReviewedSisterHashesTests does the same for the sister's copy.
+
+SIBLING_DELTA_GRACE_DAYS lets both sister comparisons accept a version the
+sister replaced less than that many days ago, so a change waiting for its
+review is not a failure yet. nightly-compliance.yml sets it to 7;
+sister-comparison.yml leaves it unset and reports the change at once.
 """
 
 from __future__ import annotations
@@ -36,7 +41,9 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -183,6 +190,32 @@ SECTION_PATHS = {
     "Image build files": "{}",
 }
 SISTER_ENV = "SIBLING_DELTA_SISTER_CHECKOUT"
+GRACE_ENV = "SIBLING_DELTA_GRACE_DAYS"
+
+
+def grace_days() -> int:
+    return int(os.environ.get(GRACE_ENV) or 0)
+
+
+def replaced_versions(root: Path, path: str, days: int) -> set[str]:
+    """SHA-256 of every version of `path` that a commit in `root` replaced in the last `days` days.
+
+    A version replaced longer ago is not in the set, even when a newer change
+    to the same file is recent: the review it needed is late.
+    """
+
+    if days <= 0:
+        return set()
+
+    def git(*args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=check)
+
+    if git("rev-parse", "--is-shallow-repository").stdout.strip() != b"false":
+        raise AssertionError(f"{root} is a shallow checkout, so its recent changes cannot be read")
+    commits = git("log", f"--since={days} days ago", "--format=%H", "--", path).stdout
+    # A commit that added the file replaced no version, and `git show` fails.
+    shown = (git("show", f"{c}^:{path}", check=False) for c in commits.decode().split())
+    return {hashlib.sha256(old.stdout).hexdigest() for old in shown if old.returncode == 0}
 
 
 def same_row_paths() -> list[str]:
@@ -196,14 +229,17 @@ def same_row_paths() -> list[str]:
     )
 
 
-def same_rows_that_differ(paths: list[str], here: Path, sister: Path) -> list[str]:
-    """The paths among `paths` whose bytes differ between `here` and `sister`, or that the sister lacks."""
+def same_rows_that_differ(paths: list[str], here: Path, sister: Path, days: int = 0) -> list[str]:
+    """The paths among `paths` whose bytes differ between `here` and `sister`, or that the sister lacks.
+
+    A copy that matches a version the sister replaced in the last `days` days passes.
+    """
 
     return [
         path
         for path in paths
-        if not (sister / path).is_file()
-        or (here / path).read_bytes() != (sister / path).read_bytes()
+        if file_sha256(here / path) != file_sha256(sister / path)
+        and file_sha256(here / path) not in replaced_versions(sister, path, days)
     ]
 
 
@@ -229,13 +265,14 @@ def file_sha256(path: Path) -> str | None:
 
 
 def reviewed_hash_problems(
-    paths: list[str], reviewed: dict[str, dict[str, str]], root: Path, side: str
+    paths: list[str], reviewed: dict[str, dict[str, str]], root: Path, side: str, days: int = 0
 ) -> list[str]:
     """`path: ...` for each of `paths` whose `side` copy under `root` is not the reviewed one.
 
     `reviewed` is docs/sibling-delta-reviewed.json; `side` is "here" or
     "sister". An entry for a path that is not in `paths` is reported too, so
-    the record cannot keep a row that no longer differs on purpose.
+    the record cannot keep a row that no longer differs on purpose. A reviewed
+    version that `root` replaced in the last `days` days passes.
     """
 
     problems = [
@@ -248,7 +285,7 @@ def reviewed_hash_problems(
             problems.append(f"{path}: has no entry")
             continue
         actual = file_sha256(root / path)
-        if actual != entry.get(side):
+        if actual != entry.get(side) and entry.get(side) not in replaced_versions(root, path, days):
             problems.append(f"{path}: {side} is now {actual}, reviewed {entry.get(side)}")
     return problems
 
@@ -416,7 +453,7 @@ class SameRowsMatchSisterTests(unittest.TestCase):
         sister = Path(os.environ[SISTER_ENV])
         self.assertTrue((sister / "ci_tools").is_dir(), f"{sister} is not a sister checkout")
         self.assertEqual(
-            same_rows_that_differ(same_row_paths(), REPO_ROOT, sister),
+            same_rows_that_differ(same_row_paths(), REPO_ROOT, sister, grace_days()),
             [],
             "docs/sibling-delta.md says `same` but the sister's copy differs",
         )
@@ -482,7 +519,7 @@ class ReviewedSisterHashesTests(unittest.TestCase):
         self.assertTrue((sister / "ci_tools").is_dir(), f"{sister} is not a sister checkout")
         reviewed = json.loads(REVIEWED.read_text(encoding="utf-8"))
         self.assertEqual(
-            reviewed_hash_problems(differs_row_paths(), reviewed, sister, "sister"),
+            reviewed_hash_problems(differs_row_paths(), reviewed, sister, "sister", grace_days()),
             [],
             "the sister's copy of a `differs on purpose` file changed since its row was "
             "reviewed: compare the two again, update the row (or mark it `port pending`), "
@@ -541,6 +578,74 @@ class SameRowCompareTests(unittest.TestCase):
                 ),
                 ["changed.py", "missing.py"],
             )
+
+
+class GraceDaysTests(unittest.TestCase):
+    """A version the sister replaced less than `days` days ago still passes; an older one does not."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.sister = Path(tmp.name) / "sister"
+        self.here = Path(tmp.name) / "here"
+        self.here.mkdir()
+        self.git("init", "-q", str(self.sister), cwd=Path(tmp.name))
+        # `a` was replaced 9 days ago, `b` 2 days ago; the sister now has `c`.
+        for text, age in (("a", 30), ("b", 9), ("c", 2)):
+            (self.sister / "f.py").write_text(text, encoding="utf-8")
+            self.git("add", "f.py")
+            self.git("commit", "-q", "-m", text, age=age)
+
+    def git(self, *args: str, cwd: Path | None = None, age: int = 0) -> None:
+        when = f"{int(time.time()) - age * 86400} +0000"
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+            cwd=cwd or self.sister,
+            check=True,
+            capture_output=True,
+            env={**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when},
+        )
+
+    @staticmethod
+    def sha(text: str) -> str:
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    def test_both_comparisons_pass_only_the_recently_replaced_version(self) -> None:
+        for text, days, passes in (
+            ("c", 0, True),
+            ("b", 0, False),
+            ("b", 7, True),
+            ("a", 7, False),
+            ("never", 7, False),
+        ):
+            with self.subTest(text=text, days=days):
+                (self.here / "f.py").write_text(text, encoding="utf-8")
+                differs = same_rows_that_differ(["f.py"], self.here, self.sister, days)
+                self.assertEqual(differs, [] if passes else ["f.py"])
+                reviewed = {"f.py": {"sister": self.sha(text)}}
+                problems = reviewed_hash_problems(["f.py"], reviewed, self.sister, "sister", days)
+                self.assertEqual(problems == [], passes, problems)
+
+    def test_a_file_the_sister_deleted_recently_passes_until_the_days_are_over(self) -> None:
+        (self.here / "f.py").write_text("c", encoding="utf-8")
+        self.git("rm", "-q", "f.py")
+        self.git("commit", "-q", "-m", "delete", age=1)
+        self.assertEqual(same_rows_that_differ(["f.py"], self.here, self.sister, 7), [])
+        self.assertEqual(same_rows_that_differ(["f.py"], self.here, self.sister), ["f.py"])
+
+    def test_a_shallow_sister_is_an_error_not_a_pass(self) -> None:
+        shallow = self.sister.parent / "shallow"
+        self.git("clone", "-q", "--depth", "1", self.sister.as_uri(), str(shallow))
+        with self.assertRaisesRegex(AssertionError, "shallow"):
+            replaced_versions(shallow, "f.py", 7)
+
+    def test_the_days_come_from_the_environment_and_default_to_none(self) -> None:
+        for value, expected in ((None, 0), ("", 0), ("7", 7)):
+            with self.subTest(value=value), mock.patch.dict(os.environ):
+                os.environ.pop(GRACE_ENV, None)
+                if value is not None:
+                    os.environ[GRACE_ENV] = value
+                self.assertEqual(grace_days(), expected)
 
 
 class LabelerGlobTests(unittest.TestCase):

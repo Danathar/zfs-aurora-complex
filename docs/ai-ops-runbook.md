@@ -134,8 +134,9 @@ Every file in `.github/workflows/` has an entry here.
     against the committed `cosign.pub`. No commit is needed to cause that.
   - `suite` red with no recent commit: something in the runner changed, such as a
     Python release or a dependency, or the sister repository changed a file that
-    [`sibling-delta.md`](./sibling-delta.md) records as `same` (the step "Check
-    same rows against the sister" fails and names the file).
+    [`sibling-delta.md`](./sibling-delta.md) records and nobody reviewed the
+    change for 7 days (the step "Check same rows against the sister" fails and
+    names the file). A merge that updates that record runs this workflow again.
 - **First:** for `published-image`, run the verify command from
   [`install-and-verify.md`](./install-and-verify.md) yourself. If it fails too,
   treat it as an incident and stop; do not re-tag or re-sign anything
@@ -143,6 +144,18 @@ Every file in `.github/workflows/` has an entry here.
   step and compare with the last green run.
 - **Detail:** [`quality.md`](./quality.md), "The nightly job answers a question the
   others cannot". It reports; it repairs nothing.
+
+### `sister-comparison.yml` — "Sister comparison"
+
+- **Means:** the sister repository changed a file that
+  [`sibling-delta.md`](./sibling-delta.md) records, and the change has not been
+  reviewed here. It runs daily at 05:30 UTC and after a merge that updates the
+  record. Nothing is broken: this is the request for the review.
+- **First:** read the file names in the failed step, compare each with this
+  repository's copy, port the change or say in its row why not, and record the
+  new hash in `docs/sibling-delta-reviewed.json`.
+- **Detail:** [`sibling-delta.md`](./sibling-delta.md). After 7 days without a
+  review `nightly-compliance.yml` turns red too.
 
 ### `boot-test.yml` — "Boot test"
 
@@ -196,11 +209,11 @@ Every file in `.github/workflows/` has an entry here.
 
 ### `auto-issues.yml` — "Auto issues"
 
-- **Means:** runs after `nightly-compliance.yml`, `agent-audit.yml`,
+- **Means:** runs after `nightly-compliance.yml`, `sister-comparison.yml`, `agent-audit.yml`,
   `boot-test.yml` or `build.yml` finishes. Its job "Open, update or close the
   tracking issue" opens one issue when a tracked run on `main` fails, comments on
   that issue when it fails again, and closes it when the next tracked run passes.
-  Tracked means a *scheduled* run of the other three, a *push* run of
+  Tracked means a *scheduled* run of the others, a *push* run of
   `build.yml` — the build a merge starts, which nobody watches once Hive merges
   its own pull requests — or a `boot-test.yml` run that a build's completion
   started (`workflow_run`), since it has no schedule. The issue title is

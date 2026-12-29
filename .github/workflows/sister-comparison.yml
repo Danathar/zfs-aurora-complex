@@ -1,0 +1,60 @@
+---
+name: Sister comparison
+
+# Reports a change in the sister repository that this one has not reviewed yet,
+# on the first day.
+#
+# nightly-compliance.yml makes the same comparison but lets a change the sister
+# merged less than 7 days ago pass, so its README badge is red only when a
+# change was left waiting. This one allows no such time. It has no badge, and
+# auto-issues.yml turns its red scheduled run into the issue that asks for the
+# review.
+
+on:
+  schedule:
+    - cron: "30 05 * * *"
+  push:
+    branches:
+      - main
+    paths:
+      - docs/sibling-delta.md
+      - docs/sibling-delta-reviewed.json
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: compare
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Danathar/zfs-kinoite-complex
+          path: sister
+          persist-credentials: false
+
+      - name: Compare with the sister, allowing no delay
+        shell: bash
+        env:
+          SIBLING_DELTA_SISTER_CHECKOUT: ${{ github.workspace }}/sister
+          SIBLING_DELTA_ISSUE_STATES: ${{ runner.temp }}/issue-states.json
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh issue list --state all --limit 5000 --json number,state > "${SIBLING_DELTA_ISSUE_STATES}"
+          python3 -m unittest tests.test_sibling_delta_doc -v

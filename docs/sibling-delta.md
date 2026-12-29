@@ -25,7 +25,10 @@ Those checks do not read the sister repository. The nightly run
 ([`nightly-compliance.yml`](../.github/workflows/nightly-compliance.yml)) does:
 it checks out the sister's default branch and fails when a `same` row is not
 byte-identical there, or the sister has no such file. A change made in either
-repository can turn it red.
+repository can turn it red. It lets a change the sister merged less than 7 days
+ago pass. [`sister-comparison.yml`](../.github/workflows/sister-comparison.yml)
+makes the same comparison every day without that allowance, so a new sister
+change opens an issue at once.
 
 A `differs on purpose` row is a reason written against one version of each
 copy. [`sibling-delta-reviewed.json`](./sibling-delta-reviewed.json) records

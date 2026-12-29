@@ -133,9 +133,15 @@ class ScheduleAndDefaultTests(unittest.TestCase):
 
 
 class AutoIssuesTests(unittest.TestCase):
-    WATCHED = ("nightly-compliance.yml", "agent-audit.yml", "boot-test.yml", "build.yml")
+    WATCHED = (
+        "nightly-compliance.yml",
+        "sister-comparison.yml",
+        "agent-audit.yml",
+        "boot-test.yml",
+        "build.yml",
+    )
 
-    def test_it_watches_the_four_workflows_the_entry_names(self) -> None:
+    def test_it_watches_the_workflows_the_entry_names(self) -> None:
         match = re.search(r"workflows: \[(.*?)\]", workflow_text("auto-issues.yml"))
         watched = [w.strip().strip('"') for w in match.group(1).split(",")]
         self.assertEqual(sorted(watched), sorted(workflow_name(f) for f in self.WATCHED))

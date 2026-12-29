@@ -59,6 +59,12 @@
         "suite": {"contents": "read", "issues": "read"}
       }
     },
+    "sister-comparison.yml": {
+      "workflow": {"contents": "read"},
+      "jobs": {
+        "compare": {"contents": "read", "issues": "read"}
+      }
+    },
     "test.yml": {
       "workflow": null,
       "jobs": {

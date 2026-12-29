@@ -15,7 +15,8 @@ name: Auto issues
 #
 # What it watches, and what it deliberately does not:
 #
-#   - `Nightly compliance` (nightly-compliance.yml), `Agent audit trail`
+#   - `Nightly compliance` (nightly-compliance.yml), `Sister comparison`
+#     (sister-comparison.yml), `Agent audit trail`
 #     (agent-audit.yml), `Boot test` (boot-test.yml) and `Build And Promote
 #     Main Image` (build.yml) are watched.
 #   - The build needs care because akmods-failure-triage.yml already runs after
@@ -87,7 +88,7 @@ on:
   workflow_run:
     # Matched by each workflow's `name:`, not its file name, so renaming one
     # silently stops tracking it. The test above fails when they disagree.
-    workflows: ["Nightly compliance", "Agent audit trail", "Boot test", "Build And Promote Main Image"]
+    workflows: ["Nightly compliance", "Sister comparison", "Agent audit trail", "Boot test", "Build And Promote Main Image"]
     types:
       - completed
 

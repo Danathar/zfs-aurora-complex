@@ -19,6 +19,14 @@ on:
     # 05:00 UTC, an hour before build.yml's 06:00 run, so a failure here is
     # visible before the production build starts rather than tangled up with it.
     - cron: "00 05 * * *"
+  # A merge that records a review of the sister's change is what clears a red
+  # sister comparison. Without this the badge stays red until the next night.
+  push:
+    branches:
+      - main
+    paths:
+      - docs/sibling-delta.md
+      - docs/sibling-delta-reviewed.json
   workflow_dispatch:
 
 concurrency:
@@ -73,16 +81,22 @@ jobs:
       # the sister repository. The unit suite cannot see the sister, so a
       # change made only there leaves a false `same` row green; this compares
       # them. It runs after the suite so the sister checkout is not collected.
+      # A change the sister merged less than 7 days ago passes here, so one that
+      # is waiting for its review does not turn this red; sister-comparison.yml
+      # reports it from the first day. Full history, because that lookup reads
+      # the sister's `git log`.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Danathar/zfs-kinoite-complex
           path: sister
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Check same rows against the sister
         shell: bash
         env:
           SIBLING_DELTA_SISTER_CHECKOUT: ${{ github.workspace }}/sister
+          SIBLING_DELTA_GRACE_DAYS: "7"
           SIBLING_DELTA_ISSUE_STATES: ${{ runner.temp }}/issue-states.json
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
