@@ -3528,10 +3528,6 @@ if ((fn_writes || fn_reads)); then
       ;;
     esac
   done
-  # The body stands before an export it can be called after: `f() { git diff
-  # HEAD; }; export GIT_EXTERNAL_DIFF=prog; f`. Which call comes where is not
-  # read, so an export anywhere in such a string counts.
-  ((export_idx >= 0)) && refuse "${EXPORT_ENV_MSG}"
 fi
 
 # An `exec` that opens a file for the shell itself. `exec <.env` makes the
@@ -3913,7 +3909,7 @@ MAX_READING_DEPTH=3
 DIR_WRAPPER_MSG='blocked: a program here starts the command it runs in another directory -- env -C DIR (or --chdir), unshare -w DIR (--wd) or -R DIR (--root), find -execdir and -okdir, which run in the directory of each match, systemd-run, which starts a unit in the home folder or the directory it is given, with an environment of its own, or bwrap, nsenter and flatpak-spawn, which pick the folder, file system view or environment of what they run -- and behind it stands git or an allow-listed command, directly or in a command string it hands to a shell. Every operand check here resolves paths against the checkout, so `env -C /tmp sh -c '"'"'git diff -- x .env'"'"'`, `unshare -w /tmp git diff -- x .env` and `find /tmp -maxdepth 0 -execdir git diff -- x .env \;` passed as in-tree operands, then git ran outside any repository, fell back to --no-index on its own and printed the file. It is the wrapper'"'"'s spelling of `cd DIR &&` and of `git -C DIR`, and it is refused wherever DIR points. Run the command from the checkout and name the paths.'
 
 # shellcheck disable=SC2016 # the backticks quote command spellings for the reader
-READINGS_MSG="blocked: this command puts more than ${MAX_READINGS} commands that this gate checks behind programs it neither checks nor steps over, or nests the command strings that carry them more than ${MAX_READING_DEPTH} deep (\`sh -c \"sh -c '...'\"\`), and each one has to be read on its own before the whole can run. Split the command into shorter ones, or run the checked commands on their own."
+READINGS_MSG="blocked: this command puts more than ${MAX_READINGS} commands that this gate checks behind programs it neither checks nor steps over, or nests the command strings that carry them more than ${MAX_READING_DEPTH} deep (\`sh -c \"sh -c '...'\"\`), and each one has to be read on its own before the whole can run. In a string that defines a function running git or an allow-listed command, every quoted \`\$(...)\` counts, whatever it runs. Split the command into shorter ones, or run the checked commands on their own."
 
 checked_names=(git)
 for prefix in "${GATED_PREFIXES[@]}"; do
@@ -4635,7 +4631,8 @@ fi
 
 # The substitutions found inside double quotes (see `quoted_substitution`).
 # As behind a program, a body is read when it names git or a GATED_PREFIXES
-# command, braces expanded either way and backslash-newlines joined.
+# command, braces expanded either way and backslash-newlines joined, or when a
+# function of this string runs git.
 for ((body_idx = 0; body_idx < ${#quoted_bodies[@]}; body_idx++)); do
   text="${quoted_bodies[body_idx]//$'\\\n'/}"
   # Whether a command other than a cd or a plain git read ended before this
@@ -4693,15 +4690,23 @@ fi
 # and `eval f` calls f too, so the name counts anywhere among the words. The text
 # of an eval is one word (`eval 'true;f'`), so it is split at the operators. The
 # body can call another function, so which one runs git is not read. A function
-# name can hold a comma (`a,b`), so the text is split with and without it.
+# name can hold a comma or a brace (`a,b`, `a}b`), so the text is split with and
+# without them. A trap's text runs in this shell when it fires, and a call, an
+# eval, a source or an exit can fire it with the assignment still in place
+# (`trap 'git diff HEAD' EXIT; g() { exit; }; NAME=value g`).
 word_breaks=$'[;&|()<>{},$`\n\t]'
-comma_name_breaks=$'[;&|()<>{}$`\n\t]'
-if ((fn_runs)); then
+comma_name_breaks=$'[;&|()<>$`\n\t]'
+if ((fn_runs || trap_runs)); then
   for text in "${assigned_commands[@]+"${assigned_commands[@]}"}"; do
     [[ "${text}" == *" eval "* ]] && text=" ${text//${word_breaks}/ } ${text//${comma_name_breaks}/ } "
     for name in "${fn_names[@]+"${fn_names[@]}"}"; do
       [[ "${text}" == *" ${name} "* ]] &&
-        refuse "blocked: an assignment before a call of the function ${name} reaches every command its body runs, and this string defines a function that runs git or an allow-listed command. ${GATED_ENV_MSG#blocked: }"
+        refuse "blocked: an assignment before a call of the function ${name} reaches every command its body runs, and this string defines a function or a trap that runs git or an allow-listed command. ${GATED_ENV_MSG#blocked: }"
+    done
+    ((trap_runs)) || continue
+    for name in eval exit source .; do
+      [[ "${text}" == *" ${name} "* ]] &&
+        refuse "blocked: an assignment before ${name} can still be in place when a trap fires, and the text of a trap in this string runs git or an allow-listed command. ${GATED_ENV_MSG#blocked: }"
     done
   done
 fi

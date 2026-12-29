@@ -467,9 +467,12 @@ write a file, or run a program, that a prefix rule cannot see.
   or a `HOME`, `XDG_CONFIG_HOME` or `PATH` assignment anywhere in the string is refused.
   So is an assignment before a call of any function the string defines
   (`GIT_EXTERNAL_DIFF=prog f`, or before an `eval` whose text names one), since bash
-  exports it to the body. Every quoted `$(...)` in such a string is read as able to
+  exports it to the body. With a `trap` that runs git, an assignment before `eval`,
+  `exit`, `source` or `.` is refused too, since the trap can fire while it is in place. Every quoted `$(...)` in such a string is read as able to
   call those functions, whatever it names, so `"$(cd /tmp; f)"` and
-  `"$(cd /tmp; $g)"` are refused. What a `trap` text
+  `"$(cd /tmp; $g)"` are refused. Each such body counts toward the hook's reading limits
+  (16 readings, nested 3 deep), so many or deeply nested quoted substitutions beside such
+  a function are refused even when harmless; run them as a separate command. What a `trap` text
   itself changes (`trap 'cd /tmp' DEBUG`) is not read.
 - **`gh --jq` environment.** `gh pr view 1 --json number --jq env` and the
   `$ENV` spelling hand the filter the whole process environment, `GH_TOKEN`
