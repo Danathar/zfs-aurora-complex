@@ -30,7 +30,11 @@ The git guard hook, .claude/hooks/gate-git-diff.sh, is bash, which cosmic-ray
 cannot read, so its changed lines get a small fixed set of bash mutants
 instead (see bash_mutants): drop one alternative from a `case` pattern, delete
 a `case` arm of one alternative written on one line, turn a `refuse` call into
-`:`, swap `-eq`/`-ne` and `==`/`!=`, and flip a `x=1` or `x=0` assignment. Each runs against HOOK_TESTS, the test files that run the
+`:`, swap `-eq`/`-ne` and `==`/`!=`, flip a `x=1` or `x=0` assignment, and drop
+one `|` branch from a regular expression assigned to a name ending in `_re`
+(the sister's #783). Only a pattern written as one quoted literal is read: one
+built from several quoted pieces or with a `$` expansion, and one written
+straight into `[[ ... =~ ... ]]`, have no such mutant. Each runs against HOOK_TESTS, the test files that run the
 hook. Their survivors go in the same report and the same ledger
 (Danathar/akmods#192 for the ruling, #329 here).
 
@@ -152,6 +156,16 @@ TEST_WORD = re.compile(r"(?<!\S)(-eq|-ne|==|!=)(?!\S)")
 FLAG = re.compile(r"(?<![^\s;])[A-Za-z_]\w*=([01])(?![^\s;)])")
 REFUSE = re.compile(r"(?<![^\s;&|(])refuse(?![^\s;)])")
 CASE_TERMINATOR = re.compile(r";;&|;;|;&")
+
+# A regular expression assigned to a name ending in `_re` as one quoted literal
+# with no expansion in it. Group 1 or 2 is the pattern.
+REGEX_VARIABLE = re.compile(
+    r"""(?<![^\s;])[A-Za-z_]\w*_re=(?:'([^']*)'|"([^"$`\\]*)")(?![^\s;)])"""
+)
+# One unit of a POSIX extended pattern: an escape, a bracket expression (where a
+# backslash is an ordinary character and `[:space:]` is one member), or a single
+# character.
+REGEX_UNIT = re.compile(r"\\.|\[\^?\]?(?:\[([:.=]).*?\1\]|[^\]])*\]|.")
 
 # A YAML line whose whole value is one `${{ }}` expression, quoted or not,
 # and a line that opens a mapping: a key with no value on the same line.
@@ -281,15 +295,44 @@ def is_one_line_case_arm(line: str, spans: list[tuple[int, int]]) -> bool:
     return False
 
 
+def with_a_branch_dropped(pattern: str) -> list[tuple[str, str]]:
+    """(branch, `pattern` without it) for each `|` branch of a POSIX extended pattern.
+
+    An inner group's branches come before those of the group around it. The
+    Python counterpart is in Danathar/goodreads-mcp's scripts/mutate_changed.py.
+    """
+    found = []
+    # Where each branch of a group starts, for every group still open. The
+    # whole pattern counts as one, closed by the `)` added here.
+    open_groups = [[0]]
+    for unit in REGEX_UNIT.finditer(pattern + ")"):
+        if unit[0] == "(":
+            open_groups.append([unit.end()])
+        elif unit[0] == "|":
+            open_groups[-1].append(unit.end())
+        elif unit[0] == ")":
+            starts = open_groups.pop()
+            ends = [start - 1 for start in starts[1:]] + [unit.start()]
+            branches = [pattern[a:b] for a, b in zip(starts, ends, strict=True)]
+            if len(branches) == 1:
+                continue
+            for index, branch in enumerate(branches):
+                kept = "|".join(branches[:index] + branches[index + 1 :])
+                found.append((branch, pattern[: starts[0]] + kept + pattern[unit.start() :]))
+    return found
+
+
 def bash_mutants(source: str, lines: set[int]) -> list[tuple[int, str, str | None]]:
     """(line number, operator, mutated line, None to delete it) per bash mutant.
 
     The mutants are on `lines` of `source`. The operators are the ones #329 names: drop one alternative from a `case`
     pattern of two or more, turn a `refuse` call into the no-op `:`, swap
-    `-eq`/`-ne` and `==`/`!=`, and flip `x=1`/`x=0`; and one more, delete a
+    `-eq`/`-ne` and `==`/`!=`, and flip `x=1`/`x=0`; and two more. One deletes a
     `case` arm of one alternative whose body and terminator are on its line
-    (an arm with its body on later lines has no such mutant). A comment line
-    has none.
+    (an arm with its body on later lines has no such mutant). The other drops
+    one `|` branch from a REGEX_VARIABLE pattern; its name numbers the branch,
+    because one pattern can hold the same branch twice and a ledger entry must
+    accept only one of them. A comment line has none.
     """
     rows = source.splitlines()
     found = []
@@ -322,6 +365,16 @@ def bash_mutants(source: str, lines: set[int]) -> list[tuple[int, str, str | Non
                     new = "0" if old == "1" else "1"
                     operator, start, end = f"bash/FlipFlag_{old}_{new}", *match.span(1)
                 found.append((number, operator, line[:start] + new + line[end:]))
+        dropped = []
+        for match in REGEX_VARIABLE.finditer(line):
+            if code[match.start()]:
+                start, end = match.span(match.lastindex)
+                dropped += [
+                    (branch, line[:start] + kept + line[end:])
+                    for branch, kept in with_a_branch_dropped(line[start:end])
+                ]
+        for index, (branch, mutated) in enumerate(dropped, 1):
+            found.append((number, f"bash/DropRegexBranch_{index}_{branch}", mutated))
     return found
 
 
