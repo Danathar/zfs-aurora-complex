@@ -468,12 +468,20 @@ write a file, or run a program, that a prefix rule cannot see.
   So is an assignment before a call of any function the string defines
   (`GIT_EXTERNAL_DIFF=prog f`, or before an `eval` whose text names one), since bash
   exports it to the body. With a `trap` that runs git, an assignment before `eval`,
-  `exit`, `source` or `.` is refused too, since the trap can fire while it is in place. Every quoted `$(...)` in such a string is read as able to
-  call those functions, whatever it names, so `"$(cd /tmp; f)"` and
-  `"$(cd /tmp; $g)"` are refused. Each such body counts toward the hook's reading limits
-  (16 readings, nested 3 deep), so many or deeply nested quoted substitutions beside such
-  a function are refused even when harmless; run them as a separate command. What a `trap` text
-  itself changes (`trap 'cd /tmp' DEBUG`) is not read.
+  `exit`, `source`, `.`, `mapfile` or `readarray` is refused too, since the trap can fire
+  while it is in place. A `.` that is only a folder operand (`grep -rn TODO .`) counts
+  as well. In a string with a function that runs git, every quoted `$(...)` is read as
+  able to call the string's functions, whatever it names, so `"$(cd /tmp; f)"` and
+  `"$(cd /tmp; $g)"` are refused. With a `trap` that runs git, every quoted `$(...)` is
+  read with that trap, since `set -E` and `set -T` pass traps into it. Each such body
+  counts toward the hook's reading limits (16 readings, nested 3 deep), so many or deeply
+  nested quoted substitutions beside such a function or trap are refused even when
+  harmless; run them as a separate command. What a `trap` text itself changes
+  (`trap 'cd /tmp' DEBUG`) is not read.
+- **Posix mode.** There bash keeps and exports a setting made before a special builtin
+  (`set -o posix; GIT_EXTERNAL_DIFF=prog :; git diff`). When the string turns posix mode on
+  (`set -o posix`, `shopt -so posix`, `POSIXLY_CORRECT`, `sh -c`, `bash --posix`), an
+  assignment before any command name is read as an export.
 - **`gh --jq` environment.** `gh pr view 1 --json number --jq env` and the
   `$ENV` spelling hand the filter the whole process environment, `GH_TOKEN`
   included.

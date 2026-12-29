@@ -2199,6 +2199,13 @@ joined_stack=() # the outer command's words, while a `$(...)` is being read
 saw_env_chdir=0 # some git or allow-listed command of this string runs behind env -C
 export_idx=-1 # the first word that an export-family command assigns
 allexport=0   # `set -a`/`set -o allexport` ran: every later bare assignment exports
+# In posix mode an assignment before a special builtin (`:`) stays set and
+# exported, so one before any command name is read as an export.
+posix_mode=0
+# A reading of the text a posix shell runs is told so by `gate_reading`: a
+# `set -o posix` written in front of it would count as a command run before it.
+[[ "${GATE_POSIX_MODE-}" == 1 ]] && posix_mode=1
+[[ "${command_string//[$'\n'\'\"\\]/}" == *POSIXLY_CORRECT* ]] && posix_mode=1
 gate_idx=-1   # the last word at which a gated command or git is running
 gated_words=() # 1 at each word of git or a gated prefix, from its name on
 git_words=()   # 1 at each word of a git command, from its name on
@@ -2282,6 +2289,13 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     # be the name, so the export's own assignment is read here too. An array
     # element (`a[0]=x`) is never handed to a program.
     ((allexport)) && ((export_idx < 0)) && export_idx=${idx}
+    # A later word of the same command that is not an assignment is its name.
+    if ((posix_mode && export_idx < 0)); then
+      for ((k = idx + 1; k < ${#words[@]}; k++)); do
+        [[ "${kinds[k]}" == sep ]] && break
+        [[ "${kinds[k]}" == word ]] && ! ((${name_assignments[k]:-0})) && export_idx=${idx}
+      done
+    fi
     ((cmd_export && export_idx < 0)) && [[ "${words[idx]%%=*}" != *'['* ]] && export_idx=${idx}
     continue
   fi
@@ -2370,6 +2384,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     # Behind `command` or `builtin` the prefix starts over at every word, so the
     # words of the whole command are read instead.
     [[ "${cmd_joined}" =~ ${STEPPED_ALLEXPORT_RE} ]] && allexport=1
+    [[ "${cmd_joined} " =~ \ (set|shopt)\ (.*\ )?posix\  ]] && posix_mode=1
     cmd_prefix="${cmd_prefix:+${cmd_prefix} }${words[idx]}"
     command_is_gated "${cmd_prefix}" && cmd_gated=1
   fi
@@ -4215,7 +4230,7 @@ gate_reading() {
   [[ -n "${CDPATH-}" || "${command_string}" == *CDPATH* ]] || ((outer_cdpath)) && cdpath=1
   jq -cn --arg command "$1" --arg cwd "${session_dir}" \
     '{tool_name: "Bash", tool_input: {command: $command}, cwd: $cwd}' |
-    "${BASH:-bash}" "${GATE_SELF}" --within-budget "$((reading_depth + 1))" "${cdpath}" "${ran}" 2>&1 >/dev/null
+    GATE_POSIX_MODE="$((${posix_mode:-0} || ${string_posix:-0}))" "${BASH:-bash}" "${GATE_SELF}" --within-budget "$((reading_depth + 1))" "${cdpath}" "${ran}" 2>&1 >/dev/null
 }
 
 # Run this hook on one command and refuse with its reason when it refuses.
@@ -4354,6 +4369,14 @@ string_context() {
       shell_seen=1
     elif ((shell_seen)) && [[ "${words[k]}" =~ ^-[^-]*a || "${words[k]}" == allexport ]]; then
       string_prefix="set -a; ${string_prefix}"
+      break
+    fi
+  done
+  # `sh`, `--posix` and `-o posix` start the shell in posix mode.
+  string_posix=0
+  for ((k = program_idx; k < idx; k++)); do
+    if [[ "${words[k]##*/}" == sh || "${words[k]}" == --posix || "${words[k]}" == posix ]]; then
+      string_posix=1
       break
     fi
   done
@@ -4552,6 +4575,7 @@ for ((idx = 0; idx < ${#words[@]}; idx++)); do
     [[ -n "${text}" ]] && text_names_a_checked_command "${text}" &&
       read_on_its_own "${program}" "${string_prefix}${text}${string_suffix}"
   done
+  string_posix=0
   # A word the shell expands into a checked name: read from there with the
   # name the shell makes of it in its place.
   is_checked_name "${words[idx]##*/}" && continue
@@ -4628,6 +4652,9 @@ if ((fn_runs)); then
     called_stubs+="${name}() { git log -1; }; "
   done
 fi
+# `set -E` and `set -T` pass the ERR and DEBUG traps into a substitution, so a
+# trap that runs git does the same for a body that calls no function.
+((trap_runs)) && called_stubs+="trap 'git log -1' ERR; "
 
 # The substitutions found inside double quotes (see `quoted_substitution`).
 # As behind a program, a body is read when it names git or a GATED_PREFIXES
@@ -4704,7 +4731,8 @@ if ((fn_runs || trap_runs)); then
         refuse "blocked: an assignment before a call of the function ${name} reaches every command its body runs, and this string defines a function or a trap that runs git or an allow-listed command. ${GATED_ENV_MSG#blocked: }"
     done
     ((trap_runs)) || continue
-    for name in eval exit source .; do
+    # The `-C` callback of mapfile and readarray runs in this shell too.
+    for name in eval exit source . mapfile readarray; do
       [[ "${text}" == *" ${name} "* ]] &&
         refuse "blocked: an assignment before ${name} can still be in place when a trap fires, and the text of a trap in this string runs git or an allow-listed command. ${GATED_ENV_MSG#blocked: }"
     done
