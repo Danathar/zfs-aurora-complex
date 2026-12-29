@@ -302,7 +302,9 @@ bash and so not a measured module. When a pull request changes it, the check
 breaks each changed line in a few fixed ways (drops one alternative from a
 `case` pattern, deletes a `case` arm of one alternative whose body and `;;`,
 `;&` or `;;&` are on the same line, turns a `refuse` call into `:`, swaps
-`-eq`/`-ne` and `==`/`!=`, flips a `x=1` or `x=0` assignment) and runs the three test files
+`-eq`/`-ne` and `==`/`!=`, flips a `x=1` or `x=0` assignment, drops one `|`
+branch from a regular expression assigned to a name ending in `_re` as one
+quoted literal) and runs the three test files
 that run the hook against each one. These run in parallel, one throwaway copy
 of the checkout per processor, so your own copy of the hook is never written; a
 break that times out beside the others is run again alone (#466). Its

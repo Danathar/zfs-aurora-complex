@@ -29,7 +29,7 @@ refuse to let a green signal stand in for it. The closest signal is
 | --- | --- | --- |
 | **build** | Actions status for `build.yml` on `main` | Did the last production run pass? |
 | **tests** | Actions status for `test.yml` on `main` | Did ruff, the unit suite and the per-module coverage floors pass on `main`? |
-| **nightly compliance** | Actions status for `nightly-compliance.yml` on `main` | Does the suite still pass, are the files recorded as `same` still identical in the sister repository, and does the published `:latest` still verify against the committed `cosign.pub`? |
+| **nightly compliance** | Actions status for `nightly-compliance.yml` on `main` | Does the suite still pass, has every sister change to a recorded file been reviewed within 7 days, and does the published `:latest` still verify against the committed `cosign.pub`? |
 | **last good build** | `status` branch payload written from the published `:latest` image | Is there a usable signed image, and how old is it? |
 | **OpenZFS/kernel status** | `status` branch payload written by `akmods-failure-triage.yml` | If the build is red, is it because ZFS cannot be built for the current kernel? |
 
@@ -105,7 +105,8 @@ Two properties of the badge pipeline are deliberate:
 | `ci_tools/sign_image.py` under `python3 -I` (`sign-akmods-cache` and `sign-candidate-image` in `build.yml`) | after the push, before the candidate tag moves | publishing. The candidate tag moves to a digest only after that digest is signed and verified, and an unsigned production image is refused outright |
 | `promote-stable` digest re-read | after the copy to `:latest` | the run, not the copy. It detects a bad promotion, it does not prevent one. See the warning below |
 | `bootc container lint` (`Containerfile`) | every image build | the build, if `bootc container lint` rejects the image |
-| `nightly-compliance.yml` | 05:00 UTC daily, and on dispatch | nothing. It reports. See below |
+| `nightly-compliance.yml` | 05:00 UTC daily, after a merge that updates `docs/sibling-delta.md` or its hashes, and on dispatch | nothing. It reports. See below |
+| `sister-comparison.yml` | 05:30 UTC daily, after the same merges, and on dispatch | nothing. It reports a sister change that has not been reviewed here |
 | `boot-test.yml` | after every `build.yml` run on `main`, and on dispatch | nothing. It boots `:latest` after promotion and reports |
 
 > **A red `build.yml` does not prove `:latest` is untouched.** The candidate is
@@ -202,7 +203,9 @@ duplication: a dependency of the *runner* can break those with no commit on this
 side, and that failure is worth seeing on its own rather than landing on whoever
 opens the next pull request. After those, the same job checks out the sister
 repository and compares every file [`sibling-delta.md`](./sibling-delta.md)
-records as `same`, because a change made only there starts no run here. It
+records, because a change made only there starts no run here. A change the
+sister merged less than 7 days ago passes; `sister-comparison.yml` reports that
+one. It
 reads, it does not repair: it holds
 `contents: read` and nothing else.
 

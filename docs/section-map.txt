@@ -187,6 +187,8 @@
   joined: tests/test_ai_ops_runbook_doc.py
 ### `nightly-compliance.yml` — "Nightly compliance"
   joined: tests/test_ai_ops_runbook_doc.py
+### `sister-comparison.yml` — "Sister comparison"
+  joined: tests/test_ai_ops_runbook_doc.py
 ### `boot-test.yml` — "Boot test"
   joined: tests/test_ai_ops_runbook_doc.py
 ### `akmods-failure-triage.yml` — "Akmods Failure Triage"

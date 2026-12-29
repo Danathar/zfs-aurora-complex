@@ -51,7 +51,7 @@ import unittest
 from pathlib import Path
 
 from tests.bash_launcher import BASH, run_bash
-from tests.test_sibling_delta_doc import ISSUE_STATES_ENV, SISTER_ENV
+from tests.test_sibling_delta_doc import GRACE_ENV, ISSUE_STATES_ENV, SISTER_ENV
 
 try:
     import yaml
@@ -60,6 +60,7 @@ except ImportError:  # pragma: no cover - exercised only where PyYAML is absent
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "nightly-compliance.yml"
+SISTER_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "sister-comparison.yml"
 TEST_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "test.yml"
 DEFAULTS_PATH = REPO_ROOT / "ci" / "defaults.json"
 INSTALL_DOC_PATH = REPO_ROOT / "docs" / "install-and-verify.md"
@@ -70,6 +71,7 @@ NIGHTLY_TEST_STEP = "Run tests"
 NIGHTLY_LINT_INSTALL_STEP = "Install test runner and linter"
 SISTER_STEP = "Check same rows against the sister"
 SISTER_REPOSITORY = "Danathar/zfs-kinoite-complex"
+STRICT_SISTER_STEP = "Compare with the sister, allowing no delay"
 
 # What GitHub runs a `shell: bash` step with. The flags are not decoration: `-o pipefail` is the
 # only reason the coverage step's exit status is check_coverage.py's rather than tee's, and the
@@ -498,9 +500,37 @@ class SisterComparisonStepTests(unittest.TestCase):
         self.assertRegex(self.checkout["uses"], r"^actions/checkout@[0-9a-f]{40}$")
         self.assertEqual(
             self.checkout["with"],
-            {"repository": SISTER_REPOSITORY, "path": "sister", "persist-credentials": False},
-            "no `ref`: the rows are compared with the sister's default branch",
+            {
+                "repository": SISTER_REPOSITORY,
+                "path": "sister",
+                "fetch-depth": 0,
+                "persist-credentials": False,
+            },
+            "no `ref`: the rows are compared with the sister's default branch. Full history: "
+            "the 7 days are read from the sister's log",
         )
+
+    def test_only_the_nightly_allows_a_sister_change_seven_days(self) -> None:
+        self.assertEqual(self.compare["env"].get(GRACE_ENV), "7")
+        strict = _step(STRICT_SISTER_STEP, SISTER_WORKFLOW_PATH)
+        self.assertNotIn(GRACE_ENV, SISTER_WORKFLOW_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(
+            _run_body(STRICT_SISTER_STEP, SISTER_WORKFLOW_PATH), _run_body(SISTER_STEP)
+        )
+        self.assertEqual({**strict["env"], GRACE_ENV: "7"}, self.compare["env"])
+
+    def test_recording_a_review_runs_both_comparisons_again(self) -> None:
+        for path in (WORKFLOW_PATH, SISTER_WORKFLOW_PATH):
+            with self.subTest(workflow=path.name):
+                workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+                # PyYAML reads the bare key `on` as the boolean True.
+                self.assertEqual(
+                    workflow[True]["push"],
+                    {
+                        "branches": ["main"],
+                        "paths": ["docs/sibling-delta.md", "docs/sibling-delta-reviewed.json"],
+                    },
+                )
 
     def test_the_sister_is_fetched_after_the_suite_and_before_the_comparison(self) -> None:
         names = [step.get("name") for step in self.steps]

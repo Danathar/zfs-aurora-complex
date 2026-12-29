@@ -173,7 +173,7 @@ uses instead:
   new automation holding a token, in a repository where a merge to `main`
   publishes a signed image.
 - **The scheduled workflows that do exist** are `build.yml`,
-  `nightly-compliance.yml` and `agent-audit.yml`, and `auto-issues.yml` runs after
+  `nightly-compliance.yml`, `sister-comparison.yml` and `agent-audit.yml`, and `auto-issues.yml` runs after
   them, as `boot-test.yml` runs after every `build.yml`. Each does one job, and
   none reports on progress: `agent-audit.yml` is red or green on whether merged
   agent pull requests left their signature line and sign-offs, and

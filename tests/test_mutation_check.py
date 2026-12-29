@@ -47,10 +47,13 @@ from mutation_check import (
     outcomes,
     report,
     survivors,
+    with_a_branch_dropped,
     worth_running,
     yaml_mutants,
     yaml_tests,
 )
+
+from tests.bash_launcher import run_bash
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -534,6 +537,117 @@ class BashMutantsTests(unittest.TestCase):
                 self.assertIn(
                     (number, "bash/DeleteCaseArm", None), bash_mutants(source, {number})
                 )
+
+    def test_drops_each_branch_of_a_regex_variable(self) -> None:
+        for line in ("  local x_re='(^|a)b'  # why", 'y=2; x_re="(^|a)b"; z'):
+            with self.subTest(line=line):
+                self.assertEqual(
+                    self.mutants(line),
+                    [
+                        ("bash/DropRegexBranch_1_^", line.replace("^|a", "a")),
+                        ("bash/DropRegexBranch_2_a", line.replace("^|a", "^")),
+                    ],
+                )
+
+    def test_a_branch_a_line_holds_twice_gets_two_operator_names(self) -> None:
+        # The ledger accepts by operator and line, so one entry must not cover both.
+        self.assertEqual(
+            [op for op, _ in self.mutants("x_re='(a|b)(a|c)' y_re='a|d'")],
+            [
+                "bash/DropRegexBranch_1_a",
+                "bash/DropRegexBranch_2_b",
+                "bash/DropRegexBranch_3_a",
+                "bash/DropRegexBranch_4_c",
+                "bash/DropRegexBranch_5_a",
+                "bash/DropRegexBranch_6_d",
+            ],
+        )
+
+    def test_a_regex_that_is_not_one_quoted_literal_in_a_re_variable_is_left_alone(self) -> None:
+        for line in (
+            "x_re='a'",
+            "x='a|b'",
+            "x_re='(a|b)'\"${c}\"",
+            "x_re=\"${c}\"'(a|b)'",
+            'x_re="(a|${c})"',
+            '[[ "${x}" =~ ^(a|b)$ ]]',
+            "# x_re='a|b'",
+            "z # x_re='a|b'",
+            "echo \" x_re='a|b' \"",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self.mutants(line), [])
+
+    def test_the_regex_variables_of_the_guard_hook_are_hook_mutants(self) -> None:
+        source = (ROOT / HOOK).read_text(encoding="utf-8")
+        rows = source.splitlines()
+        (number,) = [n for n, row in enumerate(rows, 1) if row.startswith("exec_word_re=")]
+        self.assertEqual(
+            [op for _, op, _ in bash_mutants(source, {number})],
+            [
+                "bash/DropRegexBranch_1_^",
+                "bash/DropRegexBranch_2_[[:space:]{!]",
+                "bash/DropRegexBranch_3_[[:space:]]",
+                "bash/DropRegexBranch_4_$",
+            ],
+        )
+
+    def test_bash_can_read_every_regex_mutant_of_the_guard_hook(self) -> None:
+        # A pattern cut in the wrong place would be killed as a syntax error,
+        # which says nothing about the branch. `[[ =~ ]]` returns 2 for one.
+        source = (ROOT / HOOK).read_text(encoding="utf-8")
+        patterns = []
+        for _, operator, line in bash_mutants(source, set(range(1, source.count("\n") + 1))):
+            if operator.startswith("bash/DropRegexBranch_"):
+                match = mutation_check.REGEX_VARIABLE.search(line)
+                patterns.append(match.group(match.lastindex))
+        self.assertTrue(patterns)
+        script = 'for re; do [[ x =~ $re ]]; (($? == 2)) && printf "%s\\n" "$re"; done; exit 0'
+        result = run_bash(["-c", script, "bash", *patterns])
+        self.assertEqual((result.returncode, result.stdout), (0, ""))
+
+
+class BranchDroppedTests(unittest.TestCase):
+    def test_drops_each_branch_once(self) -> None:
+        for pattern, expected in (
+            ("abc", []),
+            ("(a)b", []),
+            ("a|b|c", [("a", "b|c"), ("b", "a|c"), ("c", "a|b")]),
+            ("(a|)b", [("a", "()b"), ("", "(a)b")]),
+            (
+                "(a|(b|c))|d",
+                [
+                    ("b", "(a|(c))|d"),
+                    ("c", "(a|(b))|d"),
+                    ("a", "((b|c))|d"),
+                    ("(b|c)", "(a)|d"),
+                    ("(a|(b|c))", "d"),
+                    ("d", "(a|(b|c))"),
+                ],
+            ),
+        ):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(with_a_branch_dropped(pattern), expected)
+
+    def test_a_bar_that_is_escaped_or_in_a_bracket_expression_separates_nothing(self) -> None:
+        for pattern in (
+            r"\(a\|b\)",
+            "[a|b]",
+            "[]|)]",
+            "[^]|(]",
+            "[[:space:]|(]",
+            "[^[:space:]<|)]",
+            "[[.|.](]",
+        ):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(with_a_branch_dropped(pattern), [])
+                self.assertEqual(
+                    with_a_branch_dropped(f"{pattern}|x"), [(pattern, "x"), ("x", pattern)]
+                )
+
+    def test_a_backslash_in_a_bracket_expression_escapes_nothing(self) -> None:
+        # Unlike in Python, `[\]` is a whole bracket expression.
+        self.assertEqual(with_a_branch_dropped(r"[\]|x"), [(r"[\]", "x"), ("x", r"[\]")])
 
 
 class HookTestsTests(unittest.TestCase):
