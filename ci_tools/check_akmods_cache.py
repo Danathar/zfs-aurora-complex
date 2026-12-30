@@ -303,8 +303,10 @@ def main() -> None:
             raise CiToolError(
                 f"Shared akmods cache {status.source_image} does not provide a kmod-zfs for "
                 f"primary kernel {kernel_release} at ZFS version {zfs_version} even after a "
-                "rebuild. The akmods build resolves its own OpenZFS version independently of "
-                "this repo, so the two can disagree. Refusing to continue: the image would be "
+                "rebuild. This run passed the akmods build the kernel in a seeded cache.json "
+                "and the version as ZFS_VERSION, so the akmods fork rejected or ignored "
+                "one of them, or renamed its RPMs. "
+                "Refusing to continue: the image would be "
                 f"labelled org.zfs-aurora-complex.zfs-version={zfs_version} while actually "
                 "shipping whatever the cache really contains."
             )
