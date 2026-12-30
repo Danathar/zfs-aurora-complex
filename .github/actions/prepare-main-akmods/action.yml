@@ -398,12 +398,11 @@ runs:
     # Prove the cache this run just published actually contains the ZFS version
     # this run resolved, instead of assuming it.
     #
-    # This repo and the akmods fork resolve the OpenZFS patch version
-    # independently: this repo picks the release ci_tools/zfs_release.py selects,
-    # while the fork's build-kmod-zfs.sh takes the most recently published
-    # release whose tag starts with that line. Those normally agree, but a
-    # release published between the two lookups makes them disagree -- and
-    # nothing downstream would notice. The final image would carry
+    # The build step above passes the resolved version to the akmods fork as
+    # ZFS_VERSION, and the fork builds exactly that release. But the fork is a
+    # separate repository this run follows at its newest commit, and it has
+    # stopped reading a variable this repo sends before (#219). If that happens
+    # again, nothing downstream would notice. The final image would carry
     # org.zfs-aurora-complex.zfs-version=<what we resolved> while shipping the
     # module the fork actually built, and the scheduled gate compares against
     # that same label, so it would see "unchanged" and never rebuild. The label
