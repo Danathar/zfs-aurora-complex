@@ -36,8 +36,8 @@
     "sister": "23a66e0dc5851283483f0dd39dc6b32a6692f9784ba538ee8d91a24b189dcfd0"
   },
   "ci_tools/check_akmods_cache.py": {
-    "here": "b03c0678a47701e7d56610f42cddc9c10403ebd388ca6c2c9851bba6e88a5a6f",
-    "sister": "dbb56e1324a5efaf8c81e05a36fb369a52c669d49be9c541834f4600e5cd766f"
+    "here": "2983880ad45ec9ec424cac7054f92f495fe72351e649e3decfee71f93d3658d8",
+    "sister": "af2a1d40046ae47bf050af1218b85ebc171bc4eb5c9d2d95324a8ea57fe45d26"
   },
   "ci_tools/check_stable_signal.py": {
     "here": "731b5a3de24cdc5c0f745e32dd3aaf29847e969a72e7e6de76d0f3ece6bfdb25",

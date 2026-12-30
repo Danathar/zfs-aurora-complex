@@ -404,11 +404,12 @@ class RequireMatchModeTests(unittest.TestCase):
     Covers the strict mode used to verify a cache this run just rebuilt.
 
     The akmods fork is a separate repository. If it stops reading the
-    `ZFS_VERSION` this repo passes it, as it once did (#219), a rebuild
-    publishes a cache that does not contain the version this run resolved and
-    is about to record as an image label. In
-    normal mode that is just "rebuild required"; after a rebuild it is a
-    failure, because there is nothing left to retry and the label would lie.
+    `ZFS_VERSION` this repo passes it (it once stopped reading
+    `ZFS_MINOR_VERSION`, #219), a rebuild publishes a cache that does not
+    contain the version this run resolved and is about to record as an image
+    label. In normal mode that is just "rebuild required"; after a rebuild it
+    is a failure, because there is nothing left to retry and the label would
+    lie.
     """
 
     _ENV: ClassVar[dict[str, str]] = {
@@ -477,7 +478,10 @@ class RequireMatchModeTests(unittest.TestCase):
         self.assertIn("even after a rebuild", message)
         # The run hands the fork both values, so the message must send the
         # reader to the fork, not to a version lookup the fork no longer does.
-        self.assertIn("KERNEL_RELEASE and ZFS_VERSION", message)
+        # The kernel goes over in cache.json, not in a variable the fork reads.
+        self.assertIn("kernel in a seeded cache.json", message)
+        self.assertIn("version as ZFS_VERSION", message)
+        self.assertNotIn("KERNEL_RELEASE", message)
         self.assertNotIn("resolves its own", message)
 
     def test_require_match_is_silent_when_the_rebuilt_cache_matches(self) -> None:
