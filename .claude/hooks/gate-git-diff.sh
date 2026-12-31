@@ -4643,6 +4643,55 @@ for text in "${quoted_unended[@]+"${quoted_unended[@]}"}"; do
   fi
 done
 
+# A trap that fires between the commands of the string: DEBUG before each one,
+# ERR after one fails, RETURN when a function or a sourced file ends, and CHLD
+# after any program ends. Its text runs in this shell, so what it changes
+# reaches the commands below it: `trap 'cd /tmp' DEBUG; git diff -- a .env`
+# prints /tmp/.env. When the string names a checked command, the text is read
+# with a git command after it. Bash takes a signal's name in either case, with
+# or without SIG, and by its number. Where the trap stands is not read, so one
+# below the last git counts too. A trap for any other signal runs at exit or
+# when the signal arrives, so what its text changes is not read.
+# A signal list bash brace-expands (`{DEBUG,ERR}`) is taken to hold one that
+# fires, and a brace outside quotes in the first operand is refused, since it
+# can make the text and the signal both (`trap {'cd /tmp',DEBUG}`). The reading
+# starts behind `set -a` when the string turns allexport on.
+quoted_part_re="'[^']*'|\"(\\\\.|[^\"\\\\])*\""
+for ((idx = 0; idx < ${#words[@]}; idx++)); do
+  [[ "${kinds[idx]}" == word && "${words[idx]}" == trap ]] || continue
+  ((${body_flags[idx]:-0})) && continue
+  trap_operands=()
+  trap_raw=()
+  for ((k = idx + 1; k < ${#words[@]}; k++)); do
+    [[ "${kinds[k]}" == sep ]] && break
+    [[ "${kinds[k]}" == word ]] || continue
+    unquote_word "${raw_words[k]}"
+    ((${#trap_operands[@]} == 0)) && [[ "${unquoted}" == -- ]] && continue
+    trap_operands+=("${unquoted}")
+    trap_raw+=("${raw_words[k]}")
+  done
+  bare="${trap_raw[0]-}"
+  while [[ "${bare}" =~ ${quoted_part_re} ]]; do
+    bare="${bare/"${BASH_REMATCH[0]}"/q}"
+  done
+  if brace_would_expand "${bare}" && text_names_a_checked_command "${command_string//$'\\\n'/}"; then
+    refuse "blocked: bash expands the braces in \`${trap_raw[0]}\` before trap reads it, so the text and the signals of this trap are not known, and git or an allow-listed command can run after what it changes. Write the trap's text in quotes and name each signal."
+  fi
+  for ((k = 1; k < ${#trap_operands[@]}; k++)); do
+    name="${trap_operands[k]^^}"
+    brace_would_expand "${trap_raw[k]}" ||
+      [[ "${name#SIG}" == CHLD || "${name}" =~ ^(DEBUG|ERR|RETURN)$ || "${name}" == "$(kill -l CHLD)" ]] || continue
+    text_names_a_checked_command "${command_string//$'\\\n'/}" || break
+    readings=$((readings + 1))
+    ((readings > MAX_READINGS || reading_depth >= MAX_READING_DEPTH)) && refuse "${READINGS_MSG}"
+    text="${trap_operands[0]}"$'\n''git log -1'
+    ((allexport)) && text=$'set -a\n'"${text}"
+    reason="$(gate_reading "${text}" 1)" ||
+      refuse "blocked: the text of a ${name} trap runs between the commands of this string, and git or an allow-listed command can run after what it changes. ${reason#blocked: }"
+    break
+  done
+done
+
 # A definition that runs git for each function of this string, when one of them
 # runs git. A quoted substitution can call any of them by a name that is not
 # written out (`$g`, `f{f,}`), so which one a body calls is not read.

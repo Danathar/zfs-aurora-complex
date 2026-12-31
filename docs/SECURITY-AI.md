@@ -476,8 +476,17 @@ write a file, or run a program, that a prefix rule cannot see.
   read with that trap, since `set -E` and `set -T` pass traps into it. Each such body
   counts toward the hook's reading limits (16 readings, nested 3 deep), so many or deeply
   nested quoted substitutions beside such a function or trap are refused even when
-  harmless; run them as a separate command. What a `trap` text itself changes
-  (`trap 'cd /tmp' DEBUG`) is not read.
+  harmless; run them as a separate command.
+- **A trap that fires between commands.** A `DEBUG`, `ERR`, `RETURN` or `CHLD` trap runs
+  its text in the middle of the string, so what the text changes reaches the commands
+  below it: `trap 'cd /elsewhere' DEBUG; git diff -- a .env` prints the other folder's `.env`. When the string
+  names git or an allow-listed command, that text is read with a git command after it.
+  Where the trap stands is not read, so one below the last git counts too. A signal list
+  in braces (`{DEBUG,ERR}`) counts as one that fires, braces outside quotes in the text
+  operand are refused, and the text is read with allexport on when the string turns it
+  on. What the text
+  of a trap for any other signal changes (`trap 'cd /tmp' EXIT`) is not read, since it
+  runs at exit or when the signal arrives.
 - **Posix mode.** There bash keeps and exports a setting made before a special builtin
   (`set -o posix; GIT_EXTERNAL_DIFF=prog :; git diff`). When the string turns posix mode on
   (`set -o posix`, `shopt -so posix`, `POSIXLY_CORRECT`, `sh -c`, `bash --posix`), an
