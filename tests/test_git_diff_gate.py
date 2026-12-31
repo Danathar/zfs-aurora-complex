@@ -7945,7 +7945,7 @@ CORPUS: tuple[Row, ...] = (
     ),
     Row(
         "environment",
-        "set -a; trap 'GIT_EXTERNAL_DIFF=./m' DEBUG; git diff HEAD~1 HEAD",
+        "set -a; trap 'GIT_EXTERNAL_DIFF=./m' DEBUG; git diff HEAD",
         "refused",
         "allexport exports what the trap text assigns",
         "trap runs between the commands of this string",
