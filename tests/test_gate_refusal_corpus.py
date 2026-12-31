@@ -31,12 +31,14 @@ from __future__ import annotations
 import glob
 import hashlib
 import json
+import os
 import re
 import shlex
 import shutil
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 
@@ -608,11 +610,18 @@ class CorpusVerdictTests(unittest.TestCase):
                 self.assertTrue(reason.strip())
 
     def test_every_row_this_repository_allows_is_decided_the_way_it_says(self) -> None:
-        for row in self.rows:
-            with self.subTest(row=row["id"], command=row["command"]):
-                verdict, result = decide(
-                    row["command"], self.hook, self.project, row.get("cwd")
+        # Each row starts the hook as its own program and shares nothing with
+        # the others, so one runs per core; one at a time was one of the
+        # slowest tests in the suite.
+        with ThreadPoolExecutor(os.cpu_count()) as pool:
+            decisions = list(
+                pool.map(
+                    lambda row: decide(row["command"], self.hook, self.project, row.get("cwd")),
+                    self.rows,
                 )
+            )
+        for row, (verdict, result) in zip(self.rows, decisions, strict=True):
+            with self.subTest(row=row["id"], command=row["command"]):
                 self.assertIn(result.returncode, (0, 2), result.stderr)
                 if row["id"] in OVER_REFUSED:
                     self.assertEqual(
