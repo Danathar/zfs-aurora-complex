@@ -481,7 +481,10 @@ write a file, or run a program, that a prefix rule cannot see.
   its text in the middle of the string, so what the text changes reaches the commands
   below it: `trap 'cd /elsewhere' DEBUG; git diff -- a .env` prints the other folder's `.env`. When the string
   names git or an allow-listed command, that text is read with a git command after it.
-  Where the trap stands is not read, so one below the last git counts too. What the text
+  Where the trap stands is not read, so one below the last git counts too. A signal list
+  in braces (`{DEBUG,ERR}`) counts as one that fires, braces outside quotes in the text
+  operand are refused, and the text is read with allexport on when the string turns it
+  on. What the text
   of a trap for any other signal changes (`trap 'cd /tmp' EXIT`) is not read, since it
   runs at exit or when the signal arrives.
 - **Posix mode.** There bash keeps and exports a setting made before a special builtin
