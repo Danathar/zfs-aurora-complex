@@ -4643,6 +4643,38 @@ for text in "${quoted_unended[@]+"${quoted_unended[@]}"}"; do
   fi
 done
 
+# A trap that fires between the commands of the string: DEBUG before each one,
+# ERR after one fails, RETURN when a function or a sourced file ends, and CHLD
+# after any program ends. Its text runs in this shell, so what it changes
+# reaches the commands below it: `trap 'cd /tmp' DEBUG; git diff -- a .env`
+# prints /tmp/.env. When the string names a checked command, the text is read
+# with a git command after it. Bash takes a signal's name in either case, with
+# or without SIG, and by its number. Where the trap stands is not read, so one
+# below the last git counts too. A trap for any other signal runs at exit or
+# when the signal arrives, so what its text changes is not read.
+for ((idx = 0; idx < ${#words[@]}; idx++)); do
+  [[ "${kinds[idx]}" == word && "${words[idx]}" == trap ]] || continue
+  ((${body_flags[idx]:-0})) && continue
+  trap_operands=()
+  for ((k = idx + 1; k < ${#words[@]}; k++)); do
+    [[ "${kinds[k]}" == sep ]] && break
+    [[ "${kinds[k]}" == word ]] || continue
+    unquote_word "${raw_words[k]}"
+    ((${#trap_operands[@]} == 0)) && [[ "${unquoted}" == -- ]] && continue
+    trap_operands+=("${unquoted}")
+  done
+  for name in "${trap_operands[@]:1}"; do
+    name="${name^^}"
+    [[ "${name#SIG}" == CHLD || "${name}" =~ ^(DEBUG|ERR|RETURN)$ || "${name}" == "$(kill -l CHLD)" ]] || continue
+    text_names_a_checked_command "${command_string//$'\\\n'/}" || break
+    readings=$((readings + 1))
+    ((readings > MAX_READINGS || reading_depth >= MAX_READING_DEPTH)) && refuse "${READINGS_MSG}"
+    reason="$(gate_reading "${trap_operands[0]}"$'\n''git log -1' 1)" ||
+      refuse "blocked: the text of a ${name} trap runs between the commands of this string, and git or an allow-listed command can run after what it changes. ${reason#blocked: }"
+    break
+  done
+done
+
 # A definition that runs git for each function of this string, when one of them
 # runs git. A quoted substitution can call any of them by a name that is not
 # written out (`$g`, `f{f,}`), so which one a body calls is not read.
