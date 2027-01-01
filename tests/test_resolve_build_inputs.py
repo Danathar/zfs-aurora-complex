@@ -338,12 +338,34 @@ class ResolveDefaultAkmodsRefTests(unittest.TestCase):
         self.assertEqual(resolved, "a" * 40)
         ls_remote.assert_called_once_with("https://example.invalid/akmods.git", "main")
 
+    def test_env_repo_and_track_win_over_the_defaults_file(self) -> None:
+        defaults = {
+            "AKMODS_UPSTREAM_REF": "",
+            "AKMODS_UPSTREAM_TRACK": "main",
+            "AKMODS_UPSTREAM_REPO": "https://example.invalid/akmods.git",
+        }
+        env = self._env(
+            AKMODS_UPSTREAM_REPO="https://example.invalid/other.git",
+            AKMODS_UPSTREAM_TRACK="testing",
+        )
+        with (
+            patch.dict(os.environ, env, clear=False),
+            patch("ci_tools.resolve_build_inputs.load_repo_defaults", return_value=defaults),
+            patch(
+                "ci_tools.resolve_build_inputs.git_ls_remote_resolve",
+                return_value="e" * 40,
+            ) as ls_remote,
+        ):
+            resolved = _resolve_default_akmods_ref()
+        self.assertEqual(resolved, "e" * 40)
+        ls_remote.assert_called_once_with("https://example.invalid/other.git", "testing")
+
     def test_raises_when_nothing_is_configured(self) -> None:
         defaults = {"AKMODS_UPSTREAM_REF": "", "AKMODS_UPSTREAM_TRACK": "", "AKMODS_UPSTREAM_REPO": ""}
         with (
             patch.dict(os.environ, self._env(), clear=False),
             patch("ci_tools.resolve_build_inputs.load_repo_defaults", return_value=defaults),
-            self.assertRaises(CiToolError),
+            self.assertRaisesRegex(CiToolError, "No akmods source commit is configured"),
         ):
             _resolve_default_akmods_ref()
 
@@ -607,7 +629,13 @@ class DetectBaseImageKernelReleasesTests(unittest.TestCase):
         # installonly kernels can leave more than one kernel in the merged root.
         self.assertEqual(argv[:2], ["podman", "run"])
         self.assertIn("ghcr.io/example/base@sha256:deadbeef", argv)
-        self.assertIn("/lib/modules", argv[-1])
+        # Only the directories directly under it: each one is a kernel release, and
+        # anything deeper (`build`, `kernel`) would be read as one.
+        self.assertEqual(argv[:5], ["podman", "run", "--rm", "--entrypoint", "/bin/sh"])
+        self.assertEqual(
+            argv[-2:],
+            ["-lc", "find /lib/modules -mindepth 1 -maxdepth 1 -type d -printf '%f\\n'"],
+        )
 
     def test_empty_module_directory_listing_raises_with_image_ref(self) -> None:
         with (
