@@ -285,7 +285,9 @@ v3.1.7 this repo installs elsewhere via `install-signing-tools`. The
 repo's legacy-format signatures correctly without it -- verified directly
 against a real signed image before relying on it. `build-pr.yml`'s validation
 job does not run inside that container, so it installs cosign explicitly via
-`install-signing-tools` instead.
+`install-signing-tools` instead. Base image resolution calls the same
+`cosign_verify` helper on Universal Blue's signature in both of these places, so
+a change to either cosign version or to that install step affects it too.
 
 The GHCR credential this check uses reaches `cosign` through `DOCKER_CONFIG`,
 pointed at a `0600` auth file that `ci_tools/common.py`'s `registry_auth_dir`
