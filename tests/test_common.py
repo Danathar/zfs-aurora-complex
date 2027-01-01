@@ -110,6 +110,23 @@ class GitLsRemoteResolveTests(unittest.TestCase):
         with self.assertRaises(CiToolError):
             self._resolve("not-a-sha\trefs/heads/main\n", "main")
 
+    def test_asks_the_given_repository_for_the_given_ref(self) -> None:
+        with patch(
+            "ci_tools.common.run_cmd", return_value=f"{self.BRANCH_SHA}\trefs/heads/main\n"
+        ) as run_cmd_mock:
+            git_ls_remote_resolve("https://example.invalid/repo.git", "main")
+
+        self.assertEqual(
+            run_cmd_mock.call_args.args[0],
+            ["git", "ls-remote", "--exit-code", "https://example.invalid/repo.git", "main"],
+        )
+
+    def test_a_value_that_only_resembles_a_commit_is_refused(self) -> None:
+        # Each value fails one half of the check: the length, or the hex digits.
+        for value in ("3" * 39, "g" * 40):
+            with self.subTest(value=value), self.assertRaises(CiToolError):
+                self._resolve(f"{value}\trefs/heads/main\n", "main")
+
 
 class CommonTests(unittest.TestCase):
     def test_skopeo_inspect_digest_requires_digest_field(self) -> None:
@@ -156,6 +173,24 @@ class CommonTests(unittest.TestCase):
                 skopeo_inspect_json_optional("docker://ghcr.io/example/image:tag", creds="a:b"),
                 {"Digest": "sha256:abc"},
             )
+
+    def test_skopeo_inspect_digest_passes_its_credential_on(self) -> None:
+        with patch(
+            "ci_tools.common.skopeo_inspect_json", return_value={"Digest": "sha256:abc"}
+        ) as inspect_mock:
+            digest = skopeo_inspect_digest("docker://ghcr.io/example/image:tag", creds="a:b")
+
+        self.assertEqual(digest, "sha256:abc")
+        inspect_mock.assert_called_once_with("docker://ghcr.io/example/image:tag", creds="a:b")
+
+    def test_skopeo_copy_runs_a_retried_copy_from_source_to_destination(self) -> None:
+        with patch("ci_tools.common.run_cmd") as run_cmd_mock:
+            skopeo_copy("docker://src:tag", "docker://dst:tag")
+
+        self.assertEqual(
+            run_cmd_mock.call_args.args[0],
+            ["skopeo", "copy", "--retry-times", "3", "docker://src:tag", "docker://dst:tag"],
+        )
 
     def test_skopeo_copy_omits_digest_flags_by_default(self) -> None:
         with patch("ci_tools.common.run_cmd") as run_cmd_mock:
@@ -732,6 +767,49 @@ class RegistryCredsFromEnvTests(unittest.TestCase):
                 registry_creds_from_env(required=True)
             self.assertIn(missing, str(context.exception))
             self.assertNotIn("token", str(context.exception).replace("REGISTRY_TOKEN", ""))
+
+
+class RunCmdRealProcessTests(unittest.TestCase):
+    """
+    `run_cmd` against real child processes.
+
+    Every other test replaces `subprocess.run`, so none of them notices when
+    `run_cmd` stops asking it to fail on a nonzero exit. A failed
+    `cosign verify` or `skopeo copy` would then count as a success.
+    """
+
+    def test_a_command_that_exits_nonzero_raises(self) -> None:
+        with self.assertRaises(CiToolError) as caught:
+            run_cmd(["false"])
+
+        self.assertEqual(str(caught.exception), "Command failed: false\nexit 1")
+
+    def test_a_failure_that_is_not_captured_still_raises(self) -> None:
+        # `skopeo copy` and the sign step run this way.
+        with self.assertRaises(CiToolError):
+            run_cmd(["false"], capture_output=False)
+
+    def test_the_failure_message_carries_what_the_command_wrote_to_stderr(self) -> None:
+        # `is_missing_image_error` decides from this text.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            missing = str(Path(temp_dir) / "no-such-file")
+            with self.assertRaises(CiToolError) as caught:
+                run_cmd(["ls", missing], env={"LC_ALL": "C"})
+
+        details = str(caught.exception).split("\n", 1)[1]
+        self.assertIn("No such file or directory", details)
+
+    def test_the_failure_message_falls_back_to_stdout(self) -> None:
+        # `expr` prints the result 0 and exits 1 for it.
+        with self.assertRaises(CiToolError) as caught:
+            run_cmd(["expr", "5", "-", "5"])
+
+        self.assertEqual(str(caught.exception), "Command failed: expr 5 - 5\n0")
+
+    def test_runs_in_the_given_directory_and_returns_text(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output = run_cmd(["pwd", "-P"], cwd=temp_dir)
+            self.assertEqual(output, f"{Path(temp_dir).resolve()}\n")
 
 
 class RunCmdWithRetriesTests(unittest.TestCase):
