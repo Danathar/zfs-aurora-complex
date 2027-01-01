@@ -17,7 +17,9 @@ from pathlib import Path
 from ci_tools.common import (
     REGISTRY_RETRY_ATTEMPTS,
     REGISTRY_TRANSFER_TIMEOUT,
+    REPO_ROOT,
     CiToolError,
+    cosign_verify,
     extract_fedora_version,
     git_ls_remote_resolve,
     load_repo_defaults,
@@ -35,6 +37,11 @@ from ci_tools.common import (
     write_github_outputs,
 )
 from ci_tools.zfs_release import ZFS_VERSION_LABEL, select_zfs_version, zfs_line
+
+# The key Universal Blue signs its images with, copied from
+# https://github.com/ublue-os/aurora/blob/main/cosign.pub. If they rotate it, or
+# DEFAULT_BASE_IMAGE moves to another publisher, this file has to change too.
+BASE_IMAGE_PUBLIC_KEY = REPO_ROOT / "ci" / "ublue-os-cosign.pub"
 
 TAG_FROM_REF_RE = re.compile(r"^[^@]+:([^/:@]+)$")
 GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -470,6 +477,10 @@ def resolve_build_inputs() -> BuildInputResolution:
         zfs_minor_version = f"{selected_line[0]}.{selected_line[1]}"
 
     base_image_pinned = f"{base_image_name}@{base_image_digest}"
+    # The digest keeps every job on the same bytes but does not say who published
+    # them. Check that before the next line runs the image, which in build.yml
+    # happens inside a privileged job. A failure stops the build.
+    cosign_verify(base_image_pinned, key_path=str(BASE_IMAGE_PUBLIC_KEY))
     detected_kernel_releases = detect_base_image_kernel_releases(base_image_pinned)
     kernel_release = detected_kernel_releases[-1]
     fedora_version = extract_fedora_version(kernel_release)

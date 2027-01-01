@@ -206,7 +206,8 @@ track a still-unfixed problem.
 
 The main workflow resolves and pins:
 
-1. base image ref, digest, and stable tag
+1. base image ref, digest, and stable tag (the digest's signature is checked
+   against Universal Blue's key, `ci/ublue-os-cosign.pub`, before it is used)
 2. build container ref and digest for the akmods job
 3. Fedora major version
 4. every installed kernel found in `/lib/modules`

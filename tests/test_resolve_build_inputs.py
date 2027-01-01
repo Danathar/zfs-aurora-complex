@@ -27,6 +27,7 @@ from ci_tools.common import (
     sort_kernel_releases,
 )
 from ci_tools.resolve_build_inputs import (
+    BASE_IMAGE_PUBLIC_KEY,
     BuildInputResolution,
     ResolvedBuildInputs,
     _load_lock_file,
@@ -729,6 +730,7 @@ class ResolveBuildInputsRegistryGuardTests(unittest.TestCase):
         env=None,
         latest_label: str = "2.4.0",
         selected: str = "2.4.1",
+        verify_error: Exception | None = None,
     ):
         def inspect_json(ref: str) -> dict:
             if "aurora" in ref:
@@ -747,11 +749,16 @@ class ResolveBuildInputsRegistryGuardTests(unittest.TestCase):
             # The base-image pull is a real registry transfer, stubbed here for
             # the same reason skopeo is: these cases are about the guards, not
             # about the network.
-            patch("ci_tools.resolve_build_inputs.run_cmd_with_retries", return_value=""),
+            patch(
+                "ci_tools.resolve_build_inputs.run_cmd_with_retries", return_value=""
+            ) as self.base_pull,
+            patch(
+                "ci_tools.resolve_build_inputs.cosign_verify", side_effect=verify_error
+            ) as self.base_verify,
             patch(
                 "ci_tools.resolve_build_inputs.run_cmd",
                 return_value="6.16.4-200.fc43.x86_64\n6.16.10-200.fc43.x86_64\n",
-            ),
+            ) as self.base_run,
             patch(
                 "ci_tools.resolve_build_inputs.read_latest_zfs_version_label",
                 return_value=latest_label,
@@ -792,6 +799,26 @@ class ResolveBuildInputsRegistryGuardTests(unittest.TestCase):
             kernel_release="6.16.10-200.fc43.x86_64",
         )
         self.assertEqual(resolution.label_kernel_release, "6.16.10-200.fc43.x86_64")
+
+    def test_the_pinned_base_image_is_verified_against_the_upstream_key(self) -> None:
+        self._resolve(base_inspect=self._base_inspect(), build_inspect=self._build_inspect())
+        # The digest, not the tag: a tag could move between the check and the pull.
+        self.base_verify.assert_called_once_with(
+            f"ghcr.io/example/aurora@{self.BASE_DIGEST}", key_path=str(BASE_IMAGE_PUBLIC_KEY)
+        )
+        self.assertTrue(
+            BASE_IMAGE_PUBLIC_KEY.read_text(encoding="utf-8").startswith("-----BEGIN PUBLIC KEY-----")
+        )
+
+    def test_an_unverified_base_image_is_never_pulled_or_run(self) -> None:
+        with self.assertRaisesRegex(CiToolError, "no signatures found"):
+            self._resolve(
+                base_inspect=self._base_inspect(),
+                build_inspect=self._build_inspect(),
+                verify_error=CiToolError("no signatures found"),
+            )
+        self.base_pull.assert_not_called()
+        self.base_run.assert_not_called()
 
     def test_a_move_to_a_newer_line_is_what_the_outputs_name(self) -> None:
         resolution, _latest_zfs = self._resolve(
