@@ -52,6 +52,9 @@
           # docs/risk-tiers.md puts files/ in Tier 3.
           - 'files/**'
           - 'cosign.pub'
+          # The key the Aurora base image's signature is checked against.
+          # Whoever can change it chooses which base images the build accepts.
+          - 'ci/ublue-os-cosign.pub'
           # docs/risk-tiers.md classes this file's ZFS line and base-image
           # values as Tier 3, and a path-based matcher cannot see which key
           # changed. So the whole file is safety-critical: DEFAULT_ZFS_MINOR_VERSION

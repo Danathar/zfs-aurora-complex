@@ -155,7 +155,11 @@ If you clone this repository and want it to build from a different upstream base
 2. [`Containerfile`](../Containerfile)
    - update the fallback `ARG BASE_IMAGE`
    - this keeps local `podman build` runs aligned with CI defaults
-3. [`README.md`](../README.md) and any other docs/examples that mention the old base image
+3. [`ci/ublue-os-cosign.pub`](../ci/ublue-os-cosign.pub)
+   - the build verifies the base image's signature against this public key and stops if it does not verify
+   - replace it when the new image comes from another publisher, or the publisher rotates its key
+   - get the new key from the publisher's own source repository or documentation (Universal Blue: <https://github.com/ublue-os/aurora/blob/main/cosign.pub>)
+4. [`README.md`](../README.md) and any other docs/examples that mention the old base image
    - update example `BASE_IMAGE` arguments and descriptive text so the docs match the build
 
 If you use workflow replay mode with `use_input_lock=true`, also check [`ci/inputs.lock.json`](../ci/inputs.lock.json). That lock file can pin one exact base image for a specific replayed run even after the normal defaults have changed.

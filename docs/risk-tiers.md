@@ -45,6 +45,8 @@ Labelled `area/safety-critical`.
   (`etc/profile.d/brew-path.sh`), the Homebrew first-boot unit's private-/tmp
   drop-in (`usr/lib/systemd/system/brew-setup.service.d/10-private-tmp.conf`)
   and the signing-policy script above
+- `ci/ublue-os-cosign.pub`, the key the base image's signature is checked
+  against: whoever can change it chooses which Aurora images the build accepts
 - `cosign.pub`, `ci/defaults.json`'s ZFS and base-image values
   (`DEFAULT_ZFS_MINOR_VERSION`, `DEFAULT_BASE_IMAGE`, `STABLE_SIGNAL_IMAGE`,
   `DEFAULT_BUILD_CONTAINER_IMAGE`)

@@ -685,6 +685,8 @@
   prose: unchecked: triage steps that name workflow steps and failure messages
 ### Case Study: OpenZFS Release API Response Was Not A Release List
   prose: unchecked: triage steps that name workflow steps and failure messages
+## Failure: Base Image Signature
+  prose: unchecked: triage steps that name workflow steps and failure messages
 ## Failure: Candidate Image Build
   prose: unchecked: triage steps that name workflow steps and failure messages
 ## Assumptions Behind This Repo

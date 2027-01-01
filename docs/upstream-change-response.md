@@ -94,6 +94,32 @@ Validated by manual run [25388986645](https://github.com/Danathar/zfs-aurora-com
 
 If this symptom appears again, do not treat it as an upstream ZFS compatibility outage until you inspect the OpenZFS release-discovery log lines. Look for the explicit `OpenZFS releases API response was not a JSON array.` message first.
 
+## Failure: Base Image Signature
+
+Symptoms:
+
+- input resolution fails with `cosign verify --key .../ci/ublue-os-cosign.pub <image>@sha256:...`
+- nothing from that base image was pulled or run
+
+This check uses the base image publisher's key, not this repository's
+`SIGNING_SECRET` or `cosign.pub`.
+
+What to inspect:
+
+1. the error under the failed command: a registry or network error is not a signature mismatch
+2. whether `ci/ublue-os-cosign.pub` matches the publisher's current key, for
+   Universal Blue <https://github.com/ublue-os/aurora/blob/main/cosign.pub>
+3. whether `DEFAULT_BASE_IMAGE` moved to another publisher
+
+Repair path:
+
+1. rerun if the failure was transient
+2. if the publisher announced a new key, or the base image moved to another
+   publisher, the owner decides whether to trust the new key before
+   `ci/ublue-os-cosign.pub` changes
+3. treat an unexplained mismatch as a possible fake image: stop and report it
+4. never remove the check to get a green build
+
 ## Failure: Candidate Image Build
 
 Symptoms:

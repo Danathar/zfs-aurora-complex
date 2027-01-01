@@ -306,6 +306,9 @@ class LabelerConfigTests(unittest.TestCase):
         labelled = {f for f in self.tracked if any(r.match(f) for r in regexes)}
         self.assertGreater(len(labelled), 5)
         self.assertIn("cosign.pub", named)
+        # The base image trust anchor (#574). Dropping it from both the docs and
+        # the labeler would otherwise leave this join green.
+        self.assertIn("ci/ublue-os-cosign.pub", named)
         self.assertEqual(
             sorted(labelled - named),
             [],

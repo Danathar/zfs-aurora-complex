@@ -1078,6 +1078,7 @@ class DiagnoseGuardTableTests(unittest.TestCase):
         "is not a lowercase ghcr.io/<owner>/<name> repository": True,  # the signing job's wiring
         "is not a sha256 digest": True,  # the push step's output, ours to fix
         "Replay lock file not found": True,  # pass the lock file
+        "ublue-os-cosign.pub": True,  # a rotated key or changed publisher means a new key file
     }
 
     @classmethod
